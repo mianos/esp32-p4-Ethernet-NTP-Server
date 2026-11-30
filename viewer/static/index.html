@@ -131,12 +131,12 @@
         <div class="overlay" id="overlay">
           <div>
             <strong id="ovtitle">No geometry</strong>
-            <span id="ovbody">The receiver reports no elevations before it has a fix.</span>
+            <span id="ovbody">No fix yet.</span>
           </div>
         </div>
       </div>
       <div class="legend"><span>weak</span><div class="ramp"></div><span>strong</span></div>
-      <div class="legend"><span>◯ ringed = in use</span><span>·</span><span>dashed = unhealthy</span><span>·</span><span>radius = C/N0</span></div>
+      <div class="legend"><span>◯ in use</span><span>·</span><span>dashed = unhealthy</span><span>·</span><span>size = C/N0</span></div>
       <div class="legend">
         <span>colour</span>
         <button class="btn on" id="mode-cno" style="padding:4px 8px">C/N0</button>
@@ -180,14 +180,6 @@
       <div id="longrate" class="longchart" style="margin-top:8px"></div>
       <div id="longphase" class="longchart" style="margin-top:8px"></div>
       <div id="longadev" class="longchart" style="margin-top:8px"></div>
-      <div class="foot" style="margin-top:6px">From the SQLite log, not the
-        window: min-max band with the mean through it, so a spike survives the
-        decimation. ADEV is computed from the raw rows out to an eighth of the
-        span and stops there. Nothing under 300 s is the crystal — that is
-        inside the firmware's own fit window. PHC phase is the counter's reading
-        at the PPS edge, polled every couple of seconds and logged with the
-        second it was read on: it is the tie the 200 ns deadband holds, not the
-        five-minute fit's residual.</div>
     </div>
 
     <div class="panel">
@@ -208,11 +200,6 @@
     <div class="panel">
       <h2>Hardware stamps <span class="muted" id="stampnote"></span></h2>
       <div class="strip" id="stampstrip"></div>
-      <div class="foot" style="margin-top:6px">The counters behind the claim that a
-        reply leaves with a 1588 timestamp rather than a software one. "SW
-        corrected" is the number of replies that had to take the software
-        transmit lag instead — it stays 0 while every frame is stamped in
-        hardware, which is the point.</div>
     </div>
 
     <div class="panel">
@@ -372,8 +359,7 @@ function renderSky(body) {
   if (!body.geometry_ready) {
     overlay.classList.add('show');
     $('ovtitle').textContent = 'Geometry pending';
-    $('ovbody').textContent = 'NAV-SAT carries no elevation or azimuth until the receiver has a fix. '
-      + 'The rows below are real; the positions are not yet.';
+    $('ovbody').textContent = 'Positions appear after the first fix.';
     return;
   }
   overlay.classList.remove('show');
@@ -791,7 +777,7 @@ function longAdev(host, deviation) {
   host.replaceChildren();
   const head = document.createElement('div');
   head.className = 'label';
-  head.textContent = 'ADEV from the same rows (ppb)';
+  head.textContent = 'ADEV, ppb';
   host.appendChild(head);
   const pts = deviation.filter((d) => d.sigma > 0 && d.pairs > 1);
   if (pts.length < 2) {
