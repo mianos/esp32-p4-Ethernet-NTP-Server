@@ -43,13 +43,10 @@ HISTORY_S = 300  # seconds of sparkline, ~150 samples at the default interval
 RECENT_S = 300  # window over which a cumulative fault counter is judged
 MIN_BASELINE_S = 30  # below this much history, claim nothing
 
-# Long-term recording, which the sparkline's 300 s cannot serve. sqlite because
-# the geometry here is one writer, one reader later, and no server to run.
-# RECORD_S is a floor on the interval between receiver observations, not a
-# scheduler: the poller already ticks at POLL_S and a row per poll is what the
-# statistics want. Device epochs are not throttled by it -- they come in as the
-# box hands them over. A day
-# is 86 400 rows and about 5 MB, so RETENTION_D can be generous.
+# Long-term recording, past the sparkline's 300 s. sqlite: one writer, one
+# reader, no server. RECORD_S floors the interval between receiver
+# observations; device epochs are not throttled by it. At 86 400 rows and
+# about 5 MB a day, RETENTION_D can be generous.
 DB_PATH = os.environ.get("DB", os.path.join(HERE, "samples.db"))
 RECORD_S = float(os.environ.get("RECORD_S", "1"))
 RETENTION_D = int(os.environ.get("RETENTION_D", "90"))
@@ -119,17 +116,13 @@ class Recorder:
         for column in ("noise_dbm", "agc", "cn0_mean", "cn0_used"):
             if column not in have:
                 self.db.execute(f"ALTER TABLE samples ADD COLUMN {column} REAL")
-        # The bound the box was stating for that second, which is what the
-        # offset has to be read against -- an excursion inside a wide bound is
-        # the clock being honest, the same excursion inside a narrow one is not.
+        # The bound the box stated for that second, which an offset has to be
+        # read against.
         if "dispersion_ns" not in have:
             self.db.execute("ALTER TABLE samples ADD COLUMN dispersion_ns INTEGER")
         # The two tie figures the phase loop is judged on: the counter's phase at
-        # the edge, and the fit's residual. Read at poll time like the receiver
-        # statistics, so the row they land on carries the poll's value and the
-        # epoch is only what makes it a series. Kept in the log because the live
-        # page's ring forgets them on restart, and "held at 200 ns since boot" is
-        # only an answer if the boot before it is still on disk.
+        # the edge and the fit's residual. Read at poll time, so the row carries
+        # the poll's value; logged because the live ring is lost on restart.
         for column in ("phc_phase_ns", "tie_rms_ns"):
             if column not in have:
                 self.db.execute(f"ALTER TABLE samples ADD COLUMN {column} INTEGER")
@@ -675,7 +668,7 @@ def build(poller: Poller) -> dict[str, Any]:
             "servo_steps": integer(info.get("servo_steps")),
             # Where the counter's own second sits against the GPS edge, and the
             # bias walking it in. The offset above is the receiver's anchor; this
-            # is the thing the slew controls, and it was invisible until now.
+            # is what the slew controls.
             "phc_phase_ns": num(info.get("phc_phase_ns")),
             "phc_slew_ppb": num(info.get("phc_slew_ppb")),
             "phc_steps": integer(info.get("phc_steps")),
@@ -783,9 +776,9 @@ def build(poller: Poller) -> dict[str, Any]:
             "rescans": integer(health.get("gps_rescans")),
         },
         # Who stamped the frames. `hardware` false means the figures above came
-        # from software timestamps, which is the one thing this box exists not to
-        # do; `tx_corrected` counts the replies that took the software transmit
-        # lag instead of a hardware stamp, so it stays 0 on a clean path.
+        # from software timestamps; `tx_corrected` counts the replies that took
+        # the software transmit lag instead of a hardware stamp, so it stays 0
+        # on a clean path.
         "stamps": {
             "hardware": health.get("phc"),
             "mode": text(health.get("ptp_mode")),

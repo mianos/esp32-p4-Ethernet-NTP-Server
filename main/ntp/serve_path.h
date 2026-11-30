@@ -36,11 +36,9 @@ private:
 
     /* What our own stamping path is worth before a client has said anything:
      * the 1588 read (4.7 µs measured on the board), the 2 µs interrupt
-     * allowance, and the queueing one reply can pick up. The floor was 40 µs,
-     * which no measured half-range ever reached on the LAN, so it did not bound
-     * a measurement -- it replaced one, and every client was told 40 µs it
-     * could not have been wrong by. A client that really does see a worse path
-     * raises this through observe(). */
+     * allowance, and the queueing one reply can pick up. A floor above what the
+     * path measures stands in for a measurement rather than bounding one; a
+     * client that does see a worse path raises this through observe(). */
     static constexpr int64_t kFloorNs = 15000;
     /* The claim at boot, before anything is measured; 10% a minute brings it to
      * the floor in about fifteen minutes. */

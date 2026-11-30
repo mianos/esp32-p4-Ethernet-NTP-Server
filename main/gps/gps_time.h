@@ -66,14 +66,12 @@ public:
         /* The last edge on the 1588 counter; zero before the counter runs. */
         int64_t ppsPtpNs = 0;
         /* The 1588 counter elapsed since the anchor minus the systimer's, taken
-         * in publishStatus() a fixed way into each second. Against the edge's
-         * age it does not move -- 3.0 to 4.9 us across 21 to 899 ms, slope 0.03
-         * ns/ms -- because it is read at a fixed phase, not at the age being
-         * varied. It is 1.9 us of floors difference (pps_stamp_floor_ns,
-         * pps_phc_floor_ns), at most the 0.9 us ptp::nowNs() spans
-         * (pps_phc_read_ns), and the 30 ppm between the raw systimer and the
-         * steered counter over the tens of ms from the edge to that publish.
-         * The last is the interval the comparison spans, not either anchor. */
+         * in publishStatus() a fixed way into each second, so it does not vary
+         * with the edge's age. It is 1.9 us of floors difference
+         * (pps_stamp_floor_ns, pps_phc_floor_ns), at most the 0.9 us
+         * ptp::nowNs() spans (pps_phc_read_ns), and the 30 ppm between the raw
+         * systimer and the steered counter over the tens of ms from the edge to
+         * that publish. */
         int64_t phcMonoDeltaNs = 0;
         bool    anchored       = false; /* an edge and a NAV-PVT have been paired */
         time_t  lastFix        = 0;     /* UTC second of the last accepted anchor */
@@ -336,14 +334,10 @@ public:
 
     /* One epoch of the clock, for a client to drain by sequence.
      *
-     * The ring exists because the client is a poller: without it a viewer
-     * restart costs every epoch in between, and the only stamp a row can carry
-     * is when the HTTP reply happened to arrive. With it a row carries the
-     * receiver's own second and a sequence number, so a client can prove it
-     * missed nothing -- and the box says so when it did.
-     *
-     * seq advances on every epoch including a holdover, so contiguity is over
-     * epochs rather than over good measurements. kind says which this is. */
+     * A row carries the receiver's own second and a sequence number, so a
+     * client can tell a gap from a quiet second. seq advances on every epoch
+     * including a holdover: contiguity is over epochs, not over good
+     * measurements. kind says which this is. */
     struct Sample {
         uint32_t seq;
         uint32_t epoch; /* the receiver second this describes */
