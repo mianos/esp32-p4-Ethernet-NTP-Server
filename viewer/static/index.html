@@ -496,7 +496,11 @@ function render(body) {
   ]);
 
   fill('rxstrip', [
-    cell('Offset', fmt(body.receiver.offset_ns / 1000, 1, ' µs')),
+    /* CLOCK_REALTIME against the receiver's anchor: what adjtime() is fed. The
+       time NTP serves is the 1588 counter's, shown further along as PHC phase,
+       so the two are different clocks and their units differ by a thousand. */
+    cell('Sys offset', fmt(body.receiver.offset_ns == null ? null : body.receiver.offset_ns / 1000,
+                           1, ' µs')),
     cell('Rate', fmt(body.receiver.rate_ppm, 2, ' ppm')),
     cell('Jitter', fmt(body.receiver.tp_jitter_ns, 0, ' ns')),
     cell('tAcc', fmt(body.receiver.t_acc_ns, 0, ' ns')),

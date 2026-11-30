@@ -466,7 +466,7 @@ see `docs/ubx.md`.
 
 Before the crystal's rate is known (sixty anchors, a minute) three missed edges
 demote the server. After that the lock window is ten minutes, with root
-dispersion growing 1 µs per second from about 47 µs at the edge. Replies are
+dispersion growing 1 µs per second from about 22 µs at the edge. Replies are
 also demoted once dispersion passes 400 µs, which by that arithmetic is about six
 minutes into a holdover, before the ten-minute window ends (worked out from the
 code, not measured).
@@ -563,15 +563,16 @@ individual edges.
   The indicator is gated on the change type *and* the countdown, because the
   module reports a non-zero countdown even with nothing announced. Unlocked, LI
   is 3.
-- Root delay is 0 (a local reference). Root dispersion is about 47 µs at the
-  edge: 40 µs from the serving path (how long a reply may have queued), 5 µs for
-  the pulse's offset while TIM-TP is silent in fixed mode, the 2 µs
-  interrupt-latency allowance, half the receiver's quantisation error, a
-  microsecond of wander for a one-second-old edge, and the fit jitter. It grows
-  1 µs per second of holdover, so the 400 µs demotion lands about six minutes in.
-  `/healthz` carries it before 16.16 rounding. It is a bound, not an accuracy:
-  `docs/metrology-plan.md` says what would have to be measured to call it a
-  budget.
+- Root delay is 0 (a local reference). Root dispersion is about 22 µs at the
+  edge: 15 µs from the serving path (what our own stamping path is worth before
+  a client has measured the route; a client that sees a worse one raises it by
+  half its range), 5 µs for the pulse's offset while TIM-TP is silent in fixed
+  mode, the 2 µs interrupt-latency allowance, half the receiver's quantisation
+  error, a microsecond of wander for a one-second-old edge, and the fit jitter.
+  It grows 1 µs per second of holdover, so the 400 µs demotion lands about six
+  minutes in. `/healthz` carries it before 16.16 rounding. It is a bound, not an
+  accuracy: `docs/metrology-plan.md` says what would have to be measured to call
+  it a budget.
 
 ## Serving NTP
 

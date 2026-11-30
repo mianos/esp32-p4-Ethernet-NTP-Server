@@ -65,10 +65,11 @@ LONG_SPANS = (300, 3600, 21600, 86400, 604800)
 # which shows up on the GLONASS rows here.
 GNSS = {0: "GPS", 1: "SBAS", 2: "Galileo", 3: "BeiDou", 4: "IMES", 5: "QZSS", 6: "GLONASS", 7: "NavIC"}
 
-# UBX-NAV-SAT flags, only the bits that change what the page says.
+# UBX-NAV-SAT flags, only the bits that change what the page says. ephAvail is
+# bit 11; bit 8 is the low bit of orbitSource and says something else.
 FLAG_USED = 1 << 3
 FLAG_HEALTHY = 1 << 4
-FLAG_EPH = 1 << 8
+FLAG_EPH = 1 << 11
 
 
 class Recorder:
@@ -439,6 +440,16 @@ def integer(value: Any) -> int | None:
     return None if got is None else int(got)
 
 
+def dop(value: Any) -> float | None:
+    """A DOP the firmware could not compute.
+
+    The box reports 0 for unknown (a real DOP is never below 0.5), and 0 would
+    otherwise print as a perfect figure rather than as no figure at all.
+    """
+    got = num(value)
+    return got if got else None
+
+
 def text(value: Any, limit: int = 200) -> str | None:
     if not isinstance(value, str):
         return None
@@ -670,10 +681,10 @@ def build(poller: Poller) -> dict[str, Any]:
             "phc_steps": integer(info.get("phc_steps")),
             "servo_clamps": integer(info.get("servo_clamps")),
             "edge_spikes": integer(info.get("edge_spikes")),
-            "gdop": num(info.get("gdop")),
-            "pdop": num(info.get("pdop")),
-            "hdop": num(info.get("hdop")),
-            "vdop": num(info.get("vdop")),
+            "gdop": dop(info.get("gdop")),
+            "pdop": dop(info.get("pdop")),
+            "hdop": dop(info.get("hdop")),
+            "vdop": dop(info.get("vdop")),
             "dop_age_s": num(info.get("dop_age_s")),
             "clk_bias_ns": num(info.get("clk_bias_ns")),
             "clk_drift_ns_s": num(info.get("clk_drift_ns_s")),

@@ -1012,9 +1012,10 @@ esp_err_t NtpWebServer::gps_sats_get_handler(httpd_req_t *req)
             cJSON_AddNumberToObject(row, "elev", s.elev);
             cJSON_AddNumberToObject(row, "azim", s.azim);
             cJSON_AddNumberToObject(row, "flags", static_cast<double>(s.flags));
-            /* Omitted when not available, since 0 is a valid residual. */
+            /* Omitted when not available, since 0 is a valid residual. NAV-SAT
+             * prRes is in 0.1 m, so centimetres are ten times it. */
             if (s.prResValid) {
-                cJSON_AddNumberToObject(row, "prres_cm", static_cast<double>(s.prRes));
+                cJSON_AddNumberToObject(row, "prres_cm", static_cast<double>(s.prRes) * 10.0);
             }
             cJSON_AddItemToArray(list, row);
         }

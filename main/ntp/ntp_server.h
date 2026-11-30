@@ -128,7 +128,6 @@ private:
     std::atomic<uint32_t>    m_ilHit{0};
     std::atomic<uint32_t>    m_ilSaved{0};
     std::atomic<uint32_t>    m_ilKeyOnly{0};
-    TxLag                    m_txLag;
     std::atomic<uint32_t>    m_ratePerMin{0};
     std::atomic<int64_t>     m_lastServedUs{-1};
     std::atomic<uint8_t>     m_clients{0};

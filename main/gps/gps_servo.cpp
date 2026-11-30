@@ -364,13 +364,19 @@ size_t GpsTime::drainSamples(uint32_t since, Sample *out, size_t max, uint32_t &
     } else {
         lost = 0;
     }
-    size_t copied = 0;
+    size_t   copied = 0;
+    uint32_t torn   = 0;
     for (uint32_t seq = since; seq < newest && copied < max; ++seq) {
         out[copied] = m_samples[seq % kSampleRing];
         if (out[copied].seq == seq) {
             ++copied;
+        } else {
+            /* Overwritten between the copy and the check. Counted as lost so the
+             * reader records a gap instead of finding an unexplained hole. */
+            ++torn;
         }
     }
+    lost += torn;
     return copied;
 }
 
@@ -613,6 +619,11 @@ void GpsTime::steer()
 
 void GpsTime::slew(int64_t offsetNs)
 {
+    /* adjtime() takes microseconds, so anything smaller would be truncated to a
+     * zero request rather than applied. */
+    if (offsetNs < kSlewDeadbandNs && offsetNs > -kSlewDeadbandNs) {
+        return;
+    }
     /* IDF's adjtime() slews at 1/64 of elapsed time, and a new call replaces
      * the remaining adjustment. */
     int64_t sec  = offsetNs / 1000000000;

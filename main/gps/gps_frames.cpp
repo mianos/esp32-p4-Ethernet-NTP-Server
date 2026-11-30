@@ -218,18 +218,24 @@ void GpsTime::onNavDop(const ubx::Frame &f)
     if (f.len < 18) {
         return;
     }
-    /* 0xFFFF means unknown. */
-    const auto dop = [&f](std::size_t at) {
+    /* 0xFFFF is u-blox's "unknown", and this module writes 9999 (99.99) in the
+     * same fields, which would otherwise be published as a usable figure. */
+    constexpr uint16_t kUnknownRaw = 9999;
+    const auto        dop          = [&f](std::size_t at) {
         const uint16_t raw = f.u2(at);
-        return raw == 0xFFFF ? 0.0F : static_cast<float>(raw) / 100.0F;
+        return (raw >= kUnknownRaw) ? 0.0F : static_cast<float>(raw) / 100.0F;
     };
     const float   gDop  = dop(4);
     const float   pDop  = dop(6);
     const float   vDop  = dop(10);
     const float   hDop  = dop(12);
     const int64_t nowUs = esp_timer_get_time();
+    /* gDOP cannot be below pDOP, so one sentinel in the set means none of it is
+     * a solution; report the whole block unknown rather than a set that cannot
+     * be true. */
+    const float gDopOut = (pDop == 0.0F || vDop == 0.0F || hDop == 0.0F) ? 0.0F : gDop;
     portENTER_CRITICAL(&m_mux);
-    m_gDop    = gDop;
+    m_gDop    = gDopOut;
     m_pDop    = pDop;
     m_vDop    = vDop;
     m_hDop    = hDop;

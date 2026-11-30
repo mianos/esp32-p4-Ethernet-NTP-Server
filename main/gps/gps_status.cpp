@@ -601,7 +601,7 @@ void GpsTime::logLockChange()
 }
 
 /* The most dispersion served as stratum 1; beyond it replies are stratum 16,
- * refid INIT. A healthy box states about 40 us. */
+ * refid INIT. A healthy box states about 22 us. */
 constexpr int64_t kServeHonestNs = 400000;
 
 /* The client-measured ServePath term alone must not be able to demote. */

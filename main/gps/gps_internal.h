@@ -170,6 +170,11 @@ constexpr int64_t kStepThresholdNs = 10000000; /* 10 ms */
  * the step's latency, so it is left to the servo. */
 constexpr int64_t kPostStepSlewNs = 2000000; /* 2 ms */
 
+/* Below this the system clock is left alone. adjtime() takes microseconds, so a
+ * smaller offset would be truncated to a zero request: writing that out as a
+ * correction would claim a deadband nobody chose. */
+constexpr int64_t kSlewDeadbandNs = 1000; /* 1 us */
+
 /* PTP stamps carry the 1588 counter raw, so its phase against the edge is
  * walked out with a rate bias (phcslew.h) and only stepped when it is beyond
  * phcslew::kStepOverNs for several edges in a row. NTP uses counter

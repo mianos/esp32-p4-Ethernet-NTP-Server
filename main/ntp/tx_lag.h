@@ -36,9 +36,6 @@ public:
     void setEnabled(bool on) { m_enabled.store(on, std::memory_order_relaxed); }
     bool enabled() const { return m_enabled.load(std::memory_order_relaxed); }
 
-    /* Unused; the receive side is covered by ServePath. */
-    int64_t rxLagNs() const { return lagNs(); }
-
     double lagUs() const { return static_cast<double>(lagNs()) / 1000.0; }
     double scatterUs() const { return static_cast<double>(scatterNs()) / 1000.0; }
 

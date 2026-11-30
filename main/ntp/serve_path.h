@@ -2,7 +2,7 @@
  * A dispersion term measured on real traffic. For each client, our receive
  * stamp minus its transmit stamp is its offset plus the path; over a minute
  * the offset is roughly constant, so half the range is path variation. The
- * claim rises at once, decays 4% a minute, and is held between a floor and a
+ * claim rises at once, decays 10% a minute, and is held between a floor and a
  * cap. It only widens dispersion and never steers the clock.
  */
 #pragma once
@@ -34,11 +34,19 @@ public:
 private:
     ServePath() = default;
 
-    static constexpr int64_t kFloorNs = 40000;
-    /* The claim at boot, before anything is measured. */
-    static constexpr int64_t kStartNs = 150000;
+    /* What our own stamping path is worth before a client has said anything:
+     * the 1588 read (4.7 µs measured on the board), the 2 µs interrupt
+     * allowance, and the queueing one reply can pick up. The floor was 40 µs,
+     * which no measured half-range ever reached on the LAN, so it did not bound
+     * a measurement -- it replaced one, and every client was told 40 µs it
+     * could not have been wrong by. A client that really does see a worse path
+     * raises this through observe(). */
+    static constexpr int64_t kFloorNs = 15000;
+    /* The claim at boot, before anything is measured; 10% a minute brings it to
+     * the floor in about fifteen minutes. */
+    static constexpr int64_t kStartNs = 60000;
 
-    static constexpr double kDecayPerMin = 0.04;
+    static constexpr double kDecayPerMin = 0.10;
     /* Observations in the first minutes after boot are ignored. */
     static constexpr int64_t  kSettleUs   = 180000000;
     static constexpr int64_t  kPeriodUs   = 60000000;
