@@ -207,9 +207,13 @@ bool allKnown(const uint8_t *field, size_t len, const char *const *list, size_t 
     return true;
 }
 
-double ms(int64_t ns)
+/* RFC 5905 appendix B states every delay, offset, dispersion and jitter in
+ * seconds, and ntpq compares them with its own figures in those units, so a
+ * millisecond here reads as a thousand times the real uncertainty. The facts
+ * carry nanoseconds. */
+double sec(int64_t ns)
 {
-    return static_cast<double>(ns) / 1e6;
+    return static_cast<double>(ns) / 1e9;
 }
 
 /* System variables, named per RFC 5905 appendix B for ntpq sysinfo and
@@ -225,12 +229,12 @@ void writeSystemVars(Writer &w, const ControlFacts &f)
     w.pair("refid", "\"%s\"", refIdText(f.refId, f.stratum).c_str());
     w.integer("leap", f.locked ? f.leap : 3);
     w.integer("precision", kPrecision);
-    w.pair("rootdelay", "%.6f", ms(f.rootDelayNs));
-    w.pair("rootdisp", "%.6f", ms(f.dispersionNs));
-    w.pair("rootdist", "%.6f", ms(f.rootDelayNs / 2 + f.dispersionNs));
+    w.pair("rootdelay", "%.9f", sec(f.rootDelayNs));
+    w.pair("rootdisp", "%.9f", sec(f.dispersionNs));
+    w.pair("rootdist", "%.9f", sec(f.rootDelayNs / 2 + f.dispersionNs));
     stamp(w, "reftime", f.lastSync);
-    w.pair("sys_jitter", "%.6f", ms(f.jitterNs));
-    w.pair("clk_jitter", "%.6f", ms(f.jitterNs));
+    w.pair("sys_jitter", "%.9f", sec(f.jitterNs));
+    w.pair("clk_jitter", "%.9f", sec(f.jitterNs));
     w.pair("clk_wander", "0.000000");
     w.pair("authdelay", "0.000000");
 
@@ -275,15 +279,15 @@ void writePeerVars(Writer &w, const ControlFacts &f)
     w.pair("refid", "\"%s\"", refIdText(f.refId, f.stratum).c_str());
     w.integer("leap", f.locked ? f.leap : 3);
     w.integer("precision", kPrecision);
-    w.pair("delay", "%.6f", ms(f.rootDelayNs));
-    w.pair("offset", "%.6f", ms(f.offsetNs));
-    w.pair("dispersion", "%.6f", ms(f.dispersionNs));
-    w.pair("jitter", "%.6f", ms(f.jitterNs));
-    w.pair("filtdelay", "%.6f", ms(f.rootDelayNs));
-    w.pair("filtoffset", "%.6f", ms(f.offsetNs));
-    w.pair("filtdisp", "%.6f", ms(f.dispersionNs));
-    w.pair("rootdelay", "%.6f", ms(f.rootDelayNs));
-    w.pair("rootdisp", "%.6f", ms(f.dispersionNs));
+    w.pair("delay", "%.9f", sec(f.rootDelayNs));
+    w.pair("offset", "%.9f", sec(f.offsetNs));
+    w.pair("dispersion", "%.9f", sec(f.dispersionNs));
+    w.pair("jitter", "%.9f", sec(f.jitterNs));
+    w.pair("filtdelay", "%.9f", sec(f.rootDelayNs));
+    w.pair("filtoffset", "%.9f", sec(f.offsetNs));
+    w.pair("filtdisp", "%.9f", sec(f.dispersionNs));
+    w.pair("rootdelay", "%.9f", sec(f.rootDelayNs));
+    w.pair("rootdisp", "%.9f", sec(f.dispersionNs));
     w.pair("flash", "0x%04x", 0u);
     stamp(w, "reftime", f.lastSync);
     stamp(w, "rec", f.lastSync);

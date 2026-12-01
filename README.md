@@ -786,11 +786,13 @@ half-applied, because a write would only duplicate `POST /config`.
 $ ntpq -p <box>
      remote           refid      st t when poll reach   delay   offset   jitter
 ==============================================================================
-*GPS(0)          .GPS.            1 l    -   16  1567   0.0520   0.0146   0.0004
+*GPS(0)          .GPS.            1 l    -   16  1567    0.000    0.000    0.000
 ```
 
 One association. An unlocked clock clears its reach bit and shows as
-unreachable with stratum 16.
+unreachable with stratum 16. The three time columns are seconds, as appendix B
+of RFC 5905 defines them, so this receiver's nanosecond offset prints as 0.000;
+`ntpq -u -p <box>` shows the same figures with units.
 
 ### Testing it
 
