@@ -34,7 +34,7 @@ dependencies:
       git: git@github.com:mianos/mianesp.git
       path: components/jsonwrapper
       type: git
-    version: 01a3dddcfcdfba84025eef5ea5cd66d2d0a7a858
+    version: 830825225b9d41bae38ee818795e0f60d2fa6600
   nvsstoragemanager:
     component_hash: 17abcaed9caf3c8dc23e40baaa180de517980b84cc45c1d668065b7851e58ed2
     dependencies: []
@@ -42,7 +42,7 @@ dependencies:
       git: git@github.com:mianos/mianesp.git
       path: components/nvsstoragemanager
       type: git
-    version: 01a3dddcfcdfba84025eef5ea5cd66d2d0a7a858
+    version: 830825225b9d41bae38ee818795e0f60d2fa6600
   settingsbase:
     component_hash: 6605801bc4e427e3d35041e5a2b6c4cad366cfe12171e3f9ac246a77ba8d68ab
     dependencies:
@@ -58,9 +58,9 @@ dependencies:
       git: git@github.com:mianos/mianesp.git
       path: components/settingsbase
       type: git
-    version: 01a3dddcfcdfba84025eef5ea5cd66d2d0a7a858
+    version: 830825225b9d41bae38ee818795e0f60d2fa6600
   webserver:
-    component_hash: 7ded32300f49d3374a256ccccdd8ff2a8e3f5d67c448cdf1d73f336a16b721f1
+    component_hash: a832dec62b5a25987a9a0396d60c5be80dcc7fa36c8b5d9cb3a0d3af2a87675d
     dependencies:
     - git: git@github.com:mianos/mianesp.git
       name: jsonwrapper
@@ -74,7 +74,7 @@ dependencies:
       git: git@github.com:mianos/mianesp.git
       path: components/webserver
       type: git
-    version: 01a3dddcfcdfba84025eef5ea5cd66d2d0a7a858
+    version: 830825225b9d41bae38ee818795e0f60d2fa6600
 direct_dependencies:
 - cmd_nvs
 - cmd_system
