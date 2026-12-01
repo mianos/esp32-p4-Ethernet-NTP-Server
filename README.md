@@ -7,8 +7,9 @@ edges and stamps packets in hardware. The board serves NTPv3/v4 on UDP/123 over
 IPv4 and IPv6, and PTP over Ethernet.
 
 It also carries the HTTP surface of the other [mianesp](https://github.com/mianos/mianesp)
-devices — `/healthz`, `/config`, OTA — and a serial console on the flashing
-cable, so a box with no working network is still configurable.
+devices — `/healthz`, `/config`, OTA — plus `/metrics` for Prometheus and `/logs`
+for the last few hundred lines of its own log, and a serial console on the
+flashing cable, so a box with no working network is still configurable.
 
 Target board: **Waveshare ESP32-P4-ETH** (ESP32-P4NRW32, 32 MB flash, IP101GRI
 10/100 PHY, RJ45). The P4 has an Ethernet MAC and no PHY, so the board's IP101 is
@@ -92,10 +93,15 @@ is git-ignored and cached after the first build; `espressif/cjson` comes from th
 component registry and needs network once.
 
 `sdkconfig.defaults` holds the required options — lwIP SNTP/DHCP-option-42,
-IPv6/SLAAC, and the two-OTA partition table (`nvs`, `otadata`, `phy_init`,
-two 1700 K app slots). It only seeds a *fresh* `sdkconfig`; after pulling a
-change like that, `rm sdkconfig` or run `idf.py menuconfig` before building.
-`nvs` sits at the same offset in both partition tables, so settings survive.
+IPv6/SLAAC, the local partition table and core dumps to flash. It only seeds a
+*fresh* `sdkconfig`; after pulling a change like that, `rm sdkconfig` or run
+`idf.py menuconfig` before building.
+
+`partitions.csv` is IDF's `partitions_two_ota_large.csv` (`nvs`, `otadata`,
+`phy_init`, two 1700 K app slots) with a 128 K `coredump` partition appended.
+Offsets are left to the generator, so every partition a flashed box already has
+stays where it is and settings survive an OTA onto this table — including the
+`auth` namespace, since it is inside `nvs`.
 
 USB is only needed the first time, or to recover. After that, updates go over the
 network — see [Updating over the network](#updating-over-the-network).
@@ -182,8 +188,9 @@ The console covers what the HTTP API does, for when the network is the fault.
 Settings go through the same validation as `POST /config`, and actions use the
 same functions as the HTTP handlers.
 
-The console is unauthenticated, and `config` prints the whole blob — there are no
-secrets in it.
+The console is unauthenticated; the cable is the credential. `config` prints the
+whole blob, and there are no secrets in it — the [API token](#the-token) is kept
+in its own NVS namespace and is only ever reported as its length.
 
 **Addressing** — prints what it did and the new state.
 
@@ -200,6 +207,7 @@ secrets in it.
 | Command | Effect |
 |---|---|
 | `status` | one screen: version, uptime, link, addressing, IPv6, fix, mode, owner, stratum, dispersion |
+| `logs [bytes]` | the tail of the RAM log, up to the given size (default 4096) — the same ring `/logs` serves, without opening the port that resets the board |
 
 **Service**
 
@@ -211,6 +219,9 @@ secrets in it.
 | `hostname [name]` | DHCP hostname |
 | `log [<ip> <port>]` | UDP log sink |
 | `console on` / `console off` | prompt and silence, or back to the log stream |
+| `token` | say whether writes need a token |
+| `token set <value>` | set or replace it: 1..64 printable characters, no spaces |
+| `token clear` | drop it; every write is open again |
 
 **Config**
 
@@ -218,7 +229,7 @@ secrets in it.
 |---|---|
 | `config` | print the stored config, pretty (`config raw` for one line) |
 | `config set <key> <value>` | any key from [Configuration](#configuration) |
-| `config reset` | compiled-in defaults; the boot count survives |
+| `config reset` | compiled-in defaults, keeping what was measured on this unit: the survey, held position, delays, baud and boot count |
 
 **Receiver**
 
@@ -243,8 +254,10 @@ secrets in it.
 
 Not on the console, deliberately: firmware upload (an upload needs the network it
 is delivered over, and a serial reflash is the fallback anyway) and static IPv6
-(SLAAC only). `config reset` clears `gpsFixedPos`, `antDelayNs` and
-`gpsUserDelayNs` with everything else, so record them before a reset.
+(SLAAC only). `config reset` keeps the calibration because that is the part a
+reset cannot rediscover from the network: a box reset in the field comes back
+serving, on the same antenna position, without anyone driving out to survey it
+again. `gps defaults` is the command that forgets the receiver's own setup.
 
 ## Configuration
 
@@ -282,8 +295,8 @@ $ curl -s -X POST http://<box>/config/reset
 ```
 
 Body size is capped at 4 KB and string values at 63 characters; longer values are
-truncated and logged. Nothing is authenticated — anything on the LAN can
-reconfigure the box.
+truncated and logged. Writes are open until a token is set, and then need it —
+see [the token](#the-token).
 
 ## HTTP API
 
@@ -294,9 +307,13 @@ wrong methods get the same JSON shape.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/healthz` | uptime, clock, build, heap, link, addresses, clock source, servo, responder |
+| GET | `/metrics` | the same state as Prometheus text |
 | GET | `/config` | current settings |
 | POST | `/config` | apply any subset of the keys, persist, echo back |
-| POST | `/config/reset` | compiled-in defaults |
+| POST | `/config/reset` | compiled-in defaults, keeping the unit's calibration |
+| GET | `/logs` | the tail of the log kept in RAM, as text |
+| GET | `/auth` | whether writes need a token, and its length |
+| POST | `/auth` | `{"token":"..."}` to set it, `{"token":""}` to clear it |
 | POST | `/ntp/sync` | poll the upstream now and wait up to 5 s; while the receiver serves, report the lock |
 | POST | `/ntp/txlag` | transmit correction on or off, for A/B runs |
 | GET | `/gps/info` | receiver identity, servo, signal, antenna, configuration answers |
@@ -313,21 +330,146 @@ wrong methods get the same JSON shape.
 | POST | `/config` `ptpMode`/`ptpDomain`/`ptpPriority1` | PTP, see [PTP](#ptp) |
 | GET | `/firmware` | build and slot information |
 | POST | `/firmware` | write the body into the inactive slot and reboot into it |
+| GET | `/coredump` | what the last panic was: whether there is one, its size and reason |
+| POST | `/coredump` | `{"action":"erase"}` — drop the stored dump |
+
+Reads are open: a monitor should not need a secret to say a box is healthy, and
+none of them carries one. Writes are open until a token is set, and then need it
+on every request — `POST /config`, `/gps/*`, `/firmware`, `/coredump` and a
+change to the token itself. `GET /logs` and `GET /coredump` are the exception
+among reads, because the log says what is installed and where it is and the dump
+contains RAM: those two want the token too.
 
 `/healthz` reports `ptp_mode`, and while PTP is on the domain and its counters:
 `ptp_sync_sent`, `ptp_announce_sent`, `ptp_delay_resp`, `ptp_frames`,
 `ptp_last_peer`, plus `ptp_offset_ns` and `ptp_slave_measured` as a slave.
 
-`/healthz` reports the clock source, the responder's live claim, the receiver's
-fix and the servo, and the hardware stamp path: `phc` (the 1588 counter is
-running), `hw_rx_stamps`, `hw_tx_stamps` and `hw_tx_missing` — a zero that is not
-moving is the answer. Some fields are present only when they apply, because a
-healthy box has nothing to say about them: `gps_tp5_rejected`,
-`gps_ant_cfg_rejected`, `gps_ant_short`, `gps_ant_latched`,
-`gps_pps_suppressed_s`. Address fields are omitted until each address exists.
+It also reports the clock source, the responder's live claim, the receiver's fix
+and the servo, and the hardware stamp path: `phc` (the 1588 counter is running),
+`hw_rx_stamps`, `hw_tx_stamps` and `hw_tx_missing` — a zero that is not moving is
+the answer. Some fields are present only when they apply, because a healthy box
+has nothing to say about them: `gps_tp5_rejected`, `gps_ant_cfg_rejected`,
+`gps_ant_short`, `gps_ant_latched`, `gps_pps_suppressed_s`. Address fields are
+omitted until each address exists. `ip` is the board's, not the caller's: the
+same JSON comes back over either family. `/metrics` carries the same state, in
+the shape a scraper wants.
 
-`ip` is the board's, not the caller's: the same JSON comes back over either
-family.
+### `/metrics`
+
+Prometheus text: one `# TYPE` line per family, then the sample, prefixed
+`ntpbox_`. Values are in base units — seconds, bytes, parts per billion — so a
+duration is a float with nine significant digits and a count stays an integer
+(`2^24` reads as a count, not as `1.6777216e+07`). Counters are `_total` and only
+climb; gauges are the state at this scrape.
+
+```console
+$ curl -s http://<box>/metrics | grep -c '^ntpbox_'
+$ curl -s http://<box>/metrics | grep ntpbox_gps_
+```
+
+Grouped by the question each answers, with `...` standing in for the prefix above:
+
+| Group | Families |
+|---|---|
+| identity | `ntpbox_info` (version, slot and reset reason as labels), `ntpbox_uptime_seconds`, `ntpbox_boots_total`, `ntpbox_ota_confirmed` |
+| memory | `ntpbox_heap_free_bytes`, `ntpbox_heap_min_free_bytes`, `ntpbox_heap_largest_block_bytes` |
+| API | `ntpbox_api_token_set`, `ntpbox_api_requests_total`, `ntpbox_api_refused_total`, `ntpbox_log_dropped_bytes_total` |
+| clock source | `ntpbox_time_owner_info{owner=...}`, `ntpbox_time_fallback_total`, `ntpbox_time_fallback_age_seconds` |
+| the receiver | `ntpbox_gps_locked`, `..._fix`, `..._satellites`, `..._satellites_used`, `..._time_valid`, `..._anchored`, `..._pps_total`, `..._pps_age_seconds` |
+| the UART | `ntpbox_gps_uart_rx_bytes_total`, `..._tx_bytes_total`, `..._parity_total`, `..._framing_total`, `..._overrun_total`, `ntpbox_gps_frames_total`, `..._frames_dropped_checksum_total`, `..._frames_dropped_length_total`, `..._baud_rescans_total` |
+| signal and geometry | `ntpbox_gps_cn0_max_db_hz`, `..._cn0_mean_db_hz`, `ntpbox_gps_dop{dimension=...}` (geometric, position, horizontal, vertical), `..._jamming_index`, `..._agc_count`, `..._noise_per_ms` |
+| the receiver's own accuracy | `ntpbox_gps_time_accuracy_seconds`, `..._frequency_accuracy_ppb`, `..._quantisation_error_seconds` |
+| the servo | `ntpbox_clock_phase_error_seconds`, `..._phase_steps_total`, `..._phase_step_ppb`, `ntpbox_clock_rate_ppb`, `ntpbox_clock_rate_samples`, `ntpbox_gps_dispersion_seconds`, `..._servo_steps_total`, `..._servo_clamps_total`, `..._edge_outliers_total`, `..._edge_rejects_total`, `..._stamp_jitter_seconds` |
+| antenna and holdover | `ntpbox_gps_antenna_short`, `..._antenna_latched`, `..._pps_suppressed_seconds`, `..._last_holdover_seconds`, `..._last_holdover_error_seconds` |
+| u-center | `ntpbox_gps_bridge_active`, `..._bridge_clients`, `..._bridge_sessions_total`, `..._bridge_refused_total`, `..._bridge_rx_bytes_total`, `..._bridge_tx_bytes_total` |
+| the site's position | `ntpbox_gps_time_mode_info{mode=...}`, `..._hold_validated`, `..._survey_elapsed_seconds`, `..._survey_target_seconds`, `..._survey_accuracy_metres` |
+| the upstream | `ntpbox_upstream_locked`, `..._reachable`, `..._last_sync_seconds` |
+| hardware stamps | `ntpbox_phc_hardware`, `ntpbox_hw_rx_stamps_total`, `ntpbox_hw_tx_stamps_total`, `ntpbox_hw_tx_missing_total`, `ntpbox_hw_tx_errors_total` |
+| PTP | `ntpbox_ptp_info{mode=...}`, `ntpbox_ptp_frames_total`, `..._sync_sent_total`, `..._announce_sent_total`, `..._delay_resp_total`, `ntpbox_ptp_slave_offset_seconds`, `..._slave_measured_total` |
+| serving | `ntpbox_ntp_serving`, `..._stratum`, `..._leap`, `..._demoted`, `..._root_delay_seconds`, `..._root_dispersion_seconds`, `..._requests_total`, `..._answered_total`, `..._kod_total`, `..._dropped_total`, `..._clients`, `..._rate_per_minute`, `..._tx_lag_seconds`, `..._tx_scatter_seconds`, `..._tx_corrected_total`, `..._serve_bound_seconds`, `..._interleaved_*` |
+
+The families that only apply sometimes are absent rather than zero: the upstream
+block while the receiver owns the clock, the PTP counters while PTP is `off`, the
+serving block while `serveNtp` is `off`, and the holdover and suppression gauges
+until there has been one. The receiver's are gated the same way — the UART
+counters until MON-IO has answered, the C/N0 group until satellites are being
+used, the DOP group until NAV-DOP has arrived, the accuracy pair until NAV-CLOCK
+has, the jamming group until MON-HW has answered (which does not need a fix), the
+bridge counters until a u-center session has been opened, and the survey group
+until a survey is running. So an absent family means "not applicable now", and
+`ntpbox_gps_locked`, `ntpbox_ntp_serving`, `ntpbox_link_up` are the flags that
+say whether the rest of the group means anything. `ntpbox_info`,
+`ntpbox_time_owner_info`, `ntpbox_ptp_info` and `ntpbox_gps_time_mode_info` carry
+the version, slot, reset reason, clock owner, PTP mode and time mode as labels.
+
+Three are worth an alert on a time server: `ntpbox_gps_locked` falling,
+`ntpbox_clock_phase_error_seconds` rising past a microsecond, and
+`ntpbox_time_fallback_total` climbing — the first two mean the clock is no longer
+being steered, the third means it already is not. Four more say why it stopped,
+or that something else will break first: `ntpbox_ota_confirmed` going to 0 (this
+image rolls back at the next reset), `ntpbox_api_refused_total` climbing while
+`ntpbox_api_requests_total` barely moves (somebody is guessing at the token),
+`ntpbox_log_dropped_bytes_total` climbing (the RAM log has lost its history,
+which is what a crash note needs), and `ntpbox_gps_jamming_index` rising while
+`ntpbox_gps_agc_count` falls (an interferer, not weather).
+
+
+### The token
+
+`POST /auth` sets it, `GET /auth` reports `{"required":true,"length":24}` and
+never the value — the length is enough to check a stored copy against.
+
+```console
+$ curl -s -X POST -d '{"token":"'"$(openssl rand -hex 16)"'"}' http://<box>/auth
+{"required":true,"length":32}
+$ curl -s -H 'X-Auth-Token: <token>' -X POST http://<box>/config/reset
+$ curl -s -X POST http://<box>/config/reset
+{"error":"missing or wrong token: see GET /auth","statusCode":401}
+```
+
+Either `X-Auth-Token: <token>` or `Authorization: Bearer <token>`; the compare is
+constant-time, and 401 carries `WWW-Authenticate: Bearer`. Refusals are logged
+once every twenty, so an attacker cannot use the log as a lever, and counted:
+`ntpbox_api_refused_total` against `ntpbox_api_requests_total` is the same fact
+without needing the token to read it.
+
+The bootstrap is deliberate: while no token is set, `POST /auth` needs none,
+because that is how the first one gets there. Once one exists, setting,
+replacing or clearing it needs the current token — no network path can drop it
+without presenting it. It lives in its own NVS namespace, so `GET /config` never
+prints it, `config reset` never clears it, and `token clear` on the console is
+the way back in when the token is lost.
+
+### The log, in RAM
+
+The firmware's own log is mirrored into an 8 KB ring in internal RAM by the
+`esp_log` hook, so the lines that explain a fault survive the network going away
+with them — a UDP sink needs the network that just failed. `GET /logs` and
+`logs` on the console serve the same tail, oldest line first, with a first line
+saying how many bytes have been dropped since boot; a full ring costs one old
+line per new one, and 256-byte lines mean a hundred-odd of them. That first line
+is `ntpbox_log_dropped_bytes_total` on `/metrics`, which needs no token, so a
+monitor can watch the history disappear without being allowed to read it.
+`console on` silences the log at the level check, so the ring stops recording
+while the prompt is up and starts again at `console off` — a box left at the
+prompt has nothing new to show.
+
+### `/coredump`
+
+A panic on a mast leaves no UART to read, so `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`
+puts the failing task's stack in a 128 KB partition at the end of the table, and
+`GET /coredump` says afterwards what it was:
+
+```console
+$ curl -s -H 'X-Auth-Token: <token>' http://<box>/coredump
+{"present":true,"size":41224,"reason":"Guru Meditation Error: ...","note":"backtrace with `idf.py coredump-info` on the matching build"}
+```
+
+There is no download: a dump is only readable against the ELF for that exact
+build, which means the cable anyway. `POST /coredump` with `{"action":"erase"}`
+clears it. The partition is appended to IDF's `partitions_two_ota_large.csv` with
+the offsets left to the generator, so the layout a field unit already has is
+unchanged and an OTA can move a box onto the new table without touching NVS.
 
 ## GPS reference
 
@@ -817,6 +959,9 @@ $ curl --data-binary @build/esp32p4_ntp.bin http://<box>/firmware
 {"written":531328,"partition":"ota_0","rebooting":true}
 ```
 
+Add `-H 'X-Auth-Token: <token>'` once a token is set; without it the answer is
+`401` and nothing is written.
+
 `partition` is where the running image came from, `next_partition` where the next
 upload lands — successive updates alternate, which is the quickest proof one
 happened. `GET /firmware` also reports `confirmed`: `false` right after a write
@@ -833,8 +978,11 @@ What checks it:
   next reset returns to the previous slot; if it runs but stays unreachable for
   ten minutes, it rolls itself back. While an image is unconfirmed the endpoint
   answers `409`.
-- **Trust.** No authentication. On an untrusted network this wants a token or a
-  signed image.
+- **Trust.** The token, when one is set: `POST /firmware` is a write like any
+  other, so a box with a token refuses an upload that does not carry it. Without
+  one, anything on the LAN can install firmware. What the token does not give is
+  a signature — an upload that does carry it is trusted as far as the image
+  verifies, and no further.
 
 `"ota": false` at `GET /firmware` means the flashed partition table has no second
 slot; `POST /firmware` then answers `500` and updating needs the cable.
@@ -898,6 +1046,12 @@ the box. See `viewer/README.md`.
 - **An update does not take and the box comes back on the other slot**: the
   rollback. `OTA image confirmed` absent means the new image died, or stayed
   unreachable, before it was confirmed; the console says why.
+- **Every write answers `401`**: a token is set. `GET /auth` says how long it is;
+  send it as `X-Auth-Token`. If it is lost, `token clear` on the console is the
+  only way in — by design, not by omission.
+- **The box rebooted by itself and the log that would say why is gone**: it is
+  not. `GET /coredump` (or `idf.py coredump-info`, with the matching ELF) reads
+  the reason out of flash, and `GET /logs` has the lines before the panic.
 - **The first build fails fetching `cjson`**: the registry is unreachable. Build
   once with network.
 
@@ -906,10 +1060,11 @@ the box. See `viewer/README.md`.
 | Path | Contents |
 |---|---|
 | **`main/app/`** | **start-up, configuration and the console** |
-| `main.cpp` | boot order only: NVS, settings, netif + event loop, the GPS, the clock, then the link |
+| `main.cpp` | boot order only: NVS, settings, the log ring, the GPS, the clock, then the link |
 | `settings.{cpp,h}` | `Settings` — the stored keys and their defaults |
 | `config_apply.{cpp,h}` | the sequence that runs after a setting changes: hostname, address, time source |
 | `console.{cpp,h}` | the serial console and its commands |
+| `logring.{cpp,h}` | the 8 KB log ring in RAM, installed as the `esp_log` hook |
 | `cores.h` | which core is kept for the PPS interrupt and which runs everything else |
 | `text.h` | formatting and parsing without a format string |
 | **`main/gps/`** | **the receiver and the clock built on it** |
@@ -942,8 +1097,10 @@ the box. See `viewer/README.md`.
 | `net_state.{cpp,h}` | read-only link and address accessors |
 | `net_log.{cpp,h}` | the UDP log sink |
 | **`main/http/`** | **the HTTP surface** |
-| `web_server.{cpp,h}` | the HTTP handlers |
+| `web_server.{cpp,h}` | the HTTP handlers, the route table with each route's access, `/metrics`, `/logs`, `/coredump` |
+| `auth.{cpp,h}` | `ApiAuth` — the token, in its own NVS namespace |
 | **elsewhere** | |
+| `partitions.csv` | IDF's `two_ota_large` plus a 128 KB `coredump` partition |
 | `test/run.sh` | host tests: `leap_test.cpp` and `phcslew_test.cpp` compile the firmware's own headers, no board |
 | `tools/ntp_test.py` | wire-level probe: silence cases, origin echo, IPv6, the rate limiter |
 | `tools/ubx.py`, `tools/ubx_test.py` | host twin of the decoder, and its tests |

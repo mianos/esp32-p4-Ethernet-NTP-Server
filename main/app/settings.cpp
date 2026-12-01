@@ -80,6 +80,29 @@ void Settings::begin()
     log();            // "hostname=... tz=... timeSource=... ntpServer=..."
 }
 
+void Settings::resetToDefaultsKeepingCalibration()
+{
+    /* None of these six has an onChange callback (tz, timeSource and serveNtp
+     * are the only ones), so restoring them cannot fire anything twice. */
+    const std::string timeMode  = m_gpsTimeMode;
+    const std::string fixedPos  = m_gpsFixedPos;
+    const std::string survey    = m_gpsSurvey;
+    const std::string antDelay  = m_antDelayNs;
+    const std::string userDelay = m_gpsUserDelayNs;
+    const std::string baud      = m_gpsBaud;
+    const std::string boots     = m_boots;
+
+    resetToDefaults(); /* every onChange fires here */
+
+    m_gpsTimeMode    = timeMode;
+    m_gpsFixedPos    = fixedPos;
+    m_gpsSurvey      = survey;
+    m_antDelayNs     = antDelay;
+    m_gpsUserDelayNs = userDelay;
+    m_gpsBaud        = baud;
+    m_boots          = boots;
+}
+
 Settings::TimeSource Settings::parseTimeSource(const std::string &text)
 {
     if (text == "dhcp") {

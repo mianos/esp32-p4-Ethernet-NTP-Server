@@ -17,7 +17,18 @@ CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
 # POST /firmware; that needs a second slot to write into. The app is ~0.5 MB of
 # a 32 MB part, so the spare slot costs nothing. nvs stays at 0x9000 in both
 # layouts, so settings survive the one-off USB reflash that installs this table.
-CONFIG_PARTITION_TABLE_TWO_OTA_LARGE=y
+#
+# partitions.csv is IDF's two_ota_large layout with a coredump partition
+# appended: same offsets for every partition the old table had, so a box can be
+# moved onto it by OTA without touching nvs.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# A panic writes the failing task's stack to flash, and the boot after it can
+# report why (GET /coredump). Without this the explanation only ever existed on
+# a UART that a box on a mast does not have. ELF and SHA256 are the format the
+# coredump component selects by itself; only the destination is set here.
+CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 
 # An OTA'd image boots as ESP_OTA_IMG_PENDING_VERIFY and the bootloader drops
 # back to the previous slot unless the app confirms itself; main.cpp does that

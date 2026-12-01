@@ -5,12 +5,15 @@
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
+#include <format>
 #include <inttypes.h>
 #include <optional>
 #include <vector>
 #include <string>
 
 #include "esp_app_desc.h"
+#include "esp_core_dump.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_netif.h"
@@ -21,6 +24,8 @@
 
 #include "clock/clock_source.h"
 #include "app/config_apply.h"
+#include "app/logring.h"
+#include "http/auth.h"
 #include "net/eth_link.h"
 #include "gps/gps_time.h"
 #include "gps/leap.h"
@@ -77,6 +82,74 @@ bool clockIsSet()
     return time(nullptr) >= 1577836800; /* 2020-01-01T00:00:00Z */
 }
 
+/* GET /logs serves the whole ring, which is this big. */
+constexpr size_t kLogRingBytes = 8192;
+
+/* How often a refused request is worth a log line: enough to notice somebody
+ * trying, not enough to become a log flood of its own. */
+constexpr uint32_t kRejectionLogEvery = 20;
+
+/* /metrics counts. The httpd task is the only one that runs a handler, and it
+ * runs one request at a time, so dispatch() and the scrape that reads these are
+ * the same task: no lock, no atomic. */
+uint32_t s_requests = 0; /* requests that arrived at dispatch() */
+uint32_t s_refusals = 0; /* of those, refused for a missing or wrong token */
+
+/* Prometheus text exposition. One sample per family, so each call can carry its
+ * own # TYPE line; integers stay integers, since 2^24 as 1.6777216e+07 is a
+ * counter nobody can read, and seconds keep nine digits because a hundred
+ * nanoseconds matters on this box. */
+struct MetricsText {
+    std::string out;
+
+    void type(const char *name, const char *kind)
+    {
+        out += std::format("# TYPE {} {}\n", name, kind);
+    }
+
+    void sample(const char *name, int64_t value) { out += std::format("{} {}\n", name, value); }
+    void sample(const char *name, double value)
+    {
+        out += std::format("{} {:.9g}\n", name, value);
+    }
+
+    void counter(const char *name, uint32_t value)
+    {
+        type(name, "counter");
+        sample(name, static_cast<int64_t>(value));
+    }
+
+    void gauge(const char *name, double value)
+    {
+        type(name, "gauge");
+        sample(name, value);
+    }
+
+    void gaugeInt(const char *name, int64_t value)
+    {
+        type(name, "gauge");
+        sample(name, value);
+    }
+
+    void flag(const char *name, bool on)
+    {
+        type(name, "gauge");
+        sample(name, static_cast<int64_t>(on ? 1 : 0));
+    }
+
+    /* A duration held in nanoseconds. */
+    void nanos(const char *name, int64_t value)
+    {
+        gauge(name, static_cast<double>(value) / 1e9);
+    }
+
+    /* A duration held in microseconds, or a whole count of them. */
+    void micros(const char *name, double value)
+    {
+        gauge(name, value / 1e6);
+    }
+};
+
 }  // namespace
 
 NtpWebServer &NtpWebServer::instance()
@@ -109,33 +182,38 @@ void NtpWebServer::register_routes()
 {
     WebServer::register_routes();
 
-    struct Route {
-        const char    *uri;
-        httpd_method_t method;
-        esp_err_t (*handler)(httpd_req_t *req);
-    };
-
-    /* Kept in columns by hand. */
+    /* Kept in columns by hand. Token routes either change the box or say
+     * something about the installation that a stranger should not hear; the
+     * reads a monitoring system polls stay open, so a scraper needs no secret to
+     * watch a public time server. POST /auth is the exception: it is how the
+     * first token gets set, so it cannot itself demand one (it checks the
+     * current token inside once there is one). */
     // clang-format off
     static constexpr Route routes[] = {
-        {"/config",       HTTP_GET,  config_get_handler},
-        {"/config",       HTTP_POST, config_post_handler},
-        {"/config/reset", HTTP_POST, config_reset_post_handler},
-        {"/ntp/sync",     HTTP_POST, sync_post_handler},
-        {"/ntp/txlag",    HTTP_POST, txlag_post_handler},
-        {"/gps/pps",      HTTP_POST, gps_pps_post_handler},
-        {"/gps/ant",      HTTP_POST, gps_ant_post_handler},
-        {"/gps/gnss",     HTTP_POST, gps_gnss_post_handler},
-        {"/gps/survey",   HTTP_POST, gps_survey_post_handler},
-        {"/gps/info",     HTTP_GET,  gps_info_get_handler},
-        {"/gps/bench",    HTTP_GET,  gps_bench_get_handler},
-        {"/gps/sats",     HTTP_GET,  gps_sats_get_handler},
-        {"/gps/samples",  HTTP_GET,  gps_samples_get_handler},
-        {"/gps/reset",    HTTP_POST, gps_reset_post_handler},
-        {"/gps/baud",     HTTP_POST, gps_baud_post_handler},
-        {"/eth/restart",  HTTP_POST, eth_restart_post_handler},
-        {"/firmware",     HTTP_GET,  firmware_get_handler},
-        {"/firmware",     HTTP_POST, firmware_post_handler},
+        {"/metrics",      HTTP_GET,  metrics_get_handler, Access::Open},
+        {"/logs",         HTTP_GET,  logs_get_handler,    Access::Token},
+        {"/auth",         HTTP_GET,  auth_get_handler,    Access::Open},
+        {"/auth",         HTTP_POST, auth_post_handler,   Access::Open},
+        {"/coredump",     HTTP_GET,  coredump_get_handler, Access::Token},
+        {"/coredump",     HTTP_POST, coredump_post_handler, Access::Token},
+        {"/config",       HTTP_GET,  config_get_handler,  Access::Open},
+        {"/config",       HTTP_POST, config_post_handler, Access::Token},
+        {"/config/reset", HTTP_POST, config_reset_post_handler, Access::Token},
+        {"/ntp/sync",     HTTP_POST, sync_post_handler,   Access::Token},
+        {"/ntp/txlag",    HTTP_POST, txlag_post_handler,  Access::Token},
+        {"/gps/pps",      HTTP_POST, gps_pps_post_handler, Access::Token},
+        {"/gps/ant",      HTTP_POST, gps_ant_post_handler, Access::Token},
+        {"/gps/gnss",     HTTP_POST, gps_gnss_post_handler, Access::Token},
+        {"/gps/survey",   HTTP_POST, gps_survey_post_handler, Access::Token},
+        {"/gps/info",     HTTP_GET,  gps_info_get_handler, Access::Open},
+        {"/gps/bench",    HTTP_GET,  gps_bench_get_handler, Access::Open},
+        {"/gps/sats",     HTTP_GET,  gps_sats_get_handler, Access::Open},
+        {"/gps/samples",  HTTP_GET,  gps_samples_get_handler, Access::Open},
+        {"/gps/reset",    HTTP_POST, gps_reset_post_handler, Access::Token},
+        {"/gps/baud",     HTTP_POST, gps_baud_post_handler, Access::Token},
+        {"/eth/restart",  HTTP_POST, eth_restart_post_handler, Access::Token},
+        {"/firmware",     HTTP_GET,  firmware_get_handler, Access::Open},
+        {"/firmware",     HTTP_POST, firmware_post_handler, Access::Token},
     };
     // clang-format on
 
@@ -143,8 +221,9 @@ void NtpWebServer::register_routes()
         httpd_uri_t uri = {};
         uri.uri         = route.uri;
         uri.method      = route.method;
-        uri.handler     = route.handler;
-        uri.user_ctx    = webContext;
+        uri.handler     = dispatch;
+        /* Which route matched, so dispatch() can see the access it carries. */
+        uri.user_ctx = const_cast<Route *>(&route);
 
         esp_err_t err = httpd_register_uri_handler(server, &uri);
         if (err != ESP_OK) {
@@ -153,6 +232,162 @@ void NtpWebServer::register_routes()
             return;
         }
     }
+}
+
+esp_err_t NtpWebServer::dispatch(httpd_req_t *req)
+{
+    /* Counted here rather than per handler, so a probe that is refused and a
+     * request that is served are counted the same way. */
+    ++s_requests;
+
+    const Route *route = static_cast<const Route *>(req->user_ctx);
+    if (route == nullptr) {
+        return sendJsonError(req, 500, "route lost its context");
+    }
+    if (route->access == Access::Token && !authorized(req)) {
+        return ESP_FAIL; /* the 401 has been sent */
+    }
+    return route->handler(req);
+}
+
+bool NtpWebServer::authorized(httpd_req_t *req)
+{
+    ApiAuth &auth = ApiAuth::instance();
+    if (!auth.required() || auth.allow(req)) {
+        return true;
+    }
+
+    /* Sparse: a caller with the wrong token is worth knowing about, but not once
+     * per attempt. */
+    if (s_refusals++ % kRejectionLogEvery == 0) {
+        ESP_LOGW(TAG, "refused %s %s from %s: missing or wrong token",
+                 req->method == HTTP_POST ? "POST" : "GET", req->uri,
+                 callerAddress(req).c_str());
+    }
+
+    httpd_resp_set_hdr(req, "WWW-Authenticate", "Bearer");
+    sendJsonError(req, 401, "missing or wrong token: see GET /auth");
+    return false;
+}
+
+esp_err_t NtpWebServer::auth_get_handler(httpd_req_t *req)
+{
+    const ApiAuth &auth = ApiAuth::instance();
+
+    JsonWrapper doc;
+    /* The length, never the token: enough to check a stored copy against. */
+    doc.AddItem("required", auth.required());
+    doc.AddItem("length", static_cast<double>(auth.length()));
+    return sendJson(req, doc, 200);
+}
+
+esp_err_t NtpWebServer::auth_post_handler(httpd_req_t *req)
+{
+    ApiAuth &auth = ApiAuth::instance();
+    /* While no token is set, this is the only way to set the first one, so it
+     * cannot itself demand the token; after that, changing or clearing it does.
+     * Both cases therefore end up requiring the current token, except the very
+     * first call from a trusted LAN. */
+    if (auth.required() && !authorized(req)) {
+        return ESP_FAIL;
+    }
+
+    JsonWrapper doc;
+    if (!readJsonBodyTimed(req, doc)) {
+        return ESP_FAIL;
+    }
+    std::string token;
+    if (!doc.GetField("token", token)) {
+        return sendJsonError(req, 400, "expected {\"token\": \"...\"}; empty clears it");
+    }
+    if (!token.empty() && !ApiAuth::valid(token)) {
+        return sendJsonError(req, 400, "token must be 1..64 printable characters without spaces");
+    }
+    if (!auth.set(token)) {
+        return sendJsonError(req, 500, "could not store the token in NVS");
+    }
+
+    ESP_LOGW(TAG, "POST /auth from %s: token %s (%u characters)", callerAddress(req).c_str(),
+             token.empty() ? "cleared" : "set", static_cast<unsigned>(auth.length()));
+
+    JsonWrapper resp;
+    resp.AddItem("required", auth.required());
+    resp.AddItem("length", static_cast<double>(auth.length()));
+    return sendJson(req, resp, 200);
+}
+
+esp_err_t NtpWebServer::logs_get_handler(httpd_req_t *req)
+{
+    /* The whole ring: it is 8 KB at most, and a truncated tail is worse than no
+     * tail at all when the question is why the box stopped answering. */
+    std::string body = std::format("# {} bytes dropped since boot\n", logring::evicted());
+    body += logring::tail(kLogRingBytes);
+
+    httpd_resp_set_type(req, "text/plain; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, body.c_str(), static_cast<ssize_t>(body.size()));
+}
+
+esp_err_t NtpWebServer::coredump_get_handler(httpd_req_t *req)
+{
+    JsonWrapper doc;
+
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+    size_t          address = 0;
+    size_t          size    = 0;
+    const esp_err_t err     = esp_core_dump_image_get(&address, &size);
+    const bool      present = err == ESP_OK;
+    (void)address; /* not much use without the ELF, and not worth publishing */
+
+    doc.AddItem("present", present);
+    if (present) {
+        doc.AddItem("size", static_cast<double>(size));
+        char reason[192] = {};
+        if (esp_core_dump_get_panic_reason(reason, sizeof(reason)) == ESP_OK) {
+            doc.AddItem("reason", std::string(reason));
+        }
+        /* A dump is only readable with the matching ELF, which means the cable:
+         * deliberately not offered for download over the network. */
+        doc.AddItem("note", "backtrace with `idf.py coredump-info` on the matching build");
+    } else if (err != ESP_ERR_NOT_FOUND) {
+        doc.AddItem("error", esp_err_to_name(err));
+    }
+#else
+    doc.AddItem("present", false);
+    doc.AddItem("note", "built without CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH");
+#endif
+
+    return sendJson(req, doc, 200);
+}
+
+esp_err_t NtpWebServer::coredump_post_handler(httpd_req_t *req)
+{
+    JsonWrapper doc;
+    if (!readJsonBodyTimed(req, doc)) {
+        return ESP_FAIL;
+    }
+    std::string action;
+    if (!doc.GetField("action", action) || action != "erase") {
+        return sendJsonError(req, 400, "expected {\"action\": \"erase\"}");
+    }
+
+#if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH
+    const esp_err_t err = esp_core_dump_image_erase();
+    /* Nothing stored is the state the caller asked for. */
+    const bool ok = err == ESP_OK || err == ESP_ERR_NOT_FOUND;
+    ESP_LOGW(TAG, "POST /coredump from %s: erase %s", callerAddress(req).c_str(),
+             esp_err_to_name(err));
+    if (!ok) {
+        return sendJsonError(req, 500, esp_err_to_name(err));
+    }
+#else
+    ESP_LOGW(TAG, "POST /coredump from %s: built without core dumps, nothing to erase",
+             callerAddress(req).c_str());
+#endif
+
+    JsonWrapper resp;
+    resp.AddItem("erased", true);
+    return sendJson(req, resp, 200);
 }
 
 void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
@@ -341,6 +576,236 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
     }
 }
 
+esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
+{
+    const Settings    &settings = Settings::instance();
+    const ClockSource &arbiter  = ClockSource::instance();
+    const NtpTime     &ntp      = NtpTime::instance();
+
+    MetricsText m;
+
+    /* What this is, how long it has been up, and whether writes are guarded. The
+     * labelled families are one sample each, so they say gauge and stay inside
+     * the same shape as the rest. */
+    const esp_app_desc_t  *desc    = esp_app_get_description();
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    m.type("ntpbox_info", "gauge");
+    m.out += std::format("ntpbox_info{{version=\"{}\",partition=\"{}\",reset_reason=\"{}\"}} 1\n",
+                         desc != nullptr ? desc->version : "?",
+                         running != nullptr ? running->label : "?", resetReasonText());
+    m.gauge("ntpbox_uptime_seconds", static_cast<double>(esp_timer_get_time()) / 1e6);
+    m.counter("ntpbox_boots_total", text::toNumber<unsigned>(settings.boots()).value_or(0));
+    /* An image that has not been confirmed is rolled back at the next reset, so
+     * this is the one firmware fact worth an alert. Absent when the partition
+     * has no OTA state to read. */
+    if (running != nullptr) {
+        esp_ota_img_states_t state = ESP_OTA_IMG_UNDEFINED;
+        if (esp_ota_get_state_partition(running, &state) == ESP_OK) {
+            m.flag("ntpbox_ota_confirmed", state == ESP_OTA_IMG_VALID);
+        }
+    }
+    /* Memory: the free figure moves with traffic, the minimum is where it has
+     * been, and the largest block is what fragmentation took away. A minimum
+     * that falls and stays down is a leak. */
+    m.gaugeInt("ntpbox_heap_free_bytes", static_cast<int64_t>(esp_get_free_heap_size()));
+    m.gaugeInt("ntpbox_heap_min_free_bytes",
+               static_cast<int64_t>(esp_get_minimum_free_heap_size()));
+    m.gaugeInt("ntpbox_heap_largest_block_bytes",
+               static_cast<int64_t>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+    m.flag("ntpbox_link_up", net_state::linkUp());
+    m.flag("ntpbox_api_token_set", ApiAuth::instance().required());
+    /* Bytes pushed out of the log ring: a box logging faster than 8 KB of
+     * history can hold, which is what makes a crash note unreadable. */
+    m.counter("ntpbox_log_dropped_bytes_total", logring::evicted());
+    /* Requests on the API's own routes, and how many of them were refused. The
+     * refused count climbing while the requests barely move is somebody
+     * guessing at the token. */
+    m.counter("ntpbox_api_requests_total", s_requests);
+    m.counter("ntpbox_api_refused_total", s_refusals);
+
+    /* Who has the clock, and whether that is the fallback. */
+    m.type("ntpbox_time_owner_info", "gauge");
+    m.out += std::format("ntpbox_time_owner_info{{owner=\"{}\"}} 1\n",
+                         ClockSource::name(arbiter.owner()));
+    m.counter("ntpbox_time_fallback_total", arbiter.engagements());
+    if (arbiter.owner() != ClockOwner::Gps) {
+        m.gaugeInt("ntpbox_time_fallback_age_seconds", static_cast<int64_t>(arbiter.ageS()));
+    }
+
+    /* The receiver, whatever is serving: these are what tell a box that is "up"
+     * from a box that is keeping time. */
+    const GpsTime::Status gps = GpsTime::instance().status();
+    m.gaugeInt("ntpbox_gps_fix", gps.fixType);
+    m.gaugeInt("ntpbox_gps_satellites", gps.satellites);
+    m.flag("ntpbox_gps_locked", gps.locked);
+    m.flag("ntpbox_gps_time_valid", gps.timeValid);
+    m.flag("ntpbox_gps_anchored", gps.anchored);
+    m.counter("ntpbox_gps_pps_total", gps.ppsCount);
+    if (gps.ppsAgeUs >= 0) {
+        m.micros("ntpbox_gps_pps_age_seconds", static_cast<double>(gps.ppsAgeUs));
+    }
+    m.counter("ntpbox_gps_frames_total", gps.frames);
+    m.counter("ntpbox_gps_frames_dropped_checksum_total", gps.droppedChecksum);
+    m.counter("ntpbox_gps_frames_dropped_length_total", gps.droppedLength);
+    m.counter("ntpbox_gps_baud_rescans_total", gps.rescans);
+
+    /* The UART as the module counts it, once MON-IO has answered: parity,
+     * framing and overrun are a cable, a rate or a ground, not a sky. */
+    if (gps.ioSeen) {
+        m.counter("ntpbox_gps_uart_rx_bytes_total", gps.ioRxBytes);
+        m.counter("ntpbox_gps_uart_tx_bytes_total", gps.ioTxBytes);
+        m.counter("ntpbox_gps_uart_parity_total", gps.ioParity);
+        m.counter("ntpbox_gps_uart_framing_total", gps.ioFraming);
+        m.counter("ntpbox_gps_uart_overrun_total", gps.ioOverrun);
+    }
+
+    /* Signal and geometry: what the fix is built from. A jamming index climbing
+     * while the AGC falls is an interferer rather than a poor view of the sky. */
+    if (gps.cn0Used > 0) {
+        m.gaugeInt("ntpbox_gps_satellites_used", gps.cn0Used);
+        m.gaugeInt("ntpbox_gps_cn0_max_db_hz", gps.cn0Max);
+        m.gaugeInt("ntpbox_gps_cn0_mean_db_hz", gps.cn0Mean);
+    }
+    if (gps.dopAgeUs >= 0) {
+        m.type("ntpbox_gps_dop", "gauge");
+        m.out += std::format("ntpbox_gps_dop{{dimension=\"geometric\"}} {:.3g}\n", gps.gDop);
+        m.out += std::format("ntpbox_gps_dop{{dimension=\"position\"}} {:.3g}\n", gps.pDop);
+        m.out += std::format("ntpbox_gps_dop{{dimension=\"horizontal\"}} {:.3g}\n", gps.hDop);
+        m.out += std::format("ntpbox_gps_dop{{dimension=\"vertical\"}} {:.3g}\n", gps.vDop);
+    }
+    if (gps.monHwValid) {
+        m.gaugeInt("ntpbox_gps_jamming_index", gps.jamInd);
+        m.gaugeInt("ntpbox_gps_agc_count", gps.agcCnt);
+        m.gaugeInt("ntpbox_gps_noise_per_ms", gps.noisePerMs);
+    }
+    /* The receiver's own error estimates, from NAV-CLOCK: what it thinks its UTC
+     * is worth, and its oscillator, in ps/s converted to ppb. */
+    if (gps.tAccNs > 0) {
+        m.nanos("ntpbox_gps_time_accuracy_seconds", static_cast<int64_t>(gps.tAccNs));
+        m.gauge("ntpbox_gps_frequency_accuracy_ppb",
+                static_cast<double>(gps.fAccPsPerS) / 1000.0);
+    }
+
+    /* The servo: phase against the PPS edge, the rate estimate it steers with,
+     * and how often it had to step rather than slew. A step count that climbs is
+     * a clock being dragged, not steered. */
+    m.nanos("ntpbox_clock_phase_error_seconds", gps.phcPhaseNs);
+    m.counter("ntpbox_clock_phase_steps_total", gps.phcSteps);
+    m.gaugeInt("ntpbox_clock_phase_step_ppb", gps.phcSlewPpb);
+    m.gaugeInt("ntpbox_clock_rate_ppb", gps.ratePpb);
+    m.gaugeInt("ntpbox_clock_rate_samples", gps.rateSamples);
+    m.nanos("ntpbox_gps_dispersion_seconds", gps.dispersionNs);
+    m.counter("ntpbox_gps_servo_steps_total", gps.servoSteps);
+    /* Clamped fits are a rate limit being hit, refused edges are ones the trust
+     * test threw away: both mean the servo is fighting something. */
+    m.counter("ntpbox_gps_servo_clamps_total", gps.servoClamps);
+    m.counter("ntpbox_gps_edge_rejects_total", gps.edgeRejects);
+    m.counter("ntpbox_gps_edge_outliers_total", gps.edgeOutliers);
+    m.nanos("ntpbox_gps_stamp_jitter_seconds", gps.jitterNs);
+    if (gps.qErrValid) {
+        m.nanos("ntpbox_gps_quantisation_error_seconds", gps.qErrNs);
+    }
+
+    /* The antenna, and the last holdover. */
+    m.flag("ntpbox_gps_antenna_short", gps.antShort);
+    m.flag("ntpbox_gps_antenna_latched", gps.antLatched);
+    if (gps.ppsSuppressUs > 0) {
+        m.micros("ntpbox_gps_pps_suppressed_seconds", static_cast<double>(gps.ppsSuppressUs));
+    }
+    if (gps.lastHoldoverUs > 0) {
+        m.micros("ntpbox_gps_last_holdover_seconds", static_cast<double>(gps.lastHoldoverUs));
+        m.nanos("ntpbox_gps_last_holdover_error_seconds", gps.lastHoldoverErrNs);
+    }
+
+    /* u-center: while a client is attached the receiver is its, not the clock's,
+     * so a bridge left open shows up as a box that stopped steering. */
+    m.flag("ntpbox_gps_bridge_active", gps.bridgeActive);
+    m.gaugeInt("ntpbox_gps_bridge_clients", static_cast<int64_t>(gps.bridgeClients));
+    if (gps.bridgeSessions > 0) {
+        m.counter("ntpbox_gps_bridge_sessions_total", gps.bridgeSessions);
+        m.counter("ntpbox_gps_bridge_refused_total", gps.bridgeRefused);
+        m.counter("ntpbox_gps_bridge_rx_bytes_total", gps.bridgeRx);
+        m.counter("ntpbox_gps_bridge_tx_bytes_total", gps.bridgeTx);
+    }
+
+    /* The time mode and the survey behind a held position. A held position stops
+     * being solved together with the clock, which is what the survey is for; the
+     * metres here are the site's, not the time's. */
+    m.type("ntpbox_gps_time_mode_info", "gauge");
+    m.out += std::format("ntpbox_gps_time_mode_info{{mode=\"{}\"}} 1\n", gps.timeMode);
+    m.flag("ntpbox_gps_hold_validated", gps.holdValidated);
+    if (gps.svinValid) {
+        m.gauge("ntpbox_gps_survey_elapsed_seconds", gps.svinDurS);
+        m.gauge("ntpbox_gps_survey_target_seconds", gps.svinTargetS);
+        m.gauge("ntpbox_gps_survey_accuracy_metres", gps.svinAccMm / 1000.0);
+    }
+
+    /* The upstream, while it is the one serving. */
+    if (arbiter.owner() == ClockOwner::Upstream) {
+        m.flag("ntpbox_upstream_locked", arbiter.upstreamLocked());
+        m.flag("ntpbox_upstream_reachable", ntp.upstreamReachable());
+        if (ntp.lastSync() != 0) {
+            m.gaugeInt("ntpbox_upstream_last_sync_seconds", static_cast<int64_t>(ntp.lastSync()));
+        }
+    }
+
+    /* Hardware stamps: zero counts mean every stamp is software. */
+    const ptp::Stats stamps = ptp::stats();
+    m.flag("ntpbox_phc_hardware", ptp::hardware());
+    m.counter("ntpbox_hw_rx_stamps_total", stamps.rxStamps);
+    m.counter("ntpbox_hw_tx_stamps_total", stamps.txStamps);
+    m.counter("ntpbox_hw_tx_missing_total", stamps.txMissing);
+    m.counter("ntpbox_hw_tx_errors_total", stamps.txErrors);
+
+    /* PTP, when it is running: frames by kind, and the offset as a slave. */
+    m.type("ntpbox_ptp_info", "gauge");
+    m.out += std::format("ntpbox_ptp_info{{mode=\"{}\"}} 1\n", ptp::modeText(ptp::mode()));
+    if (ptp::mode() != ptp::Mode::Off) {
+        m.counter("ntpbox_ptp_frames_total", stamps.frames);
+        m.counter("ntpbox_ptp_sync_sent_total", stamps.syncSent);
+        m.counter("ntpbox_ptp_announce_sent_total", stamps.announceSent);
+        m.counter("ntpbox_ptp_delay_resp_total", stamps.delayResp);
+        if (ptp::mode() == ptp::Mode::Slave) {
+            m.nanos("ntpbox_ptp_slave_offset_seconds", stamps.slaveOffsetNs);
+            m.counter("ntpbox_ptp_slave_measured_total", stamps.measured);
+        }
+    }
+
+    /* Serving, with the same figures a reply would carry. */
+    const NtpServer &server = NtpServer::instance();
+    m.flag("ntpbox_ntp_serving", server.running());
+    if (server.running()) {
+        const TimeReference ref = server.reference();
+        m.gaugeInt("ntpbox_ntp_stratum", ref.stratum);
+        m.gaugeInt("ntpbox_ntp_leap", leap::forReply(ref.locked, ref.leap, false));
+        m.flag("ntpbox_ntp_demoted", ref.demoted);
+        const NtpServer::RootFigures root = server.wireRootFigures();
+        m.micros("ntpbox_ntp_root_delay_seconds", root.delayUs);
+        m.micros("ntpbox_ntp_root_dispersion_seconds", root.dispersionUs);
+        m.counter("ntpbox_ntp_requests_total", server.requests());
+        const NtpServer::Counters counters = server.counters();
+        m.counter("ntpbox_ntp_answered_total", counters.answered);
+        m.counter("ntpbox_ntp_kod_total", counters.kod);
+        m.counter("ntpbox_ntp_dropped_total", counters.dropped);
+        m.gaugeInt("ntpbox_ntp_clients", counters.clients);
+        m.gauge("ntpbox_ntp_rate_per_minute", counters.perMinute);
+        /* The transmit correction, and the ServePath term in dispersion. */
+        m.micros("ntpbox_ntp_tx_lag_seconds", server.txLagUs());
+        m.micros("ntpbox_ntp_tx_scatter_seconds", server.txScatterUs());
+        m.counter("ntpbox_ntp_tx_corrected_total", server.txCorrected());
+        m.micros("ntpbox_ntp_serve_bound_seconds", ServePath::instance().boundUs());
+        m.counter("ntpbox_ntp_interleaved_tried_total", server.interleavedTried());
+        m.counter("ntpbox_ntp_interleaved_saved_total", server.interleavedSaved());
+        m.counter("ntpbox_ntp_interleaved_keyonly_total", server.interleavedKeyOnly());
+        m.counter("ntpbox_ntp_interleaved_hit_total", server.interleavedHit());
+        m.counter("ntpbox_ntp_interleaved_served_total", server.interleavedServed());
+    }
+
+    httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, m.out.c_str(), static_cast<ssize_t>(m.out.size()));
+}
+
 esp_err_t NtpWebServer::config_get_handler(httpd_req_t *req)
 {
     return sendJson(req, Settings::instance().toJson(), 200);
@@ -383,10 +848,10 @@ esp_err_t NtpWebServer::config_reset_post_handler(httpd_req_t *req)
 
     Settings         &settings        = Settings::instance();
     const std::string hostname_before = settings.hostname();
-    /* Defaults leave the boot count alone. */
-    const std::string boots = settings.boots();
-    settings.resetToDefaults(); /* fires the tz change callback */
-    settings.setBoots(boots);
+    /* The network and serving configuration goes back to defaults; the survey,
+     * the delays and the receiver's other measurements stay, since they cannot be
+     * recovered without going back to site. */
+    settings.resetToDefaultsKeepingCalibration(); /* fires the tz change callback */
     settings.save();
     settings.log();
     config_apply::afterChange(hostname_before, true);
@@ -1322,7 +1787,7 @@ esp_err_t NtpWebServer::firmware_get_handler(httpd_req_t *req)
 
 /* Writes the body to the inactive slot and reboots into it. esp_ota_end()
  * checks it is an app image for this chip; a valid but bad image is caught by
- * the rollback in eth_link.cpp. No authentication: a trusted LAN is assumed. */
+ * the rollback in eth_link.cpp. The route needs the token once one is set. */
 bool NtpWebServer::readJsonBodyTimed(httpd_req_t *req, JsonWrapper &out)
 {
     /* Budgets for a caller that has stopped sending. They are checked only when

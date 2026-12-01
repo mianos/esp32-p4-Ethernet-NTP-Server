@@ -1,0 +1,18 @@
+# Name,   Type, SubType,  Offset,  Size,  Flags
+#
+# IDF's partitions_two_ota_large.csv plus a coredump partition. A panic on a
+# mast leaves no UART to read, so the failing task's stack goes to flash and
+# /coredump can say afterwards what happened. The coredump component dumps every
+# task by default, so the partition is sized for the whole stack set (~70 KB
+# here) rather than for one task; 32 MB of flash with 1.7 MB app slots makes
+# that free.
+#
+# Offsets are left to the generator so that every existing partition keeps the
+# offset the field units already have: this table only appends to the old one,
+# which means an OTA can move a box onto it without touching nvs.
+nvs,      data, nvs,      ,        0x6000,
+otadata,  data, ota,      ,        0x2000,
+phy_init, data, phy,      ,        0x1000,
+ota_0,    app,  ota_0,    ,        1700K,
+ota_1,    app,  ota_1,    ,        1700K,
+coredump, data, coredump, ,        128K,

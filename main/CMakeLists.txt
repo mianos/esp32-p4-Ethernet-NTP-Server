@@ -1,5 +1,6 @@
 idf_component_register(SRCS "app/config_apply.cpp"
                             "app/console.cpp"
+                            "app/logring.cpp"
                             "app/main.cpp"
                             "app/settings.cpp"
                             "clock/clock_source.cpp"
@@ -13,6 +14,7 @@ idf_component_register(SRCS "app/config_apply.cpp"
                             "gps/mono.cpp"
                             "gps/pps_latency.cpp"
                             "gps/ubx.cpp"
+                            "http/auth.cpp"
                             "http/web_server.cpp"
                             "net/eth_link.cpp"
                             "net/net_addr.cpp"
@@ -27,7 +29,7 @@ idf_component_register(SRCS "app/config_apply.cpp"
                        PRIV_REQUIRES console esp_eth esp_netif esp_http_server nvs_flash
                                      esp_app_format app_update esp_timer lwip
                                      esp_driver_uart esp_driver_gpio esp_driver_mcpwm
-                                     esp_driver_gptimer hal esp_hw_support soc
+                                     esp_driver_gptimer hal esp_hw_support soc espcoredump
                        INCLUDE_DIRS ".")
 
 # IDF's -Wall leaves these as warnings, and dead code then only surfaces when a

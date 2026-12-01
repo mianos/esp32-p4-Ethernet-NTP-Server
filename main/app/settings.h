@@ -88,9 +88,8 @@ public:
     /* Log copy target: dotted-quad host and port; empty host is off. */
     const std::string &logHost() const { return m_logHost; }
     const std::string &logPort() const { return m_logPort; }
-    const std::string &boots() const { return m_boots; }
     /* Kept by a config reset; it describes the device, not the config. */
-    void setBoots(const std::string &v) { m_boots = v; }
+    const std::string &boots() const { return m_boots; }
 
     /* Last working UART rate, so a boot starts there. Written by GpsTime. */
     const std::string &gpsBaud() const { return m_gpsBaud; }
@@ -114,6 +113,13 @@ public:
     /* Apply the registered keys present in `doc`, truncating long values;
      * unknown keys and wrong types are ignored. onChange fires for real changes. */
     void applyJson(const JsonWrapper &doc);
+
+    /* Back to the compiled-in defaults, keeping what was measured on this unit
+     * rather than configured on it: the receiver's time mode, held position and
+     * survey, the antenna and user delays, and its baud. Resetting the network
+     * should not undo a survey or a cable-delay measurement, and neither is
+     * recoverable without going back to site. The boot count survives too. */
+    void resetToDefaultsKeepingCalibration();
 
 private:
     static constexpr const char *TAG = "settings";

@@ -20,6 +20,8 @@
 
 #include "clock/clock_source.h"
 #include "app/console.h"
+#include "app/logring.h"
+#include "http/auth.h"
 #include "net/eth_link.h"
 #include "gps/gps_time.h"
 #include "clock/ntp_time.h"
@@ -46,11 +48,17 @@ void initNvs()
 
 extern "C" void app_main()
 {
+    /* First, so every line of this boot, including the ones that explain a
+     * failed one, can be read back over HTTP. */
+    logring::install();
+
     ESP_LOGI(TAG,
              "esp32p4-ntp: RMII + IP101, DHCP client, HTTP /healthz, NTP from GPS/PPS or upstream");
 
     initNvs();
     Settings::instance().begin();
+    /* After NVS: says in the log whether POST /config needs a token. */
+    ApiAuth::instance().begin();
 
     /* First, so a bad stored address or a dead link can still be fixed. Not
      * fatal. */

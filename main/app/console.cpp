@@ -22,6 +22,8 @@
 #include "clock/clock_source.h"
 #include "app/config_apply.h"
 #include "app/cores.h"
+#include "app/logring.h"
+#include "http/auth.h"
 #include "net/eth_link.h"
 #include "gps/gps_time.h"
 #include "ptp/ptp.h"
@@ -276,13 +278,11 @@ int cmdConfig(void *, int argc, char **argv)
 
     if (std::strcmp(argv[1], "reset") == 0) {
         const std::string before = s_ctx.settings->hostname();
-        const std::string boots  = s_ctx.settings->boots();
-        s_ctx.settings->resetToDefaults();
-        s_ctx.settings->setBoots(boots);
+        s_ctx.settings->resetToDefaultsKeepingCalibration();
         s_ctx.settings->save();
         s_ctx.settings->log();
         config_apply::afterChange(before, true);
-        std::printf("back to the compiled-in defaults\n");
+        std::printf("back to the compiled-in defaults; the receiver's calibration is kept\n");
         return 0;
     }
 
@@ -437,6 +437,70 @@ int cmdStatus(void *, int, char **)
                 static_cast<unsigned>(rf.stratum), rf.demoted ? " (demoted)" : "",
                 gps.locked ? "yes" : "no");
     std::printf("dispersion: %.1f us\n", static_cast<double>(rf.dispersionNs) / 1000.0);
+    return 0;
+}
+
+/* The API token, which is what makes POST /config and POST /firmware refuse a
+ * stranger. Set over the console when the token is unknown or lost: that needs
+ * the cable, which is the point. */
+int cmdToken(void *, int argc, char **argv)
+{
+    ApiAuth    &auth = ApiAuth::instance();
+    const char *what = argc > 1 ? argv[1] : "";
+
+    if (argc == 1) {
+        std::printf("token %s\n", auth.required() ? "set" : "not set: writes are open");
+        return 0;
+    }
+    if (std::strcmp(what, "clear") == 0) {
+        if (!auth.set("")) {
+            std::printf("clearing the token failed: NVS refused\n");
+            return 1;
+        }
+        std::printf("token cleared: POST /config and POST /firmware are open again\n");
+        return 0;
+    }
+    if (std::strcmp(what, "set") != 0 || argc < 3) {
+        std::printf("usage: token [set <value> | clear]\n");
+        return 1;
+    }
+    if (!ApiAuth::valid(argv[2])) {
+        std::printf("1..64 printable characters, no spaces\n");
+        return 1;
+    }
+    if (!auth.set(argv[2])) {
+        std::printf("storing the token failed: NVS refused\n");
+        return 1;
+    }
+    std::printf("token set (%u characters): writes need X-Auth-Token\n",
+                static_cast<unsigned>(auth.length()));
+    return 0;
+}
+
+/* The log tail, which is otherwise only on the UART that resets the board when
+ * it is opened. */
+int cmdLogs(void *, int argc, char **argv)
+{
+    unsigned long want = 4096;
+    if (argc > 1) {
+        char *end = nullptr;
+        want      = std::strtoul(argv[1], &end, 10);
+        if (argv[1][0] < '0' || argv[1][0] > '9' || *end != '\0' || want == 0) {
+            std::printf("usage: logs [bytes]\n");
+            return 1;
+        }
+    }
+    const std::string text = logring::tail(want);
+    if (text.empty()) {
+        std::printf("ring empty: %u bytes dropped since boot\n",
+                    static_cast<unsigned>(logring::evicted()));
+        return 0;
+    }
+    std::printf("%s", text.c_str());
+    if (!text.empty() && text.back() != '\n') {
+        std::printf("\n");
+    }
+    std::printf("-- %u bytes dropped since boot\n", static_cast<unsigned>(logring::evicted()));
     return 0;
 }
 
@@ -614,6 +678,9 @@ esp_err_t console::start()
     add("ntpserver", "Upstream server for timeSource=static", "[host]", cmdNtpServer);
     add("log", "UDP log sink", "[<ip> <port>]", cmdLog);
     add("status", "One screen: link, addressing, fix, serving", "", cmdStatus);
+    add("logs", "Print the tail of the log kept in RAM", "[bytes]", cmdLogs);
+    add("token", "Show, set or clear the API token writes need", "[set <value> | clear]",
+        cmdToken);
     add("intr", "Which interrupt is on which core", "", cmdIntr);
     add("eth", "Link state, or restart the MAC", "[restart]", cmdEth);
     add("gps", "Receiver state, survey, reset, antenna, mask, holdover test",
