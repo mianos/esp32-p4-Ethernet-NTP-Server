@@ -130,6 +130,27 @@ the bias equals the drift rather than oscillating, and that the rate excursion
 stays inside the 20 ppm cap a PTP slave can follow. A sign error here would push
 served time away from the edge instead of onto it.
 
+`edge_policy_test.cpp` states what each edge gate does: that a gap of
+900 ms to 1.1 s is the next second and one of 850 ms is not, that a module
+second which did not advance with the gap is refused however regular the
+pulse looked, that an edge ending a three-second outage is accepted again,
+and that 20 µs from the fit is refused while 2 ms past it is counted and
+still trusted. Every one of those was added to the firmware after a
+measurement, and two of them were bugs first.
+
+`floor_persist_test.cpp` states when a measured PPS floor may replace the
+one in NVS: thirty edges, three of them agreeing within 200 ns, a 50 ns
+improvement, and ten minutes since the last write. Its numbers are the
+board's own, from the reboot that measured a floor 400 ns worse and
+overwrote a better one inside the same second.
+
+`time_mode_test.cpp` states what `CFG-TMODE2` carries: that a survey-in sends
+its eight hours at offset 20 and no position, that a fixed mode sends ECEF
+centimetres at 4, that the mm^2 variance goes out as its square root in mm
+(the trap that once put a 2.6 m position into the receiver as 6.7 km), that
+the record in NVS is used when the mean is gone, and that `fix` with neither
+sends mode 0 rather than a hold of (0,0,0).
+
 ## First boot
 
 The console is UART0, which on this board is the USB-C port's CH343 bridge: the
@@ -542,6 +563,10 @@ otherwise the record in NVS, so it also works after a reboot and after `stop`.
 An older record stored the survey variance where the accuracy goes; that is
 converted on the way in and rewritten in mm. `stop` leaves the record alone, so
 the position outlives a move back to a moving position and `fix` can restore it.
+With neither — no mean in RAM and no record in NVS — `fix` asks for mode 0: the
+receiver keeps solving a moving position and nothing is recorded as held, so
+`hold_wanted` in `/gps/info` stays off and the log says the time mode was
+cleared rather than claiming a lock at 0 0 0.
 
 The mode and position are re-sent from NVS at boot. `CFG-TMODE2` restarts the
 pulse generator, so it is not sent until there is a fix, satellites and a live
@@ -686,7 +711,16 @@ individual edges.
   clock read in the handler. The fixed path to the systimer stamp
   (`pps_stamp_floor_ns`, about 2.7 µs) is absorbed by the fit; the excess over it
   is subtracted from the stamps, and an edge whose clock read was itself stalled
-  is dropped (`pps_latency_dropped`). The 1588 counter is reached over MDIO:
+  is dropped (`pps_latency_dropped`). Those floors are the fixed path, so a boot
+  saves them in NVS (namespace `pps`) and the next one starts from them instead
+  of relearning: `pps_floor_seeded`, `pps_floor_writes`, `pps_floor_stored_*`
+  (what NVS holds as far as this boot knows), `pps_floor_seed_*` (what it was
+  seeded with) and `pps_floor_seen_*` (what this boot reaches on its own). A
+  floor is saved only once a few edges have landed within 200 ns of it and it
+  beats what NVS holds by 50 ns, at most once every ten minutes, so one lucky
+  capture cannot become the floor every later boot is seeded with; a boot whose
+  best stays 2 µs above the seed warns that it may be stale rather than
+  adjusting silently. The 1588 counter is reached over MDIO:
   `pps_phc_floor_ns` is about 4.6 µs and the read about 0.9 µs, so the whole
   handler floors at `pps_latency_min_ns`, about 7.4 µs.
   Late edges, 4–7 µs over the floor, landed within 0.2–1.2 µs of the fit with
@@ -1072,10 +1106,16 @@ the box. See `viewer/README.md`.
 | **`main/gps/`** | **the receiver and the clock built on it** |
 | `gps_time.h` | the `GpsTime` class: everything below is its implementation |
 | `gps_internal.h` | the wiring (`kTxPin`, `kRxPin`, `kPpsPin`), windows and limits the parts share |
-| `gps_time.cpp` | UART1 and the PPS interrupt, start-up, the task loop, the request setters |
+| `gps_time.cpp` | UART1 and the PPS interrupt, start-up, the request setters |
+| `gps_poll.cpp` | the task loop's steps, one function each, in the order `task()` calls them |
+| `time_mode.h` | which CFG-TMODE2 the survey command sends: the mode, the position, the limits |
 | `pps_latency.{cpp,h}` | how long the edge waited for its interrupt, captured in hardware |
+| `floor_persist.h` | when a measured floor may replace the one NVS holds |
+| `fixpos.h` | the position hold as NVS keeps it: the record in, the position and accuracy out |
+| `isqrt.h` | integer square root, for the mm^2 variances a receiver reports |
 | `gps_receiver.cpp` | configuring the module: the burst, the baud scan, time mode and position hold, send-and-wait |
 | `gps_frames.cpp` | one handler per UBX message |
+| `edge_policy.h` | which edges are the next second, an outlier or a spike |
 | `gps_servo.cpp` | the anchor, the rate fit, the served time, the uncertainty budget, the slew |
 | `phcslew.h` | the counter's phase: a rate bias instead of a step, and where a step is still right |
 | `gps_status.cpp` | the lock decision, `status()`, the reply facts, the `TimeRef` adapter |
@@ -1103,7 +1143,7 @@ the box. See `viewer/README.md`.
 | `auth.{cpp,h}` | `ApiAuth` — the token, in its own NVS namespace |
 | **elsewhere** | |
 | `partitions.csv` | IDF's `two_ota_large` plus a 128 KB `coredump` partition |
-| `test/run.sh` | host tests: `leap_test.cpp` and `phcslew_test.cpp` compile the firmware's own headers, no board |
+| `test/run.sh` | host tests: each `*_test.cpp` compiles the firmware's own headers, no board needed |
 | `tools/ntp_test.py` | wire-level probe: silence cases, origin echo, IPv6, the rate limiter |
 | `tools/ubx.py`, `tools/ubx_test.py` | host twin of the decoder, and its tests |
 | `tools/serial_cap.py` | console capture that does not reset the board |

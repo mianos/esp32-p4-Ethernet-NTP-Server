@@ -9,7 +9,7 @@ they are.
 | | now |
 |---|---|
 | reference | u-blox LEA-M8T, `CFG-TP5` 1 Hz asserted, `TIM-TP` qErr applied, position surveyable |
-| discipline | PPS edge (interrupt latency excess removed) → anchor + least-squares rate over 300 anchors; rate pushed into the PHC, PHC phase stepped onto the edge |
+| discipline | PPS edge (interrupt latency excess removed, floors kept in NVS once corroborated) → anchor + least-squares rate over 300 anchors; rate pushed into the PHC, PHC phase stepped onto the edge |
 | serving | NTPv4 stratum 1 from the PHC, root delay 0, dispersion ~43 µs + 1 ppm/s; PTP two-step master |
 | timestamps | **hardware** receive and transmit (1588 unit) |
 | PPS jitter | TIE 25–72 ns rms over the fit window; 890 ns while the receiver re-settles |
