@@ -29,6 +29,22 @@ struct Stats {
     /* How long this edge's PHC read took. The register is reached over
      * MDIO and the counter latches inside that transaction. */
     int64_t  lastPhcReadNs;
+    /* What NVS holds as far as this boot knows -- the seed, then whatever this
+     * boot has since written back -- the value this boot was seeded with, the
+     * best it has reached on its own, and how many times they have been saved.
+     * seenNs above seedNs means the path has got slower since it was saved. */
+    int64_t  storedStampNs;
+    int64_t  storedPhcNs;
+    int64_t  seedStampNs;
+    int64_t  seedPhcNs;
+    int64_t  seenStampNs;
+    int64_t  seenPhcNs;
+    /* Edges that landed within the persistence band of each floor: how well the
+     * floor is corroborated, which decides whether it may be saved at all. */
+    uint32_t stampBand;
+    uint32_t phcBand;
+    bool     seeded;
+    uint32_t writes;
     uint32_t hist[6];
 };
 
@@ -63,5 +79,10 @@ bool forEdge(int64_t stampUs, int64_t *ns);
 
 /* A consistent copy of the counters. False when the probe is not running. */
 bool stats(Stats *out);
+
+/* Saves the floors when this boot has learned a lower one than NVS holds. Call
+ * it from a task at about 1 Hz; the write runs on its own short-lived task, off
+ * the timing core, so erasing a page cannot hold up the receiver. */
+void service();
 
 }  // namespace pps_latency

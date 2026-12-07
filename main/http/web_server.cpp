@@ -1155,6 +1155,19 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         doc.AddItem("pps_stamp_trim_ns", static_cast<double>(latency.lastStampTrimNs));
         doc.AddItem("pps_phc_late_ns", static_cast<double>(latency.lastPhcLateNs));
         doc.AddItem("pps_phc_read_ns", static_cast<double>(latency.lastPhcReadNs));
+        /* What NVS holds as far as this boot knows, what it was seeded with,
+         * what this boot reaches on its own, and how many times the floors have
+         * been saved: a boot that reports the same stored figures as the last
+         * one kept its calibration, and storedNs below seedNs means this boot
+         * has since found a faster path. */
+        doc.AddItem("pps_floor_seeded", latency.seeded);
+        doc.AddItem("pps_floor_writes", static_cast<double>(latency.writes));
+        doc.AddItem("pps_floor_stored_stamp_ns", static_cast<double>(latency.storedStampNs));
+        doc.AddItem("pps_floor_stored_phc_ns", static_cast<double>(latency.storedPhcNs));
+        doc.AddItem("pps_floor_seed_stamp_ns", static_cast<double>(latency.seedStampNs));
+        doc.AddItem("pps_floor_seed_phc_ns", static_cast<double>(latency.seedPhcNs));
+        doc.AddItem("pps_floor_seen_stamp_ns", static_cast<double>(latency.seenStampNs));
+        doc.AddItem("pps_floor_seen_phc_ns", static_cast<double>(latency.seenPhcNs));
         doc.AddItem("pps_latency_hist",
                     std::format("{}/{}/{}/{}/{}/{}", latency.hist[0], latency.hist[1],
                                 latency.hist[2], latency.hist[3], latency.hist[4],
@@ -1320,6 +1333,14 @@ static constexpr const char *kPolled[] = {
     "pps_stamp_trim_ns",
     "pps_phc_late_ns",
     "pps_phc_read_ns",
+    "pps_floor_seeded",
+    "pps_floor_writes",
+    "pps_floor_seed_stamp_ns",
+    "pps_floor_seed_phc_ns",
+    "pps_floor_stored_stamp_ns",
+    "pps_floor_stored_phc_ns",
+    "pps_floor_seen_stamp_ns",
+    "pps_floor_seen_phc_ns",
     "pvt_nano_ns",
     "pulse_offset_ns",
     "pulse_on_second",

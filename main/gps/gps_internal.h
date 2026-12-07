@@ -1,6 +1,7 @@
 /* Constants and helpers shared by the GpsTime implementation files. */
 #pragma once
 
+#include "gps/edge_policy.h"
 #include "gps/isqrt.h"
 #include "ptp/ptp.h"
 #include <cerrno>
@@ -82,7 +83,7 @@ constexpr int64_t kPairWindowUs = 900000;
 
 /* Edge gap that ends the lock while there is no rate estimate to hold over
  * with. kHoldoverWindowUs applies once there is one. */
-constexpr int64_t kLockWindowUs = 3000000;
+constexpr int64_t kLockWindowUs = edge_policy::kLockWindowUs;
 
 /* Holdover once the rate is known. Limited by the crystal's temperature
  * wander (kWanderNsPerS), not by the fit. */
@@ -130,7 +131,7 @@ constexpr int64_t kRateResetNs = 100000000; /* 100 ms */
 /* A reference gap longer than this restarts the rate window: the sample after a
  * gap sits at the end of the baseline, where an error has the most leverage on
  * the fit. One missed edge is tolerated. */
-constexpr int64_t kRateGapNs = 3000000000; /* 3 s */
+constexpr int64_t kRateGapNs = edge_policy::kResumeGapUs * 1000; /* 3 s */
 
 /* Rate clamp: beyond any real crystal, so a larger estimate is a bad fit. */
 constexpr int32_t kRateLimitPpb = 200000;
@@ -139,13 +140,11 @@ constexpr int32_t kRateLimitPpb = 200000;
  * one would shift every later anchor by a second. */
 constexpr int64_t kMinEdgeSpacingUs = 500000;
 
-/* Spacing accepted as the next second. Outside it is a missed or extra pulse. */
-constexpr int64_t kEdgeRegularMinUs = 900000;
-
-constexpr int64_t kEdgeRegularMaxUs = 1100000;
+/* Spacing, second continuity, the outlier window and the spike count are
+ * edge_policy.h's, one tested function each. */
 
 /* Consecutive refused edges after which the fit is discarded and rebuilt. */
-constexpr uint32_t kRejectStreakReacquire = 45;
+constexpr uint32_t kRejectStreakReacquire = edge_policy::kReacquireStreak;
 
 /* Phase offset and worst fit residual beyond which the reference is not locked,
  * so a servo that is still ringing is not advertised as stratum 1. */
@@ -183,15 +182,6 @@ constexpr int64_t kPhcPhaseStepNs = 10000; /* 10 us */
 constexpr int     kPhcPhaseEdges  = 3;
 /* A learned step lag beyond this is a bad edge, not the set path. */
 constexpr int64_t kPhcStepLagMaxNs = 200000;
-
-/* An edge this far from the last one's prediction is a corrupt pulse; crystal
- * drift is tens of us per second at most. */
-constexpr int64_t kEdgeSpikeNs = 1000000; /* 1 ms */
-
-/* An edge this far from the fit is refused, so one late interrupt cannot hold
- * the fit's worst residual over kLockTieMaxNs for a whole window. A real step in
- * the pulse is accepted after the refusals open a gap the fit restarts across. */
-constexpr int64_t kEdgeOutlierNs = 20000; /* 20 us */
 
 /* The decoder, servo fit and NAV-SAT walk run on this stack, and the log helpers
  * build a Status by value. */

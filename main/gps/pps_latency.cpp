@@ -1,15 +1,21 @@
+#include "gps/floor_persist.h"
 #include "gps/pps_latency.h"
 
 #include <atomic>
 #include <cstring>
 #include <inttypes.h>
 
+#include "app/cores.h"
 #include "driver/gpio_etm.h"
 #include "driver/gptimer.h"
 #include "driver/gptimer_etm.h"
 #include "esp_etm.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "nvs.h"
 
 namespace pps_latency {
 namespace {
@@ -34,6 +40,29 @@ constexpr int64_t kStallNs = 500;
 /* In DRAM: the handler reads it, and .rodata is in flash, gone while OTA writes. */
 DRAM_ATTR constexpr int64_t kBucketNs[] = {1000, 2000, 5000, 10000, 20000};
 constexpr int               kBuckets    = 6;
+
+/* Those floors are the fixed path, which a reboot cannot change, so the lowest
+ * one a boot sees is kept in NVS and seeded at the next begin(). Zero is what a
+ * missing key reads back as, and a floor past the plausibility gate above is a
+ * stall, not a path. Its own namespace: never printed by `config`, never reset
+ * with one. */
+constexpr const char *kNvsNamespace = "pps";
+constexpr const char *kNvsStampKey  = "stamp_floor";
+constexpr const char *kNvsPhcKey    = "phc_floor";
+constexpr int64_t     kFloorMinNs   = 1;
+/* An edge this close to the floor is evidence that the floor is a property of
+ * the path and not one lucky capture. The floors are thousands of ns, so a band
+ * this wide is still a plateau. When a floor may be written is
+ * floor_persist.h's, one tested gate each. */
+constexpr int64_t kFloorBandNs = floor_persist::kBandNs;
+/* A boot whose own best stays this far above the saved floor is on a slower path
+ * than the one that was saved; said once, and only after enough edges to be
+ * sure it is not a cold start. */
+constexpr int64_t  kFloorRiseNs    = 2000;
+constexpr uint32_t kFloorRiseEdges = 300;
+constexpr uint32_t kPersistStack   = 4096;
+/* On the work core, where the page erase costs nothing to the edge. */
+constexpr UBaseType_t kPersistPriority = 1;
 
 gptimer_handle_t         s_timer;
 esp_etm_channel_handle_t s_channel;
@@ -69,6 +98,29 @@ int64_t  s_lastPhcLateNs;
 int64_t  s_lastPhcReadNs;
 uint32_t s_dropped;
 
+/* The floors a previous boot saved and this one started from, and this boot's
+ * own best before that seed. Handler-only; stats() publishes them. */
+int64_t s_bootStampAtNs;
+int64_t s_bootPhcAtNs;
+int64_t s_seenStampAtNs = INT64_MAX;
+int64_t s_seenPhcAtNs   = INT64_MAX;
+bool    s_seeded;
+/* How many edges have landed within kFloorBandNs of each floor. Handler-only;
+ * it is what says the floor may be saved. */
+uint32_t s_stampBand;
+uint32_t s_phcBand;
+
+/* What NVS holds as far as this boot knows, and whether a write is in flight.
+ * 32 bits, so a task can read them without a lock; a floor is thousands of ns. */
+std::atomic<int32_t>  s_savedStampNs{0};
+std::atomic<int32_t>  s_savedPhcNs{0};
+std::atomic<uint32_t> s_writes{0};
+std::atomic<int64_t>  s_lastPersistUs{0};
+std::atomic<bool>     s_persisting{false};
+int32_t               s_pendingStampNs;
+int32_t               s_pendingPhcNs;
+bool                  s_riseChecked;
+
 void teardown()
 {
     if (s_channel != nullptr) {
@@ -92,6 +144,81 @@ void teardown()
         gptimer_del_timer(s_timer);
         s_timer = nullptr;
     }
+}
+
+/* Seeded at begin(), before the handler runs, so the first edge is corrected
+ * against the path a previous boot measured instead of against nothing. */
+void loadFloors()
+{
+    nvs_handle_t handle = 0;
+    esp_err_t    err    = nvs_open(kNvsNamespace, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return; /* nothing saved yet: the first edges learn the floors */
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "open '%s': %s", kNvsNamespace, esp_err_to_name(err));
+        return;
+    }
+
+    int64_t         stamp    = 0;
+    int64_t         phc      = 0;
+    const esp_err_t stampErr = nvs_get_i64(handle, kNvsStampKey, &stamp);
+    const esp_err_t phcErr   = nvs_get_i64(handle, kNvsPhcKey, &phc);
+    nvs_close(handle);
+
+    if (stampErr == ESP_OK && stamp >= kFloorMinNs && stamp <= kMaxPlausibleNs) {
+        s_bootStampAtNs = stamp;
+        s_minStampAtNs  = stamp;
+    }
+    if (phcErr == ESP_OK && phc >= kFloorMinNs && phc <= kMaxPlausibleNs) {
+        s_bootPhcAtNs = phc;
+        s_minPhcAtNs  = phc;
+    }
+
+    s_savedStampNs.store(static_cast<int32_t>(s_bootStampAtNs));
+    s_savedPhcNs.store(static_cast<int32_t>(s_bootPhcAtNs));
+    s_seeded = s_bootStampAtNs != 0 || s_bootPhcAtNs != 0;
+    if (s_seeded) {
+        ESP_LOGI(TAG, "floors from NVS: stamp %lld ns, phc %lld ns",
+                 static_cast<long long>(s_bootStampAtNs),
+                 static_cast<long long>(s_bootPhcAtNs));
+    }
+}
+
+/* Its own task: an NVS commit erases a page, and the task that feeds the
+ * decoder must not be waiting on that when the next UBX frame lands. */
+void persistTaskEntry(void *)
+{
+    const int64_t stamp = s_pendingStampNs;
+    const int64_t phc   = s_pendingPhcNs;
+
+    nvs_handle_t handle = 0;
+    esp_err_t    err    = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        err = nvs_set_i64(handle, kNvsStampKey, stamp);
+        if (err == ESP_OK) {
+            err = nvs_set_i64(handle, kNvsPhcKey, phc);
+        }
+        if (err == ESP_OK) {
+            err = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+
+    s_lastPersistUs.store(esp_timer_get_time());
+    if (err == ESP_OK) {
+        s_savedStampNs.store(static_cast<int32_t>(stamp));
+        s_savedPhcNs.store(static_cast<int32_t>(phc));
+        s_writes.fetch_add(1);
+        ESP_LOGI(TAG, "floors saved: stamp %lld ns, phc %lld ns",
+                 static_cast<long long>(stamp), static_cast<long long>(phc));
+    } else {
+        /* Left pending, and the gap keeps the retry to one a minute. */
+        ESP_LOGW(TAG, "save floors: %s", esp_err_to_name(err));
+    }
+
+    s_persisting.store(false);
+    vTaskDelete(nullptr);
 }
 
 }  // namespace
@@ -143,6 +270,9 @@ esp_err_t begin(const int pin)
         teardown();
         return err;
     }
+    /* Before the handler can run: the first edge is corrected against the path
+     * a previous boot measured, not against an empty minimum. */
+    loadFloors();
     s_live.store(true, std::memory_order_release);
 
     ESP_LOGI(TAG, "GPIO%d: hardware capture at %" PRIu32 " Hz, latency in %lld ns ticks", pin,
@@ -213,6 +343,17 @@ Edge IRAM_ATTR finish(const int64_t stampNs, const int64_t phcReadNs)
         lower(s_minPhcAtNs, phcAtNs);
         lower(s_minStampSpanNs, stampSpanNs);
         lower(s_minPhcSpanNs, phcSpanNs);
+        /* What this boot reaches on its own, for the stale-floor warning. */
+        lower(s_seenStampAtNs, stampAtNs);
+        lower(s_seenPhcAtNs, phcAtNs);
+        /* How often the path has been this fast, so that one lucky capture
+         * cannot become the floor every later boot is seeded with. */
+        if (stampAtNs - s_minStampAtNs <= kFloorBandNs) {
+            ++s_stampBand;
+        }
+        if (phcAtNs - s_minPhcAtNs <= kFloorBandNs) {
+            ++s_phcBand;
+        }
         /* Each read sits a fixed way into its bracket, so the bracket's start is
          * the read less a constant -- unless the bracket stretched, and then the
          * read may be anywhere in it. */
@@ -299,11 +440,73 @@ bool stats(Stats *out)
         copy.lastStampTrimNs = s_lastStampTrimNs;
         copy.lastPhcLateNs   = s_lastPhcLateNs;
         copy.lastPhcReadNs   = s_lastPhcReadNs;
+        copy.storedStampNs   = s_savedStampNs.load(std::memory_order_relaxed);
+        copy.storedPhcNs     = s_savedPhcNs.load(std::memory_order_relaxed);
+        copy.seedStampNs     = s_bootStampAtNs;
+        copy.seedPhcNs       = s_bootPhcAtNs;
+        copy.stampBand       = s_stampBand;
+        copy.phcBand         = s_phcBand;
+        copy.seenStampNs     = s_seenStampAtNs == INT64_MAX ? 0 : s_seenStampAtNs;
+        copy.seenPhcNs       = s_seenPhcAtNs == INT64_MAX ? 0 : s_seenPhcAtNs;
+        copy.seeded          = s_seeded;
+        copy.writes          = s_writes.load(std::memory_order_relaxed);
         std::memcpy(copy.hist, s_hist, sizeof copy.hist);
         if (s_seq.load(std::memory_order_acquire) == before) {
             *out = copy;
             return true;
         }
+    }
+}
+
+void service()
+{
+    Stats probe = {};
+    if (!stats(&probe)) {
+        return;
+    }
+
+    /* A boot whose own best stays well above the saved floor is on a slower path
+     * than the one that was saved, and the saved figure would then bias served
+     * time. Said once; nothing is adjusted behind the operator's back. */
+    if (!s_riseChecked && s_bootStampAtNs != 0 && probe.seenStampNs != 0 &&
+        probe.edges >= kFloorRiseEdges) {
+        s_riseChecked = true;
+        if (probe.seenStampNs - s_bootStampAtNs > kFloorRiseNs) {
+            ESP_LOGW(TAG, "floor rose: best %lld ns this boot against %lld ns saved; "
+                          "the saved floor may be stale",
+                     static_cast<long long>(probe.seenStampNs),
+                     static_cast<long long>(s_bootStampAtNs));
+        }
+    }
+
+    /* Nothing measured yet, a write already in flight, a floor seen too few
+     * times to be believed, no real improvement, or too soon after the last
+     * write: the gates are floor_persist::judge(), where a host test states
+     * each one. */
+    const int64_t      nowUs = esp_timer_get_time();
+    const int64_t      last  = s_lastPersistUs.load();
+    floor_persist::Gate gate;
+    gate.stampFloorNs = probe.stampFloorNs;
+    gate.phcFloorNs   = probe.phcFloorNs;
+    gate.savedStampNs = s_savedStampNs.load();
+    gate.savedPhcNs   = s_savedPhcNs.load();
+    gate.stampBand    = probe.stampBand;
+    gate.phcBand      = probe.phcBand;
+    gate.edges        = probe.edges;
+    gate.wroteBefore  = last != 0;
+    gate.sinceSaveUs  = nowUs - last;
+    gate.inFlight     = s_persisting.load();
+    if (!floor_persist::judge(gate).due()) {
+        return;
+    }
+
+    s_pendingStampNs = static_cast<int32_t>(probe.stampFloorNs);
+    s_pendingPhcNs   = static_cast<int32_t>(probe.phcFloorNs);
+    s_persisting.store(true);
+    if (xTaskCreatePinnedToCore(persistTaskEntry, "pps_nvs", kPersistStack, nullptr,
+                                kPersistPriority, nullptr, cores::kWork) != pdPASS) {
+        s_persisting.store(false);
+        ESP_LOGW(TAG, "no task to save the floors: left pending");
     }
 }
 

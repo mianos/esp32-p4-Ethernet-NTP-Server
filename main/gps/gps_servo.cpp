@@ -88,32 +88,38 @@ void GpsTime::anchor(time_t second)
         portEXIT_CRITICAL(&m_mux);
     }
     /* The rate term divides 64 bits, which is a libgcc call (__divdi3):
-     * kept out of the section the PPS interrupt waits on. */
+     * kept out of the section the PPS interrupt waits on, and in
+     * edge_policy::predictUtcNs(), where a host test can check its sign. */
     if (hadAnchor) {
-        predictedNs = anchorUtcNs + gapUs * 1000 - gapUs * ratePpb / 1000000;
+        predictedNs = edge_policy::predictUtcNs(anchorUtcNs, gapUs, ratePpb);
     }
 
     /* An edge is used only if it is regular (about a second after the previous
      * edge) and continuous (the module's second advanced by the seconds that
      * passed). A refused edge is counted and does not anchor, fit or steer.
      * Spacing is from the previous edge, not the anchor, which a refused edge
-     * leaves behind. */
+     * leaves behind. The tests are edge_policy::decide(), applied below once the
+     * error is known. */
     const int64_t edgeGapUs = m_lastEdgeMonoSet ? ppsMonoUs - m_lastEdgeMonoUs : 0;
-    const bool    regular =
-        !m_lastEdgeMonoSet || (edgeGapUs >= kEdgeRegularMinUs && edgeGapUs <= kEdgeRegularMaxUs);
-    /* Against the seconds elapsed, so an edge after an outage can pass. */
-    const int64_t expectedS = m_lastEdgeMonoSet ? (edgeGapUs + 500000) / 1000000 : 1;
-    const bool    advance =
-        m_lastEdgeSecondSet &&
-        static_cast<int64_t>(second) == static_cast<int64_t>(m_lastEdgeSecond) + expectedS;
-    /* An edge ending a gap of kRateGapNs or more is accepted despite its
-     * spacing; pushRateSample() restarts the fit across it. */
-    const bool resumed = m_lastEdgeMonoSet && edgeGapUs >= kRateGapNs / 1000;
-    const bool spaced  = advance && (regular || resumed);
 
-    /* Distance from the fit, for the outlier test (kEdgeOutlierNs). Not applied
-     * after a holdover, where this error is what is being measured. */
+    /* Distance from the fit, for the outlier test. Not applied after a
+     * holdover, where this error is what is being measured. */
     const int64_t errorNs = static_cast<int64_t>(second) * 1000000000 - predictedNs;
+
+    /* The gates, in one place and under test each. Read here so the error
+     * they need is computed once. */
+    edge_policy::Inputs gate;
+    gate.havePreviousEdge    = m_lastEdgeMonoSet;
+    gate.gapSinceEdgeUs      = edgeGapUs;
+    gate.previousSecondKnown = m_lastEdgeSecondSet;
+    gate.secondDelta = static_cast<int64_t>(second) - static_cast<int64_t>(m_lastEdgeSecond);
+    gate.haveAnchor    = hadAnchor;
+    gate.rateKnown     = rateKnown;
+    gate.sinceAnchorUs = gapUs;
+    gate.errorNs       = errorNs;
+    const edge_policy::Verdict verdict = edge_policy::decide(gate);
+    const bool                 outlier = verdict.outlier;
+    const bool                 trusted = verdict.trusted;
 
     /* Log a late interrupt or a large fit error side by side: an error that
      * follows the latency is the CPU, one without it is the pulse. Latency is
@@ -130,13 +136,9 @@ void GpsTime::anchor(time_t second)
         }
     }
 
-    const bool outlier = spaced && hadAnchor && rateKnown && gapUs < kLockWindowUs &&
-                         (errorNs > kEdgeOutlierNs || errorNs < -kEdgeOutlierNs);
-    const bool trusted = spaced && !outlier;
-
-    /* Count spikes (kEdgeSpikeNs) outside holdover. */
-    if (spaced && hadAnchor && gapUs < kLockWindowUs &&
-        (errorNs > kEdgeSpikeNs || errorNs < -kEdgeSpikeNs)) {
+    /* Count spikes outside holdover: one corrupt pulse among good ones must
+     * not cost the lock. */
+    if (verdict.spike) {
         portENTER_CRITICAL(&m_mux);
         ++m_edgeSpikes;
         portEXIT_CRITICAL(&m_mux);

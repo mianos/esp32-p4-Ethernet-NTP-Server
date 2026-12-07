@@ -34,6 +34,7 @@
 
 #include "app/text.h"
 #include "clock/time_ref.h"
+#include "gps/time_mode.h"
 #include "gps/ubx.h"
 
 class GpsTime : private ubx::Listener {
@@ -224,11 +225,13 @@ public:
         uint32_t baud = 0;
 
         /* Servo counters: steps past kStepThresholdNs, fits clamped at
-         * kRateLimitPpb, and edges beyond kEdgeSpikeNs of the prediction. */
+         * kRateLimitPpb, and edges beyond edge_policy::kSpikeNs of the
+         * prediction. */
         uint32_t servoSteps  = 0;
         uint32_t servoClamps = 0;
         uint32_t edgeSpikes  = 0;
-        /* Edges refused for landing beyond kEdgeOutlierNs from the fit. */
+        /* Edges refused for landing beyond edge_policy::kOutlierNs from the
+         * fit. */
         uint32_t edgeOutliers = 0;
         /* Which snapshot this is, and its age when read. */
         uint32_t snapshotSeq   = 0;
@@ -467,6 +470,34 @@ private:
     void        bridgeTask();
 
     void task();
+    /* The loop's steps, in gps_poll.cpp: each keeps its own deadline in a
+     * member and returns at once while that deadline has not come, so the
+     * order they are called in is the only precedence there is. */
+    void pumpRx();
+    void publishIfDue(int64_t nowUs);
+    void pollTimTp(int64_t nowUs);
+    void watchRxSilence(int64_t nowUs);
+    void watchPoorSeconds(int64_t nowUs);
+    void scanBaudIfDue(int64_t nowUs);
+    void secondHousekeeping(int64_t nowUs);
+    void applyBaudRequest(int64_t nowUs);
+    void applyBaudRevert(int64_t nowUs);
+    void applyBiasRequest();
+    void applyGnssRequest();
+    void applySurveyRequest();
+    /* Its two halves, which can each go wrong on their own: what to record and
+     * what to say. Both read what build() says went out. */
+    void recordTimeMode(uint8_t cmd, const time_mode::Request &req);
+    void logTimeMode(uint8_t cmd, const time_mode::Request &req);
+    void applyTp5Request();
+    void retryNakedConfig(int64_t nowUs);
+    void reconfigureIfDue(int64_t nowUs);
+    void assertHold(int64_t nowUs);
+    void applyDefaultsRequest();
+    void applyResetRequest();
+    void senseAntennaShort(int64_t nowUs);
+    void pollMonHw(int64_t nowUs);
+    void probeTimTpEnable(int64_t nowUs);
     void advanceBaud();
     void configureModule();
     void sendUbx(uint8_t cls, uint8_t id, const uint8_t *payload, uint16_t len);
@@ -658,6 +689,11 @@ private:
     bool     m_begun          = false;
     int64_t  m_nextScanUs     = 0;
     int64_t  m_nextCheckUs    = 0;
+
+    /* The line as it arrives, and the 4 Hz antenna-sense deadline: both were
+     * locals of task(), which is now only the order the steps run in. */
+    uint8_t m_rxBuf[64]   = {};
+    int64_t m_nextSenseUs = 0;
 
     /* Five minutes: long enough for a ppb-level fit, short enough that
      * temperature wander is not fitted as a line. */
