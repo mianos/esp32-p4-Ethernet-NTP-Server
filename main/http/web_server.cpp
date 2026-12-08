@@ -461,6 +461,7 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
         }
         /* Time validity and the edge count, which `locked` folds together. */
         json.AddItem("gps_time_valid", gps.timeValid);
+        json.AddItem("gps_fix_ok", gps.fixOk);
         json.AddItem("gps_pps_count", static_cast<double>(gps.ppsCount));
         json.AddItem("gps_anchored", gps.anchored);
         /* Framing: good frames, checksum or length drops, baud rescans. */
@@ -639,6 +640,7 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
     m.gaugeInt("ntpbox_gps_satellites", gps.satellites);
     m.flag("ntpbox_gps_locked", gps.locked);
     m.flag("ntpbox_gps_time_valid", gps.timeValid);
+    m.flag("ntpbox_gps_fix_ok", gps.fixOk);
     m.flag("ntpbox_gps_anchored", gps.anchored);
     m.counter("ntpbox_gps_pps_total", gps.ppsCount);
     if (gps.ppsAgeUs >= 0) {

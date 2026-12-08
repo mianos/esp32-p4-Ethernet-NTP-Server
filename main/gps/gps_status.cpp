@@ -42,26 +42,17 @@ uint8_t GpsTime::copySats(Sat *out, uint8_t max) const
     return n;
 }
 
-bool GpsTime::evaluateLock(const LockInputs &in) const
+bool GpsTime::evaluateLock(const lock_gate::Inputs &in) const
 {
-    /* Needs an anchor, a valid NAV-PVT date, fix type 2 or above (which
-     * includes 5, time only) and an edge inside the lock window. */
-    if (!(in.anchored && in.timeValid && in.fixType >= 2 && in.ppsAgeUs >= 0 &&
-          in.ppsAgeUs < in.lockWindowUs)) {
+    /* Which gate failed, and whether that is decided at once or voted, is
+     * lock_gate.h's; a host test states it there. */
+    const lock_gate::Verdict v = lock_gate::decide(in);
+    if (v.hard) {
         return false;
     }
 
-    /* A bad vote is any of: the newest edge was refused; MON-HW reports
-     * critical jamming (a jammed receiver can keep a regular pulse); or, while
-     * the edge is fresh, the offset is outside kLockOffsetNs or, once a rate is
-     * known, the fit's worst residual is above kLockTieMaxNs. */
-    const bool fresh = in.ppsAgeUs <= kLockWindowUs;
-    const bool bad   = !in.trusted || in.jamState == 3 ||
-                     (fresh && (in.offsetNs > kLockOffsetNs || in.offsetNs < -kLockOffsetNs)) ||
-                     (fresh && in.rateKnown && in.tieMaxNs > kLockTieMaxNs);
-
     /* One vote per edge, not per call, since replies and status reads both
-     * call this; kGateStreak bad edges in a row demote. m_gate holds the last
+     * call this; kStreak bad edges in a row demote. m_gate holds the last
      * voted edge count (low 24 bits) and the streak, so no lock is needed. */
     uint32_t badFor = 0;
     uint32_t cur    = m_gate.load(std::memory_order_relaxed);
@@ -72,14 +63,14 @@ bool GpsTime::evaluateLock(const LockInputs &in) const
             badFor = streak;
             break;
         }
-        const uint32_t voted = bad ? std::min<uint32_t>(streak + 1, 255) : 0;
+        const uint32_t voted = v.bad ? std::min<uint32_t>(streak + 1, 255) : 0;
         if (m_gate.compare_exchange_weak(cur, (voted << 24) | (in.ppsCount & 0xFFFFFFu),
                                          std::memory_order_relaxed)) {
             badFor = voted;
             break;
         }
     }
-    return badFor < kGateStreak;
+    return badFor < lock_gate::kStreak;
 }
 
 void GpsTime::readEdge(EdgeWords &out) const
@@ -126,7 +117,10 @@ void GpsTime::publishStatus()
     } while (ex.suppressUntil != m_ppsSuppressUntilUs);
 
     ex.anchorPhcNs       = m_anchorPhcNs;
-    st.timeValid         = m_timeValid;
+    /* Held for kFactHoldUs, so one missed NAV-PVT is not a lost solution. */
+    const int64_t nowUs  = esp_timer_get_time();
+    st.timeValid         = nowUs < m_timeValidUntilUs;
+    st.fixOk             = nowUs < m_fixOkUntilUs;
     st.fixType           = m_fixType;
     st.satellites        = m_satellites;
     st.anchored          = m_anchorValid;
@@ -445,13 +439,13 @@ GpsTime::Status GpsTime::status() const
 
     /* Holdover window once a rate is known, otherwise the short one. */
     st.lockWindowUs =
-        (rateKnown && st.timeValid && st.fixType >= 2) ? kHoldoverWindowUs : kLockWindowUs;
+        (rateKnown && st.timeValid && st.fixOk) ? kHoldoverWindowUs : kLockWindowUs;
 
-    LockInputs in;
+    lock_gate::Inputs in;
     in.anchored     = st.anchored;
     in.timeValid    = st.timeValid;
-    in.fixType      = st.fixType;
-    in.ppsAgeUs     = st.anchorAgeUs;
+    in.fixOk        = st.fixOk;
+    in.anchorAgeUs  = st.anchorAgeUs;
     in.trusted      = st.lastEdgeTrusted;
     in.offsetNs     = st.offsetNs;
     in.rateKnown    = rateKnown;
@@ -459,6 +453,8 @@ GpsTime::Status GpsTime::status() const
     in.jamState     = st.jamState;
     in.ppsCount     = st.ppsCount;
     in.lockWindowUs = st.lockWindowUs;
+    /* Named for the log; the vote below decides whether it counts. */
+    st.lockReason   = lock_gate::decide(in).reason;
     st.locked       = evaluateLock(in);
 
     if (st.locked) {
@@ -524,7 +520,7 @@ std::string GpsTime::describe() const
         }
         return std::format("GPS/PPS, {} fix, {} satellites", fixText(st.fixType), st.satellites);
     }
-    if (st.fixType >= 2 && st.timeValid) {
+    if (st.fixOk && st.timeValid) {
         /* A fix but no usable edge; refused edges and missing edges point at
          * different faults. */
         if (!st.lastEdgeTrusted) {
@@ -534,7 +530,8 @@ std::string GpsTime::describe() const
         }
         return std::format("GPS/PPS, {} fix but no fresh PPS edge", fixText(st.fixType));
     }
-    return "GPS/PPS (no fix yet)";
+    /* Neither fact is held: name the gate that missed, not the fix. */
+    return std::format("GPS/PPS ({})", lock_gate::reasonText(st.lockReason));
 }
 
 void GpsTime::logLockChange()
@@ -545,7 +542,7 @@ void GpsTime::logLockChange()
      * while the upstream holds the clock the offset is outside the lock band,
      * and it cannot return until this servo steers again. */
     const bool holding   = st.locked && st.anchorAgeUs > kLockWindowUs;
-    const bool pulseGood = !holding && st.anchored && st.timeValid && st.fixType >= 2 &&
+    const bool pulseGood = !holding && st.anchored && st.timeValid && st.fixOk &&
                            st.anchorAgeUs >= 0 && st.anchorAgeUs <= kLockWindowUs &&
                            st.lastEdgeTrusted;
     ClockSource::instance().observe(pulseGood);
@@ -564,8 +561,11 @@ void GpsTime::logLockChange()
                      "module's second did not advance with them)",
                      st.edgeRejects);
         } else {
-            ESP_LOGW(TAG, "not locked (fix %s, last edge %lld ms ago): stratum 16 until it returns",
-                     fixText(st.fixType), static_cast<long long>(st.ppsAgeUs / 1000));
+            /* The gate that failed, not the fix type: "fix time-only" is the
+             * healthy steady state and explained nothing. */
+            ESP_LOGW(TAG, "not locked (%s, last edge %lld ms ago): stratum 16 until it returns",
+                     lock_gate::reasonText(st.lockReason),
+                     static_cast<long long>(st.ppsAgeUs / 1000));
         }
     }
 
@@ -611,32 +611,35 @@ static_assert(ServePath::kCapNs <= kServeHonestNs / 2,
 GpsTime::ReplyFacts GpsTime::replyFacts() const
 {
     ReplyFacts rf;
-    LockInputs in;
+    lock_gate::Inputs in;
+
+    /* One reading of the clock, so the hold and the age cannot disagree. */
+    const int64_t nowUs = esp_timer_get_time();
 
     portENTER_CRITICAL(&m_mux);
-    in.anchored  = m_anchorValid;
-    in.timeValid = m_timeValid;
-    in.fixType   = m_fixType;
+    in.anchored    = m_anchorValid;
+    in.timeValid   = nowUs < m_timeValidUntilUs;
+    in.fixOk       = nowUs < m_fixOkUntilUs;
     /* Age of the anchor, not of the last edge: edges keep arriving when frames
      * stop. */
-    in.ppsAgeUs  = !m_anchorValid ? -1 : esp_timer_get_time() - m_anchorMonoUs;
-    in.trusted   = m_lastEdgeTrusted;
-    in.offsetNs  = m_offsetNs;
-    in.rateKnown = m_rateSamples >= kRateMinSamples;
-    in.tieMaxNs  = m_tieMaxNs;
-    in.jamState  = m_jamState;
-    in.ppsCount  = m_ppsCount;
+    in.anchorAgeUs = !m_anchorValid ? -1 : nowUs - m_anchorMonoUs;
+    in.trusted     = m_lastEdgeTrusted;
+    in.offsetNs    = m_offsetNs;
+    in.rateKnown   = m_rateSamples >= kRateMinSamples;
+    in.tieMaxNs    = m_tieMaxNs;
+    in.jamState    = m_jamState;
+    in.ppsCount    = m_ppsCount;
     rf.lastSync  = m_lastFix;
     portEXIT_CRITICAL(&m_mux);
 
     in.lockWindowUs =
-        (in.rateKnown && in.timeValid && in.fixType >= 2) ? kHoldoverWindowUs : kLockWindowUs;
+        (in.rateKnown && in.timeValid && in.fixOk) ? kHoldoverWindowUs : kLockWindowUs;
     rf.locked  = evaluateLock(in);
     rf.stratum = rf.locked ? 1 : 16;
     rf.refId = rf.locked ? kRefIdGps : kRefIdInit;
     rf.leap = leapIndicator();
     if (rf.locked) {
-        const int64_t budget = dispersionNs(in.ppsAgeUs, unobservedNs());
+        const int64_t budget = dispersionNs(in.anchorAgeUs, unobservedNs());
         if (budget > 0) {
             rf.rootDelayNs  = static_cast<uint32_t>(rootDelayNs());
             rf.dispersionNs = static_cast<uint32_t>(budget);

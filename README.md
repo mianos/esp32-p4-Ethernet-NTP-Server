@@ -138,6 +138,14 @@ and that 20 µs from the fit is refused while 2 ms past it is counted and
 still trusted. Every one of those was added to the firmware after a
 measurement, and two of them were bugs first.
 
+`lock_gate_test.cpp` states which lock gate fails first and whether that
+failure is decided at once or voted: that a time-only fix passes, that a
+refused edge outranks a jam and a jam outranks an offset, that the phase and
+residual bands are inclusive at their limits (100 µs, 20 µs), that an anchor
+inside the 3 s window is judged on phase and one outside it is not, and that
+the two seconds of held facts and the three-edge vote are the numbers quoted
+below.
+
 `floor_persist_test.cpp` states when a measured PPS floor may replace the
 one in NVS: thirty edges, three of them agreeing within 200 ns, a 50 ns
 improvement, and ten minutes since the last write. Its numbers are the
@@ -396,7 +404,7 @@ Grouped by the question each answers, with `...` standing in for the prefix abov
 | memory | `ntpbox_heap_free_bytes`, `ntpbox_heap_min_free_bytes`, `ntpbox_heap_largest_block_bytes` |
 | API | `ntpbox_api_token_set`, `ntpbox_api_requests_total`, `ntpbox_api_refused_total`, `ntpbox_log_dropped_bytes_total` |
 | clock source | `ntpbox_time_owner_info{owner=...}`, `ntpbox_time_fallback_total`, `ntpbox_time_fallback_age_seconds` |
-| the receiver | `ntpbox_gps_locked`, `..._fix`, `..._satellites`, `..._satellites_used`, `..._time_valid`, `..._anchored`, `..._pps_total`, `..._pps_age_seconds` |
+| the receiver | `ntpbox_gps_locked`, `..._fix`, `..._satellites`, `..._satellites_used`, `..._time_valid`, `..._fix_ok`, `..._anchored`, `..._pps_total`, `..._pps_age_seconds` |
 | the UART | `ntpbox_gps_uart_rx_bytes_total`, `..._tx_bytes_total`, `..._parity_total`, `..._framing_total`, `..._overrun_total`, `ntpbox_gps_frames_total`, `..._frames_dropped_checksum_total`, `..._frames_dropped_length_total`, `..._baud_rescans_total` |
 | signal and geometry | `ntpbox_gps_cn0_max_db_hz`, `..._cn0_mean_db_hz`, `ntpbox_gps_dop{dimension=...}` (geometric, position, horizontal, vertical), `..._jamming_index`, `..._agc_count`, `..._noise_per_ms` |
 | the receiver's own accuracy | `ntpbox_gps_time_accuracy_seconds`, `..._frequency_accuracy_ppb`, `..._quantisation_error_seconds` |
@@ -637,6 +645,18 @@ dispersion growing 1 µs per second from about 22 µs at the edge. Replies are
 also demoted once dispersion passes 400 µs, which by that arithmetic is about six
 minutes into a holdover, before the ten-minute window ends (worked out from the
 code, not measured).
+
+The lock is `lock_gate.h`, one tested function. Its hard gates ask whether the
+receiver has a time solution at all -- an anchor, a NAV-PVT date and time, a
+fix of 2 or above (5, time only, passes: it is the steady state with a held
+position), an anchor inside the window -- and its soft gates ask whether this
+edge can be believed: refused, critically jammed, or past the 100 µs phase band
+or the 20 µs residual band, voted over three edges so one of them cannot
+demote. The hard gates read the newest NAV-PVT's verdict held for two seconds
+instead of reading it on the epoch it arrived: one epoch's worth of facts was
+enough to demote the box for 1.08 s, and two seconds of the crystal's worst
+allowed rate is 2 µs, less than the dispersion already being served. When the
+lock goes, the log names the gate that failed rather than the fix type.
 
 The first anchor after a gap logs the gap and the error, and `/healthz` keeps
 `gps_last_holdover_s` and `gps_last_holdover_error_us`.
@@ -1116,6 +1136,7 @@ the box. See `viewer/README.md`.
 | `gps_receiver.cpp` | configuring the module: the burst, the baud scan, time mode and position hold, send-and-wait |
 | `gps_frames.cpp` | one handler per UBX message |
 | `edge_policy.h` | which edges are the next second, an outlier or a spike |
+| `lock_gate.h` | the lock's gates, the order they are asked in, the hold on a NAV-PVT's facts |
 | `gps_servo.cpp` | the anchor, the rate fit, the served time, the uncertainty budget, the slew |
 | `phcslew.h` | the counter's phase: a rate bias instead of a step, and where a step is still right |
 | `gps_status.cpp` | the lock decision, `status()`, the reply facts, the `TimeRef` adapter |

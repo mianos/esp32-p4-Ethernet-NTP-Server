@@ -146,14 +146,8 @@ constexpr int64_t kMinEdgeSpacingUs = 500000;
 /* Consecutive refused edges after which the fit is discarded and rebuilt. */
 constexpr uint32_t kRejectStreakReacquire = edge_policy::kReacquireStreak;
 
-/* Phase offset and worst fit residual beyond which the reference is not locked,
- * so a servo that is still ringing is not advertised as stratum 1. */
-constexpr int64_t kLockOffsetNs = 100000;
-
-constexpr double kLockTieMaxNs = 20000.0;
-
-/* Consecutive failing edges before a lock gate demotes. */
-constexpr uint32_t kGateStreak = 3;
+/* The lock's gates, the phase and residual bands and the streak are
+ * lock_gate.h's, one tested function. */
 
 /* Frame-rate floor for keeping a baud rate. A wrong rate can still parse an
  * occasional frame; a right one gives about two a second even while the

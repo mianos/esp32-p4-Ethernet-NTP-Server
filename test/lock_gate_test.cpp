@@ -1,0 +1,226 @@
+/* Host tests for the lock gates: which gate fails first, whether that failure
+ * is voted or immediate, and how long one NAV-PVT second's facts are trusted.
+ *
+ * This compiles main/gps/lock_gate.h itself -- not a twin of it -- because
+ * these gates decide whether the box claims stratum 1. A hard gate read on a
+ * single epoch of facts demoted the reference for 1.08 s, so the hold is pinned
+ * here; and a soft gate that demoted at once instead of voting would follow
+ * single refused edges the same way.
+ *
+ *     ./test/run.sh
+ */
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "gps/lock_gate.h"
+
+namespace {
+
+int gChecks = 0;
+int gFailed = 0;
+
+void expectEq(const char *what, long want, long got, int line)
+{
+    ++gChecks;
+    if (want != got) {
+        ++gFailed;
+        std::printf("  FAIL %s:%d  %s: want %ld, got %ld\n", __FILE__, line, what, want, got);
+    }
+}
+
+#define EXPECT(what, want, got) \
+    expectEq((what), static_cast<long>(want), static_cast<long>(got), __LINE__)
+
+/* A reference in lock, a second after an edge: every gate passes. */
+lock_gate::Inputs locked(int64_t anchorAgeUs = 1000000)
+{
+    lock_gate::Inputs in;
+    in.anchored     = true;
+    in.timeValid    = true;
+    in.fixOk        = true;
+    in.anchorAgeUs  = anchorAgeUs;
+    in.lockWindowUs = edge_policy::kLockWindowUs;
+    in.trusted      = true;
+    in.offsetNs     = 0;
+    in.rateKnown    = true;
+    in.tieMaxNs     = 100.0;
+    in.jamState     = 0;
+    in.ppsCount     = 1;
+    return in;
+}
+
+long reasonOf(const lock_gate::Inputs &in)
+{
+    return static_cast<long>(lock_gate::decide(in).reason);
+}
+
+void testInLock()
+{
+    const lock_gate::Verdict v = lock_gate::decide(locked());
+    EXPECT("a locked reference fails no gate", static_cast<long>(lock_gate::Reason::none),
+           static_cast<long>(v.reason));
+    EXPECT("a locked reference is not a bad vote", 0, v.bad);
+    EXPECT("a locked reference is not a hard stop", 0, v.hard);
+}
+
+void testHardGates()
+{
+    lock_gate::Inputs in = locked();
+
+    in.anchored = false;
+    EXPECT("no anchor is the first gate", static_cast<long>(lock_gate::Reason::noAnchor),
+           reasonOf(in));
+    EXPECT("no anchor is decided at once", 1, lock_gate::decide(in).hard);
+
+    in = locked();
+    in.timeValid = false;
+    EXPECT("no valid time is the second gate", static_cast<long>(lock_gate::Reason::noTime),
+           reasonOf(in));
+    EXPECT("no valid time is decided at once", 1, lock_gate::decide(in).hard);
+
+    in = locked();
+    in.fixOk = false;
+    EXPECT("no fix is the third gate", static_cast<long>(lock_gate::Reason::noFix), reasonOf(in));
+    EXPECT("no fix is decided at once", 1, lock_gate::decide(in).hard);
+    /* Fix 5, time only, is what a surveyed receiver reports: it must pass. */
+    in.fixOk = true;
+    EXPECT("a time-only fix passes the fix gate", static_cast<long>(lock_gate::Reason::none),
+           reasonOf(in));
+
+    in = locked();
+    in.anchorAgeUs = edge_policy::kLockWindowUs;
+    EXPECT("an anchor at the window is stale", static_cast<long>(lock_gate::Reason::staleAnchor),
+           reasonOf(in));
+    in.anchorAgeUs = edge_policy::kLockWindowUs - 1;
+    EXPECT("an anchor inside the window is not", static_cast<long>(lock_gate::Reason::none),
+           reasonOf(in));
+    in.anchorAgeUs = -1;
+    EXPECT("a negative age is no anchor", static_cast<long>(lock_gate::Reason::staleAnchor),
+           reasonOf(in));
+}
+
+void testSoftGates()
+{
+    lock_gate::Inputs in = locked();
+
+    in.trusted = false;
+    EXPECT("a refused edge is a bad vote", 1, lock_gate::decide(in).bad);
+    EXPECT("a refused edge is voted, not immediate", 0, lock_gate::decide(in).hard);
+    EXPECT("a refused edge is named", static_cast<long>(lock_gate::Reason::untrusted),
+           reasonOf(in));
+
+    in          = locked();
+    in.jamState = 3;
+    EXPECT("critical jamming is a bad vote", static_cast<long>(lock_gate::Reason::jammed),
+           reasonOf(in));
+    in.jamState = 2;
+    EXPECT("warning jamming is not", static_cast<long>(lock_gate::Reason::none), reasonOf(in));
+
+    in          = locked();
+    in.offsetNs = lock_gate::kOffsetNs;
+    EXPECT("an offset at the band edge is inside it", static_cast<long>(lock_gate::Reason::none),
+           reasonOf(in));
+    in.offsetNs = lock_gate::kOffsetNs + 1;
+    EXPECT("an offset past the band is a bad vote", static_cast<long>(lock_gate::Reason::offset),
+           reasonOf(in));
+    in.offsetNs = -lock_gate::kOffsetNs - 1;
+    EXPECT("the band is symmetric", static_cast<long>(lock_gate::Reason::offset), reasonOf(in));
+
+    in          = locked();
+    in.tieMaxNs = lock_gate::kTieMaxNs;
+    EXPECT("a residual at the limit is inside it", static_cast<long>(lock_gate::Reason::none),
+           reasonOf(in));
+    in.tieMaxNs = lock_gate::kTieMaxNs + 0.5;
+    EXPECT("a residual past the limit is a bad vote", static_cast<long>(lock_gate::Reason::tie),
+           reasonOf(in));
+    in.rateKnown = false;
+    EXPECT("no rate fit means no residual to judge", static_cast<long>(lock_gate::Reason::none),
+           reasonOf(in));
+}
+
+void testOrder()
+{
+    /* The first failing gate is the one logged, so the order is a decision:
+     * "edges refused" must not hide "no valid time". */
+    lock_gate::Inputs in = locked();
+    in.anchored          = false;
+    in.timeValid         = false;
+    in.trusted           = false;
+    EXPECT("the anchor is asked first", static_cast<long>(lock_gate::Reason::noAnchor),
+           reasonOf(in));
+
+    in           = locked();
+    in.timeValid = false;
+    in.trusted   = false;
+    EXPECT("then the time", static_cast<long>(lock_gate::Reason::noTime), reasonOf(in));
+
+    in          = locked();
+    in.trusted  = false;
+    in.jamState = 3;
+    in.offsetNs = lock_gate::kOffsetNs + 1;
+    EXPECT("a refused edge is reported over a jam", static_cast<long>(lock_gate::Reason::untrusted),
+           reasonOf(in));
+
+    in          = locked();
+    in.jamState = 3;
+    in.offsetNs = lock_gate::kOffsetNs + 1;
+    EXPECT("a jam is reported over an offset", static_cast<long>(lock_gate::Reason::jammed),
+           reasonOf(in));
+}
+
+void testStaleAnchorIgnoresPhase()
+{
+    /* In holdover the anchor is minutes old and the phase is meaningless: the
+     * lock must not be lost to it. */
+    lock_gate::Inputs in = locked(120000000);
+    in.lockWindowUs      = 600000000;
+    in.offsetNs          = 5000000;
+    in.tieMaxNs          = 50000.0;
+    EXPECT("an old anchor does not judge the phase", static_cast<long>(lock_gate::Reason::none),
+           reasonOf(in));
+    EXPECT("and it is not a bad vote", 0, lock_gate::decide(in).bad);
+}
+
+void testHold()
+{
+    /* The numbers the README quotes: two seconds of facts, three bad edges. */
+    EXPECT("facts stand for two seconds", 2000000, lock_gate::kFactHoldUs);
+    EXPECT("three bad edges demote", 3, lock_gate::kStreak);
+}
+
+void testReasonText()
+{
+    constexpr lock_gate::Reason kAll[] = {
+        lock_gate::Reason::none,   lock_gate::Reason::noAnchor, lock_gate::Reason::noTime,
+        lock_gate::Reason::noFix,  lock_gate::Reason::staleAnchor, lock_gate::Reason::untrusted,
+        lock_gate::Reason::jammed, lock_gate::Reason::offset,   lock_gate::Reason::tie,
+    };
+    for (const lock_gate::Reason r : kAll) {
+        EXPECT("every reason has text", 1, std::strlen(lock_gate::reasonText(r)) > 0 ? 1 : 0);
+        for (const lock_gate::Reason other : kAll) {
+            if (other != r) {
+                EXPECT("no two reasons read the same", 1,
+                       std::strcmp(lock_gate::reasonText(r), lock_gate::reasonText(other)) != 0
+                           ? 1
+                           : 0);
+            }
+        }
+    }
+}
+
+}  // namespace
+
+int main()
+{
+    testInLock();
+    testHardGates();
+    testSoftGates();
+    testOrder();
+    testStaleAnchorIgnoresPhase();
+    testHold();
+    testReasonText();
+
+    std::printf("%d checks, %d failed\n", gChecks, gFailed);
+    return gFailed == 0 ? 0 : 1;
+}

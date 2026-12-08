@@ -518,8 +518,16 @@ void GpsTime::onNavPvt(const ubx::Frame &f)
     const uint8_t fix   = f.u8(20);
     const uint8_t sats  = f.u8(23);
 
+    /* Held, not replaced: an epoch whose valid bits are clear is the receiver
+     * having a bad second, not losing time (see lock_gate.h). */
+    const int64_t nowUs = esp_timer_get_time();
     portENTER_CRITICAL(&m_mux);
-    m_timeValid  = haveTime;
+    if (haveTime) {
+        m_timeValidUntilUs = nowUs + lock_gate::kFactHoldUs;
+    }
+    if (fix >= 2) {
+        m_fixOkUntilUs = nowUs + lock_gate::kFactHoldUs;
+    }
     m_fixType    = fix;
     m_satellites = sats;
     m_pvtNanoNs  = nano;

@@ -34,6 +34,7 @@
 
 #include "app/text.h"
 #include "clock/time_ref.h"
+#include "gps/lock_gate.h"
 #include "gps/time_mode.h"
 #include "gps/ubx.h"
 
@@ -58,7 +59,8 @@ public:
 
     /* Published once a second as a snapshot; see publishStatus() and status(). */
     struct StatusData {
-        bool     timeValid   = false; /* the NAV-PVT date and time fields are good */
+        bool     timeValid   = false; /* a good NAV-PVT date and time inside kFactHoldUs */
+        bool     fixOk       = false; /* fix type 2 or above inside kFactHoldUs */
         uint8_t  fixType     = 0;     /* u-blox fix type: 0 none, 2 2D, 3 3D */
         uint8_t  satellites  = 0;
         uint32_t ppsCount    = 0;
@@ -95,6 +97,8 @@ public:
         uint32_t rescans          = 0;
         uint32_t bridgeDroppedCrc = 0;
         bool     locked           = false; /* a stratum-1 reference right now */
+        /* Which gate said no, for the log; see lock_gate.h. */
+        lock_gate::Reason lockReason = lock_gate::Reason::none;
 
         /* esp_timer's rate error against GPS in ppb (positive is fast), the
          * anchors in the fit, and the current lock window. */
@@ -552,22 +556,9 @@ private:
     /* Drop the rate fit and seed it again from the next edge. */
     void resetRateWindow();
 
-    /* Inputs to the lock decision, shared by status() and replyFacts(). The
-     * per-edge debounce advances once per edge whichever calls first. */
-    struct LockInputs {
-        bool     anchored     = false;
-        bool     timeValid    = false;
-        uint8_t  fixType      = 0;
-        int64_t  ppsAgeUs     = -1;
-        bool     trusted      = true;
-        int64_t  offsetNs     = 0;
-        bool     rateKnown    = false;
-        double   tieMaxNs     = 0;
-        uint8_t  jamState     = 0;
-        uint32_t ppsCount     = 0;
-        int64_t  lockWindowUs = 0;
-    };
-    bool evaluateLock(const LockInputs &in) const;
+    /* The gates are lock_gate.h's; this votes them, one vote per edge, since
+     * status() and replyFacts() both call it. */
+    bool evaluateLock(const lock_gate::Inputs &in) const;
 
     /* The error budget in ns, shared by status() and recordSample().
      * sampleErrorNs(): kIsrLatencyNs plus half the pulse quantisation.
@@ -640,8 +631,12 @@ private:
 
     bool     m_anchorValid = false;
     time_t   m_lastFix     = 0;
-    bool     m_timeValid   = false;
-    uint8_t  m_fixType     = 0;
+    /* When the newest good NAV-PVT facts stop counting. Held rather than
+     * replaced, so one epoch with its valid bits clear is not a demotion;
+     * lock_gate.h says why two seconds of that costs nothing. */
+    int64_t  m_timeValidUntilUs = 0;
+    int64_t  m_fixOkUntilUs     = 0;
+    uint8_t  m_fixType          = 0; /* the receiver's own, unheld, for display */
     uint8_t  m_satellites  = 0;
     int64_t  m_offsetUs    = 0;
     int64_t  m_offsetNs    = 0;
