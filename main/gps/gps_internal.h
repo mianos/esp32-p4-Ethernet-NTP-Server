@@ -140,14 +140,13 @@ constexpr int32_t kRateLimitPpb = 200000;
  * one would shift every later anchor by a second. */
 constexpr int64_t kMinEdgeSpacingUs = 500000;
 
-/* Spacing, second continuity, the outlier window and the spike count are
- * edge_policy.h's, one tested function each. */
+/* Spacing, second continuity, the outlier window and the spike count are in
+ * edge_policy.h. */
 
 /* Consecutive refused edges after which the fit is discarded and rebuilt. */
 constexpr uint32_t kRejectStreakReacquire = edge_policy::kReacquireStreak;
 
-/* The lock's gates, the phase and residual bands and the streak are
- * lock_gate.h's, one tested function. */
+/* The lock's gates, bands and streak are in lock_gate.h. */
 
 /* Frame-rate floor for keeping a baud rate. A wrong rate can still parse an
  * occasional frame; a right one gives about two a second even while the

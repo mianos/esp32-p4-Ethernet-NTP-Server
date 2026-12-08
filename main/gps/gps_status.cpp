@@ -44,8 +44,8 @@ uint8_t GpsTime::copySats(Sat *out, uint8_t max) const
 
 bool GpsTime::evaluateLock(const lock_gate::Inputs &in) const
 {
-    /* Which gate failed, and whether that is decided at once or voted, is
-     * lock_gate.h's; a host test states it there. */
+    /* lock_gate::decide() answers which gate failed and whether that is
+     * immediate or voted; this only counts the votes. */
     const lock_gate::Verdict v = lock_gate::decide(in);
     if (v.hard) {
         return false;
@@ -561,8 +561,8 @@ void GpsTime::logLockChange()
                      "module's second did not advance with them)",
                      st.edgeRejects);
         } else {
-            /* The gate that failed, not the fix type: "fix time-only" is the
-             * healthy steady state and explained nothing. */
+            /* The gate that failed rather than the fix type: time-only is the
+             * healthy steady state. */
             ESP_LOGW(TAG, "not locked (%s, last edge %lld ms ago): stratum 16 until it returns",
                      lock_gate::reasonText(st.lockReason),
                      static_cast<long long>(st.ppsAgeUs / 1000));

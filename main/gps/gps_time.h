@@ -631,9 +631,8 @@ private:
 
     bool     m_anchorValid = false;
     time_t   m_lastFix     = 0;
-    /* When the newest good NAV-PVT facts stop counting. Held rather than
-     * replaced, so one epoch with its valid bits clear is not a demotion;
-     * lock_gate.h says why two seconds of that costs nothing. */
+    /* When the newest good NAV-PVT facts stop counting; the hold is
+     * lock_gate::kFactHoldUs. */
     int64_t  m_timeValidUntilUs = 0;
     int64_t  m_fixOkUntilUs     = 0;
     uint8_t  m_fixType          = 0; /* the receiver's own, unheld, for display */

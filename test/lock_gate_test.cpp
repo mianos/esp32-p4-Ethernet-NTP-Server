@@ -1,11 +1,9 @@
 /* Host tests for the lock gates: which gate fails first, whether that failure
  * is voted or immediate, and how long one NAV-PVT second's facts are trusted.
  *
- * This compiles main/gps/lock_gate.h itself -- not a twin of it -- because
- * these gates decide whether the box claims stratum 1. A hard gate read on a
- * single epoch of facts demoted the reference for 1.08 s, so the hold is pinned
- * here; and a soft gate that demoted at once instead of voting would follow
- * single refused edges the same way.
+ * This compiles main/gps/lock_gate.h itself, not a copy of it. The 1.08 s
+ * demotion is why the hold is pinned here; the vote is pinned so a soft gate
+ * cannot start demoting on single edges.
  *
  *     ./test/run.sh
  */

@@ -518,8 +518,8 @@ void GpsTime::onNavPvt(const ubx::Frame &f)
     const uint8_t fix   = f.u8(20);
     const uint8_t sats  = f.u8(23);
 
-    /* Held, not replaced: an epoch whose valid bits are clear is the receiver
-     * having a bad second, not losing time (see lock_gate.h). */
+    /* Held for kFactHoldUs, so one epoch with its valid bits clear cannot
+     * demote the lock. */
     const int64_t nowUs = esp_timer_get_time();
     portENTER_CRITICAL(&m_mux);
     if (haveTime) {

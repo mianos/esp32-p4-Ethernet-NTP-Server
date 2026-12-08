@@ -646,17 +646,16 @@ also demoted once dispersion passes 400 µs, which by that arithmetic is about s
 minutes into a holdover, before the ten-minute window ends (worked out from the
 code, not measured).
 
-The lock is `lock_gate.h`, one tested function. Its hard gates ask whether the
-receiver has a time solution at all -- an anchor, a NAV-PVT date and time, a
-fix of 2 or above (5, time only, passes: it is the steady state with a held
-position), an anchor inside the window -- and its soft gates ask whether this
-edge can be believed: refused, critically jammed, or past the 100 µs phase band
-or the 20 µs residual band, voted over three edges so one of them cannot
-demote. The hard gates read the newest NAV-PVT's verdict held for two seconds
-instead of reading it on the epoch it arrived: one epoch's worth of facts was
-enough to demote the box for 1.08 s, and two seconds of the crystal's worst
-allowed rate is 2 µs, less than the dispersion already being served. When the
-lock goes, the log names the gate that failed rather than the fix type.
+The lock is `lock_gate.h`. Its hard gates ask whether there is a time solution
+at all -- an anchor, a NAV-PVT date and time, a fix of 2 or above (5, time only,
+passes: it is the steady state with a held position), an anchor inside the
+window -- and decide at once. Its soft gates ask whether this edge can be
+believed -- refused, critically jammed, past the 100 µs phase band or the 20 µs
+residual band -- and are voted over three edges. The hard gates read NAV-PVT
+facts held for two seconds rather than as each epoch arrives: one epoch of bad
+facts cost the lock for 1.08 s, and two seconds at the crystal's worst allowed
+rate is 2 µs, less than the dispersion already being served. When the lock goes,
+the log names the gate that failed rather than the fix type.
 
 The first anchor after a gap logs the gap and the error, and `/healthz` keeps
 `gps_last_holdover_s` and `gps_last_holdover_error_us`.

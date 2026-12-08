@@ -4,22 +4,17 @@
  * Two kinds of gate. The hard ones ask whether the receiver has a time
  * solution at all -- an anchor, a NAV-PVT date and time, a fix type of 2 or
  * above, an anchor inside the window. The soft ones ask whether this edge can
- * be believed -- refused, jammed, far from the fit -- and those are voted over
+ * be believed -- refused, jammed, far from the fit -- and are voted over
  * consecutive edges, because one bad edge among good ones must not cost the
  * lock.
  *
- * The hard gates used to be read the instant a NAV-PVT arrived, so the lock
- * followed a single epoch: one bad second of facts was enough, and that cost
- * stratum 1 for 1.08 s with nothing in the log to say which gate had tripped.
- * The facts are held for kFactHoldUs instead, so the last good verdict stands
- * for two seconds. Nothing is hidden by that: a second of the crystal's worst
- * allowed rate (1 ppm) is a microsecond, and the dispersion already served
- * grows faster than that -- while the fit's own uncertainty puts two seconds
- * of coasting in the tens of nanoseconds.
+ * The hard gates used to read NAV-PVT as each epoch arrived, so one epoch of
+ * bad facts cost stratum 1 for 1.08 s. They read facts held for kFactHoldUs
+ * instead: 2 s at the crystal's worst allowed rate (1 ppm) is 2 us, less than
+ * the dispersion already served.
  *
- * Plain values in, a verdict out: no ESP-IDF headers and no state, so a host
- * test states each gate and the order they are applied in
- * (test/lock_gate_test.cpp).
+ * Plain values in, a verdict out, no ESP-IDF headers and no state, so
+ * test/lock_gate_test.cpp can state every gate and their order.
  */
 #pragma once
 
