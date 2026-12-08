@@ -35,6 +35,7 @@
 #include "app/text.h"
 #include "clock/time_ref.h"
 #include "gps/lock_gate.h"
+#include "gps/phcslew.h"
 #include "gps/time_mode.h"
 #include "gps/ubx.h"
 
@@ -83,12 +84,14 @@ public:
         int64_t offsetNs = 0;
 
         /* 1588 counter minus the edge's second at the last anchor, which every
-         * PTP stamp carries; how often it has been stepped, and the rate bias
-         * currently slewing it onto the edge (zero when it is inside the
+         * PTP stamp carries, that phase as phcslew::Filter estimates it now
+         * (what the bias acts on), how often it has been stepped, and the rate
+         * bias currently slewing it onto the edge (zero when it is inside the
          * deadband). */
-        int64_t  phcPhaseNs = 0;
-        uint32_t phcSteps   = 0;
-        int32_t  phcSlewPpb = 0;
+        int64_t  phcPhaseNs     = 0;
+        int64_t  phcPhaseFiltNs = 0;
+        uint32_t phcSteps       = 0;
+        int32_t  phcSlewPpb     = 0;
 
         /* Framing counters, straight off the decoder. */
         uint32_t frames           = 0;
@@ -622,10 +625,15 @@ private:
      * m_phcStepLagNs is what a step's read-to-set gap loses, learned from the
      * edge after each step. */
     int64_t  m_phcPhaseNs     = 0;
+    int64_t  m_phcPhaseFiltNs = 0;
     int      m_phcOffEdges    = 0;
     uint32_t m_phcSteps       = 0;
     int64_t  m_phcStepLagNs   = 0;
     bool     m_phcJustStepped = false;
+    /* The phase the bias acts on: m_phcPhaseNs low-passed in the frame of the
+     * counter, so the read's scatter averages but the loop's own slew is not
+     * trailed (phcslew.h). Servo task only. */
+    phcslew::Filter m_phcFilter;
     /* The bias this edge's phase asks for, applied with the rate by fitRate(). */
     int32_t  m_phcSlewPpb = 0;
 

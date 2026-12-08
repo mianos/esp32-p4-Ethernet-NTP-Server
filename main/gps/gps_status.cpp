@@ -218,6 +218,7 @@ void GpsTime::publishStatus()
     ex.ioAtUs            = m_ioAtUs;
     st.servoSteps        = m_servoSteps;
     st.phcPhaseNs        = m_phcPhaseNs;
+    st.phcPhaseFiltNs    = m_phcPhaseFiltNs;
     st.phcSteps          = m_phcSteps;
     st.phcSlewPpb        = m_phcSlewPpb;
     st.servoClamps       = m_servoClamps;

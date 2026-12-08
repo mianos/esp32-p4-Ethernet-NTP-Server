@@ -207,7 +207,14 @@ void GpsTime::anchor(time_t second)
          * walks out at up to kMaxBiasPpb and served time never jumps. A step is
          * only taken once the rate is pushed; unsteered, the counter drifts
          * ~30 ppm and a step would be chasing that. */
-        m_phcSlewPpb = phcslew::biasPpb(m_phcPhaseNs);
+        /* The filter, not the reading: the read's 25 ns trim and MDIO jitter
+         * would be turned into rate by a proportional term (phcslew.h). The
+         * step below still decides on the raw phase. */
+        m_phcPhaseFiltNs = m_phcFilter.push(m_phcPhaseNs);
+        m_phcSlewPpb     = phcslew::biasPpb(m_phcPhaseFiltNs);
+        /* What this edge moves the counter by is known, so the filter's lag on
+         * it is corrected rather than waited out. */
+        m_phcFilter.appliedBias(m_phcSlewPpb);
         if (m_phcOffEdges >= kPhcPhaseEdges && phcslew::stepInstead(m_phcPhaseNs) &&
             ptp::steered()) {
             const int64_t stepNs = -m_phcPhaseNs - m_phcStepLagNs;
@@ -217,6 +224,9 @@ void GpsTime::anchor(time_t second)
                 m_phcOffEdges    = 0;
                 m_phcJustStepped = true;
                 m_phcSlewPpb     = 0;
+                /* An estimate from before a step of up to 1 ms is stale. */
+                m_phcFilter.reset();
+                m_phcPhaseFiltNs = 0;
                 ++m_phcSteps;
                 portENTER_CRITICAL(&m_mux);
                 m_anchorPhcNs = 0;
@@ -224,8 +234,11 @@ void GpsTime::anchor(time_t second)
             }
         }
     } else {
-        /* No counter read this edge, so there is no phase to bias on. */
+        /* No counter read this edge, so there is no phase to bias on, and the
+         * filter's estimate is stale by however long the gap was. */
         m_phcSlewPpb = 0;
+        m_phcFilter.reset();
+        m_phcPhaseFiltNs = 0;
     }
 
     if (gapUs >= kLockWindowUs) {

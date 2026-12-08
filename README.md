@@ -128,7 +128,10 @@ PPS edge: that a 10 µs phase (and the ~29 µs the counter starts out with) fall
 inside the deadband without overshooting, that a drifting crystal parks it where
 the bias equals the drift rather than oscillating, and that the rate excursion
 stays inside the 20 ppm cap a PTP slave can follow. A sign error here would push
-served time away from the edge instead of onto it.
+served time away from the edge instead of onto it. It also covers the low-pass
+the bias reads through: a steady scatter comes out damped sevenfold, a bias fed
+back into it is not trailed, and against a plant built from the box's own wander
+and scatter the filtered loop holds half the phase the raw one did.
 
 `edge_policy_test.cpp` states what each edge gate does: that a gap of
 900 ms to 1.1 s is the next second and one of 850 ms is not, that a module
@@ -408,7 +411,7 @@ Grouped by the question each answers, with `...` standing in for the prefix abov
 | the UART | `ntpbox_gps_uart_rx_bytes_total`, `..._tx_bytes_total`, `..._parity_total`, `..._framing_total`, `..._overrun_total`, `ntpbox_gps_frames_total`, `..._frames_dropped_checksum_total`, `..._frames_dropped_length_total`, `..._baud_rescans_total` |
 | signal and geometry | `ntpbox_gps_cn0_max_db_hz`, `..._cn0_mean_db_hz`, `ntpbox_gps_dop{dimension=...}` (geometric, position, horizontal, vertical), `..._jamming_index`, `..._agc_count`, `..._noise_per_ms` |
 | the receiver's own accuracy | `ntpbox_gps_time_accuracy_seconds`, `..._frequency_accuracy_ppb`, `..._quantisation_error_seconds` |
-| the servo | `ntpbox_clock_phase_error_seconds`, `..._phase_steps_total`, `..._phase_step_ppb`, `ntpbox_clock_rate_ppb`, `ntpbox_clock_rate_samples`, `ntpbox_gps_dispersion_seconds`, `..._servo_steps_total`, `..._servo_clamps_total`, `..._edge_outliers_total`, `..._edge_rejects_total`, `..._stamp_jitter_seconds` |
+| the servo | `ntpbox_clock_phase_error_seconds`, `..._phase_filtered_seconds`, `..._phase_steps_total`, `..._phase_step_ppb`, `ntpbox_clock_rate_ppb`, `ntpbox_clock_rate_samples`, `ntpbox_gps_dispersion_seconds`, `..._servo_steps_total`, `..._servo_clamps_total`, `..._edge_outliers_total`, `..._edge_rejects_total`, `..._stamp_jitter_seconds` |
 | antenna and holdover | `ntpbox_gps_antenna_short`, `..._antenna_latched`, `..._pps_suppressed_seconds`, `..._last_holdover_seconds`, `..._last_holdover_error_seconds` |
 | u-center | `ntpbox_gps_bridge_active`, `..._bridge_clients`, `..._bridge_sessions_total`, `..._bridge_refused_total`, `..._bridge_rx_bytes_total`, `..._bridge_tx_bytes_total` |
 | the site's position | `ntpbox_gps_time_mode_info{mode=...}`, `..._hold_validated`, `..._survey_elapsed_seconds`, `..._survey_target_seconds`, `..._survey_accuracy_metres` |
@@ -692,6 +695,16 @@ behind as a landing error to be learned; only a phase beyond 1 ms is stepped now
 (`phc_steps`), since slewing that takes minutes. `CLOCK_REALTIME`, used for logs
 and HTTP, is slewed with `adjtime()`.
 
+That phase is measured, not modelled: one MDIO transaction into the counter,
+whose late trim moves in 25 ns steps and whose reading scatters by tens of ns
+edge to edge -- more than the tie the loop is holding. The bias is therefore
+taken from a one-quarter-weight low-pass (`phc_phase_filt_ns`), with the loop's
+own slew subtracted from the signal before the reading is averaged: the filter
+then damps the read's scatter without trailing the walk-out it is itself
+causing, which is what lets the deadband be 50 ns rather than 200. Against a
+plant built to the same wander and scatter the box shows, that halves the
+phase's rms and its worst case, and halves the rate it moves to do it.
+
 What that comes to at a client: chrony on another host on the LAN, interleaved
 (`xleave`) against this box at a 64 s poll, reports `Offset -5ns` over 453 s of
 samples. The ~2 µs of scatter beneath that figure is the client's, not the
@@ -915,7 +928,7 @@ the requester's MAC rather than multicast. A slave reports; it does not steer
 
 The PHC starts from the system clock, is rate-steered by the servo, and has its
 phase walked onto the PPS edge with a rate bias (`phc_phase_ns`,
-`phc_slew_ppb`), stepped only past 1 ms (`phc_steps`).
+`phc_phase_filt_ns`, `phc_slew_ppb`), stepped only past 1 ms (`phc_steps`).
 
 **Only frames whose stamp is used ask for a transmit stamp**: the Sync, a
 slave's Delay_Req, and NTP replies to clients that may be interleaved. The
@@ -1137,7 +1150,7 @@ the box. See `viewer/README.md`.
 | `edge_policy.h` | which edges are the next second, an outlier or a spike |
 | `lock_gate.h` | the lock's gates, the order they are asked in, the hold on a NAV-PVT's facts |
 | `gps_servo.cpp` | the anchor, the rate fit, the served time, the uncertainty budget, the slew |
-| `phcslew.h` | the counter's phase: a rate bias instead of a step, and where a step is still right |
+| `phcslew.h` | the counter's phase: a low-passed reading, a rate bias instead of a step, and where a step is still right |
 | `gps_status.cpp` | the lock decision, `status()`, the reply facts, the `TimeRef` adapter |
 | `gps_bridge.cpp` | the u-center bridge on tcp/3333 |
 | `leap.h` | the leap path: NAV-TIMELS fields, RFC 5905's minute, the reply's indicator |

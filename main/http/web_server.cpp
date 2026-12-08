@@ -692,6 +692,7 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
      * and how often it had to step rather than slew. A step count that climbs is
      * a clock being dragged, not steered. */
     m.nanos("ntpbox_clock_phase_error_seconds", gps.phcPhaseNs);
+    m.nanos("ntpbox_clock_phase_filtered_seconds", gps.phcPhaseFiltNs);
     m.counter("ntpbox_clock_phase_steps_total", gps.phcSteps);
     m.gaugeInt("ntpbox_clock_phase_step_ppb", gps.phcSlewPpb);
     m.gaugeInt("ntpbox_clock_rate_ppb", gps.ratePpb);
@@ -1045,6 +1046,7 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
     doc.AddItem("anchor_mono_ns", static_cast<double>(gps.anchorMonoNs));
     doc.AddItem("anchor_phc_ns", static_cast<double>(gps.anchorPhcNs));
     doc.AddItem("phc_phase_ns", static_cast<double>(gps.phcPhaseNs));
+    doc.AddItem("phc_phase_filt_ns", static_cast<double>(gps.phcPhaseFiltNs));
     doc.AddItem("phc_steps", static_cast<double>(gps.phcSteps));
     doc.AddItem("phc_slew_ppb", static_cast<double>(gps.phcSlewPpb));
     doc.AddItem("rate_ppm", static_cast<double>(gps.ratePpb) / 1000.0);
@@ -1297,6 +1299,7 @@ static constexpr const char *kPolled[] = {
     "pps_ptp_ns",
     "phc_mono_delta_ns",
     "phc_phase_ns",
+    "phc_phase_filt_ns",
     "phc_steps",
     "phc_slew_ppb",
     "rate_ppm",
