@@ -94,6 +94,25 @@ void testBiasValues()
     EXPECT("far out saturates too", phcslew::kMaxBiasPpb, phcslew::biasPpb(5000000000LL));
 }
 
+/* The slew has to reach the register on the edge it is decided, including the
+ * edge that drops it back to zero -- the case that was missed, and that left a
+ * 10 ppb trim running for ten seconds at a time. The fit rate alone is not
+ * pushed every edge, which is what the thresholds are for. */
+void testPushRate()
+{
+    EXPECT("first push after a boot", true, phcslew::pushRateNow(30000, 0, false, false, 0));
+    EXPECT("nothing moved: no write", false, phcslew::pushRateNow(30000, 30000, false, true, 0));
+    EXPECT("a slew appearing is pushed", true, phcslew::pushRateNow(30012, 30000, true, true, 0));
+    EXPECT("a slew returning to zero is pushed", true,
+           phcslew::pushRateNow(30000, 30012, true, true, 0));
+    EXPECT("499 ppb of fit: left alone", false, phcslew::pushRateNow(30499, 30000, false, true, 0));
+    EXPECT("500 ppb of fit: pushed", true, phcslew::pushRateNow(30500, 30000, false, true, 0));
+    EXPECT("500 ppb down: pushed", true, phcslew::pushRateNow(29500, 30000, false, true, 0));
+    EXPECT("the 30 s heartbeat", true,
+           phcslew::pushRateNow(30000, 30000, false, true, 30000001));
+    EXPECT("just before it", false, phcslew::pushRateNow(30000, 30000, false, true, 29999999));
+}
+
 void testStepOver()
 {
     EXPECT("1 ms: a step", true, phcslew::stepInstead(phcslew::kStepOverNs));
@@ -397,6 +416,7 @@ void testFilteredWalkOut()
 int main()
 {
     testBiasValues();
+    testPushRate();
     testStepOver();
     testFilterSeedsAndConverges();
     testFilterDampsReadScatter();

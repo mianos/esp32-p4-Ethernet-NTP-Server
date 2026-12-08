@@ -705,6 +705,17 @@ causing, which is what lets the deadband be 50 ns rather than 200. Against a
 plant built to the same wander and scatter the box shows, that halves the
 phase's rms and its worst case, and halves the rate it moves to do it.
 
+Whichever way that bias is decided, it reaches the counter's rate register on the
+edge it is decided. The fitted rate is only pushed when it moves by 500 ppb or
+every 30 s (an MDIO write an edge is not worth a ppb, and a MAC restart loses the
+register), but a change in the slew is pushed at once, including the change back
+to zero. Dropping that last case is what a sawtooth in `phc_phase_ns` turned out
+to be: a register still holding a 10 ppb trim the loop believed it had removed
+walks the phase out at 10 ns/s until the next crossing. Seven of the nine
+stretches spent inside the deadband were walking that way, at 2.5 to 25 ns/s
+against a trim of 10 to 12 ppb; the rest had the register refreshed by the
+heartbeat partway through.
+
 What that comes to at a client: chrony on another host on the LAN, interleaved
 (`xleave`) against this box at a 64 s poll, reports `Offset -5ns` over 453 s of
 samples. The ~2 µs of scatter beneath that figure is the client's, not the

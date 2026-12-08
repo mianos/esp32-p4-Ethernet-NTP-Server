@@ -501,15 +501,18 @@ void GpsTime::fitRate()
     {
         static int32_t lastApplied    = 0;
         static bool    lastAppliedSet = false;
+        static int32_t lastSlew       = 0;
         static int64_t lastUs         = 0;
         const int64_t  nowUs          = esp_timer_get_time();
         const int32_t  applied        = static_cast<int32_t>(-ppb) - m_phcSlewPpb;
+        const bool     slewMoved      = m_phcSlewPpb != lastSlew;
         if (ptp::hardware() && m_rateSamples >= kRateMinSamples &&
-            (m_phcSlewPpb != 0 || !lastAppliedSet || std::abs(applied - lastApplied) >= 500 ||
-             nowUs - lastUs > 30000000)) {
+            phcslew::pushRateNow(applied, lastApplied, slewMoved, lastAppliedSet,
+                                 nowUs - lastUs)) {
             if (ptp::setRatePpb(applied) == ESP_OK) {
                 lastApplied    = applied;
                 lastAppliedSet = true;
+                lastSlew       = m_phcSlewPpb;
                 lastUs         = nowUs;
             }
         }

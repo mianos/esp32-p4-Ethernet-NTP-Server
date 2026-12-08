@@ -110,6 +110,22 @@ inline int32_t biasPpb(int64_t phaseNs)
     return static_cast<int32_t>(bias);
 }
 
+/* Whether this edge's rate has to reach the counter now. A change in the slew
+ * must: the phase model (Filter::appliedBias) assumes the counter runs with the
+ * bias from this edge on, and a register left holding an older trim walks the
+ * phase out at a rate the loop believes it has removed. That is not theory: on
+ * the box, 7 of 9 stretches inside the deadband walked at the trim that had
+ * just been dropped, for tens of seconds at a time, which is the sawtooth it
+ * showed in phc_phase_ns.
+ * The fit rate alone is not worth an MDIO write an edge, hence the 500 ppb step
+ * and the 30 s heartbeat (a MAC restart loses the register). */
+inline bool pushRateNow(int32_t appliedPpb, int32_t lastAppliedPpb, bool slewMoved, bool lastSet,
+                        int64_t sinceUs)
+{
+    const int64_t step = static_cast<int64_t>(appliedPpb) - static_cast<int64_t>(lastAppliedPpb);
+    return !lastSet || slewMoved || step >= 500 || step <= -500 || sinceUs > 30000000;
+}
+
 /* Whether this phase is too far to slew, and so has to be stepped. At or beyond
  * kStepOverNs, since that is where the clamp would still be running after a
  * minute. Takes the raw phase, not the filter's: a step is the one decision a
