@@ -495,9 +495,10 @@ void GpsTime::fitRate()
     portEXIT_CRITICAL(&m_mux);
 
     /* Push the rate into the 1588 counter when it moves by 500 ppb, and every
-     * 30 s regardless, since a MAC restart loses it. The phase slew is part of
-     * what is pushed: while it is on the sum moves every edge, so it is applied
-     * every edge, which is what walks the counter onto the PPS edge. */
+     * 30 s regardless, since a MAC restart loses it. The phase slew rides on
+     * that sum, so a change in it goes out on the edge it was decided, the
+     * drop back to zero included, or the counter keeps the trim the loop has
+     * already taken out of its model (phcslew::pushRateNow). */
     {
         static int32_t lastApplied    = 0;
         static bool    lastAppliedSet = false;
