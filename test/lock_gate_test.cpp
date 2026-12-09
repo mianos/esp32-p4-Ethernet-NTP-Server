@@ -42,6 +42,7 @@ lock_gate::Inputs locked(int64_t anchorAgeUs = 1000000)
     in.trusted      = true;
     in.offsetNs     = 0;
     in.rateKnown    = true;
+    in.rateFitted   = true;
     in.tieMaxNs     = 100.0;
     in.jamState     = 0;
     in.ppsCount     = 1;
@@ -167,6 +168,46 @@ void testOrder()
            reasonOf(in));
 }
 
+/* Boot. The first fit lands at kRateMinSamples anchors, about 68 s in, and
+ * until then the counter is unsteered: this gate is what keeps stratum 1 back
+ * through that minute. */
+void testRateGate()
+{
+    lock_gate::Inputs       in = locked();
+    in.rateFitted              = false;
+    const lock_gate::Verdict v = lock_gate::decide(in);
+    EXPECT("no rate fitted yet fails the lock", static_cast<long>(lock_gate::Reason::noRate),
+           static_cast<long>(v.reason));
+    EXPECT("no rate fitted yet is decided at once", 1, v.hard);
+    EXPECT("no rate fitted yet is not a bad vote", 0, v.bad);
+
+    /* The latch, not the live count: a refit after a gap leaves rateKnown
+     * false and the lock alone. */
+    in.rateFitted = true;
+    in.rateKnown  = false;
+    EXPECT("a refit keeps the lock", static_cast<long>(lock_gate::Reason::none), reasonOf(in));
+
+    /* Receiver faults are named first: a dead receiver is not a servo that has
+     * not fitted yet. */
+    in            = locked();
+    in.rateFitted = false;
+    in.anchored   = false;
+    EXPECT("no anchor outranks no rate", static_cast<long>(lock_gate::Reason::noAnchor),
+           reasonOf(in));
+    in             = locked();
+    in.rateFitted  = false;
+    in.anchorAgeUs = edge_policy::kLockWindowUs;
+    EXPECT("a stale anchor outranks no rate", static_cast<long>(lock_gate::Reason::staleAnchor),
+           reasonOf(in));
+    /* And it outranks the soft gates, which is why it is hard: a soft gate
+     * ahead of it would leave a boot-time lock to the vote. */
+    in            = locked();
+    in.rateFitted = false;
+    in.trusted    = false;
+    EXPECT("no rate outranks a refused edge", static_cast<long>(lock_gate::Reason::noRate),
+           reasonOf(in));
+}
+
 void testStaleAnchorIgnoresPhase()
 {
     /* In holdover the anchor is minutes old and the phase is meaningless: the
@@ -190,9 +231,10 @@ void testHold()
 void testReasonText()
 {
     constexpr lock_gate::Reason kAll[] = {
-        lock_gate::Reason::none,   lock_gate::Reason::noAnchor, lock_gate::Reason::noTime,
-        lock_gate::Reason::noFix,  lock_gate::Reason::staleAnchor, lock_gate::Reason::untrusted,
-        lock_gate::Reason::jammed, lock_gate::Reason::offset,   lock_gate::Reason::tie,
+        lock_gate::Reason::none,      lock_gate::Reason::noAnchor,    lock_gate::Reason::noTime,
+        lock_gate::Reason::noFix,     lock_gate::Reason::staleAnchor, lock_gate::Reason::noRate,
+        lock_gate::Reason::untrusted, lock_gate::Reason::jammed,      lock_gate::Reason::offset,
+        lock_gate::Reason::tie,
     };
     for (const lock_gate::Reason r : kAll) {
         EXPECT("every reason has text", 1, std::strlen(lock_gate::reasonText(r)) > 0 ? 1 : 0);
@@ -213,6 +255,7 @@ int main()
 {
     testInLock();
     testHardGates();
+    testRateGate();
     testSoftGates();
     testOrder();
     testStaleAnchorIgnoresPhase();

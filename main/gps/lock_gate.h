@@ -13,6 +13,13 @@
  * instead: 2 s at the crystal's worst allowed rate (1 ppm) is 2 us, less than
  * the dispersion already served.
  *
+ * One hard gate is not the receiver's to answer: fit or no fit. Until the
+ * servo has fitted the crystal's rate the counter is unsteered, so the clock
+ * runs at the crystal's own error -- 30 ppm on this board, 2 ms a minute -- and
+ * a stratum-1 reply would be that far out. The gate reads a latch set by the
+ * first fit, not the live sample count, so a refit after a gap or a reference
+ * step costs the fit window but never the lock.
+ *
  * Plain values in, a verdict out, no ESP-IDF headers and no state, so
  * test/lock_gate_test.cpp can state every gate and their order.
  */
@@ -43,6 +50,7 @@ enum class Reason : uint8_t {
     noTime,
     noFix,
     staleAnchor,
+    noRate,
     untrusted,
     jammed,
     offset,
@@ -64,6 +72,8 @@ constexpr const char *reasonText(const Reason r)
         return "no fix for 2 s";
     case Reason::staleAnchor:
         return "anchor older than the lock window";
+    case Reason::noRate:
+        return "no rate fitted yet";
     case Reason::untrusted:
         return "edges refused";
     case Reason::jammed:
@@ -84,7 +94,8 @@ struct Inputs {
     int64_t  lockWindowUs = 0;
     bool     trusted      = true;
     int64_t  offsetNs     = 0;
-    bool     rateKnown    = false;
+    bool     rateKnown    = false; /* anchors in the fit, for the tie gate */
+    bool     rateFitted   = false; /* a rate has been fitted since boot */
     double   tieMaxNs     = 0;
     uint8_t  jamState     = 0;
     uint32_t ppsCount     = 0; /* which edge votes; not a gate */
@@ -110,6 +121,12 @@ constexpr Verdict decide(const Inputs &in)
     }
     if (in.anchorAgeUs < 0 || in.anchorAgeUs >= in.lockWindowUs) {
         return {Reason::staleAnchor, false, true};
+    }
+    /* The box's own readiness, and the one hard gate the receiver cannot
+     * answer: an unsteered counter is a 30 ppm clock. Hard so it cannot be
+     * outvoted, latched so it costs the boot and not every refit. */
+    if (!in.rateFitted) {
+        return {Reason::noRate, false, true};
     }
     if (!in.trusted) {
         return {Reason::untrusted, true, false};

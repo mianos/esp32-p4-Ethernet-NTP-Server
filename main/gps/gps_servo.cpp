@@ -492,6 +492,9 @@ void GpsTime::fitRate()
     }
     m_ratePpb     = static_cast<int32_t>(ppb);
     m_rateSamples = static_cast<uint16_t>(m_rateCount);
+    /* Latched, never cleared: the lock gate keeps stratum 1 back until the
+     * counter is steered, and a refit after a gap must not cost it again. */
+    m_rateFitted  = true;
     portEXIT_CRITICAL(&m_mux);
 
     /* Push the rate into the 1588 counter when it moves by 500 ppb, and every

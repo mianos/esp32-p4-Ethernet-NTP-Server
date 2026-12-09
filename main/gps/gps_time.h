@@ -107,6 +107,9 @@ public:
          * anchors in the fit, and the current lock window. */
         int32_t  ratePpb      = 0;
         uint16_t rateSamples  = 0;
+        /* A rate has been fitted since boot: the lock gate reads this so
+         * stratum 1 waits until the counter is steered. */
+        bool rateFitted = false;
         int64_t  lockWindowUs = 0;
 
         /* rootDelayNs is 0 (a local refclock has no path). dispersionNs is the
@@ -649,6 +652,7 @@ private:
     int64_t  m_offsetNs    = 0;
     int32_t  m_ratePpb     = 0; /* the servo's answer, used by now() */
     uint16_t m_rateSamples = 0;
+    bool     m_rateFitted  = false; /* latched at the first fit */
 
     int8_t  m_leapSeconds        = 0;
     int8_t  m_leapChange         = 0;

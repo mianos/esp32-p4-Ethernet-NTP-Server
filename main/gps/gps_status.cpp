@@ -134,6 +134,7 @@ void GpsTime::publishStatus()
     st.bridgeDroppedCrc  = m_bridgeDroppedCrc;
     st.ratePpb           = m_ratePpb;
     st.rateSamples       = m_rateSamples;
+    st.rateFitted        = m_rateFitted;
     st.leapSeconds       = m_leapSeconds;
     st.leapChange        = m_leapChange;
     st.leapInS           = m_leapInS;
@@ -450,6 +451,7 @@ GpsTime::Status GpsTime::status() const
     in.trusted      = st.lastEdgeTrusted;
     in.offsetNs     = st.offsetNs;
     in.rateKnown    = rateKnown;
+    in.rateFitted   = st.rateFitted;
     in.tieMaxNs     = st.tieMaxNs;
     in.jamState     = st.jamState;
     in.ppsCount     = st.ppsCount;
@@ -627,6 +629,7 @@ GpsTime::ReplyFacts GpsTime::replyFacts() const
     in.trusted     = m_lastEdgeTrusted;
     in.offsetNs    = m_offsetNs;
     in.rateKnown   = m_rateSamples >= kRateMinSamples;
+    in.rateFitted  = m_rateFitted;
     in.tieMaxNs    = m_tieMaxNs;
     in.jamState    = m_jamState;
     in.ppsCount    = m_ppsCount;
