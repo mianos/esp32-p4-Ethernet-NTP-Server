@@ -3,7 +3,9 @@
  *
  * This compiles main/gps/lock_gate.h itself, not a copy of it. The 1.08 s
  * demotion is why the hold is pinned here; the vote is pinned so a soft gate
- * cannot start demoting on single edges.
+ * cannot start demoting on single edges. The offset band is pinned with the
+ * sawtooth it has to allow for: nothing rate-corrects CLOCK_REALTIME, so a
+ * second of the fitted rate error is expected of it.
  *
  *     ./test/run.sh
  */
@@ -119,13 +121,13 @@ void testSoftGates()
     EXPECT("warning jamming is not", static_cast<long>(lock_gate::Reason::none), reasonOf(in));
 
     in          = locked();
-    in.offsetNs = lock_gate::kOffsetNs;
+    in.offsetNs = lock_gate::kSlewLagNs;
     EXPECT("an offset at the band edge is inside it", static_cast<long>(lock_gate::Reason::none),
            reasonOf(in));
-    in.offsetNs = lock_gate::kOffsetNs + 1;
+    in.offsetNs = lock_gate::kSlewLagNs + 1;
     EXPECT("an offset past the band is a bad vote", static_cast<long>(lock_gate::Reason::offset),
            reasonOf(in));
-    in.offsetNs = -lock_gate::kOffsetNs - 1;
+    in.offsetNs = -lock_gate::kSlewLagNs - 1;
     EXPECT("the band is symmetric", static_cast<long>(lock_gate::Reason::offset), reasonOf(in));
 
     in          = locked();
@@ -194,6 +196,49 @@ void testCounterPhase()
            static_cast<long>(lock_gate::Reason::counterPhase), reasonOf(in));
 }
 
+/* CLOCK_REALTIME is not rate-corrected: adjtime() moves it and leaves its rate
+ * alone, so between corrections it falls behind by the rate error that built up
+ * -- a sawtooth of |ratePpb| a second, not zero. One boot spent 1.04 s at
+ * stratum 16 because that sawtooth crossed a band that allowed for none of it.
+ * The counter's gate is hard and outranks this one, so a demotion named here is
+ * one the counter did not cause. */
+void testSlewLag()
+{
+    lock_gate::Inputs in = locked();
+
+    /* This board: -30.176 ppm fitted, so 30.176 us a second of lag. */
+    in.slewLagNs = 30176;
+    in.offsetNs  = 30176;
+    EXPECT("the lag a second of rate error explains is not a fault",
+           static_cast<long>(lock_gate::Reason::none), reasonOf(in));
+    in.offsetNs = 77855; /* the worst it showed in 120 samples */
+    EXPECT("nor is the scatter above it", static_cast<long>(lock_gate::Reason::none),
+           reasonOf(in));
+    in.offsetNs = 30176 + lock_gate::kSlewLagNs;
+    EXPECT("the band edge moves with the expected lag",
+           static_cast<long>(lock_gate::Reason::none), reasonOf(in));
+    in.offsetNs = 30176 + lock_gate::kSlewLagNs + 1;
+    EXPECT("a lag the rate does not explain is a bad vote",
+           static_cast<long>(lock_gate::Reason::offset), reasonOf(in));
+    in.offsetNs = -30176 - lock_gate::kSlewLagNs - 1;
+    EXPECT("and the band is symmetric", static_cast<long>(lock_gate::Reason::offset), reasonOf(in));
+
+    /* A clock still handed a correction every second but no longer following
+     * it lags by the same 30 us a second, so the band is no hiding place:
+     * twenty seconds of that is a demotion. */
+    in.slewLagNs = 30176;
+    in.offsetNs  = 601000;
+    EXPECT("a clock that stopped following still demotes",
+           static_cast<long>(lock_gate::Reason::offset), reasonOf(in));
+
+    /* Before the first slew there is no rate to expect; noRate holds the lock
+     * until the first fit, and the slack alone is the band after it. */
+    in          = locked();
+    in.offsetNs = lock_gate::kSlewLagNs + 1;
+    EXPECT("with no expected lag the band is the slack",
+           static_cast<long>(lock_gate::Reason::offset), reasonOf(in));
+}
+
 void testOrder()
 {
     /* The first failing gate is the one logged, so the order is a decision:
@@ -213,13 +258,13 @@ void testOrder()
     in          = locked();
     in.trusted  = false;
     in.jamState = 3;
-    in.offsetNs = lock_gate::kOffsetNs + 1;
+    in.offsetNs = lock_gate::kSlewLagNs + 1;
     EXPECT("a refused edge is reported over a jam", static_cast<long>(lock_gate::Reason::untrusted),
            reasonOf(in));
 
     in          = locked();
     in.jamState = 3;
-    in.offsetNs = lock_gate::kOffsetNs + 1;
+    in.offsetNs = lock_gate::kSlewLagNs + 1;
     EXPECT("a jam is reported over an offset", static_cast<long>(lock_gate::Reason::jammed),
            reasonOf(in));
 }
@@ -314,6 +359,7 @@ int main()
     testHardGates();
     testRateGate();
     testCounterPhase();
+    testSlewLag();
     testSoftGates();
     testOrder();
     testStaleAnchorIgnoresPhase();

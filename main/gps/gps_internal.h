@@ -167,6 +167,11 @@ constexpr int64_t kPostStepSlewNs = 2000000; /* 2 ms */
  * correction would claim a deadband nobody chose. */
 constexpr int64_t kSlewDeadbandNs = 1000; /* 1 us */
 
+/* The system clock's lag is counted from its last correction, since nothing
+ * rate-corrects it. The cap keeps a stalled servo from widening the lock's own
+ * band without bound. */
+constexpr int64_t kSlewLagCountUs = 10000000; /* 10 s */
+
 /* PTP stamps carry the 1588 counter raw, so its phase against the edge is
  * walked out with a rate bias (phcslew.h) and only stepped when it is beyond
  * phcslew::kStepOverNs for several edges in a row. NTP uses counter

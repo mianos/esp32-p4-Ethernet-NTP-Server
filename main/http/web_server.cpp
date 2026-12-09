@@ -1041,6 +1041,7 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
 
     doc.AddItem("offset_us", static_cast<double>(gps.offsetUs));
     doc.AddItem("offset_ns", static_cast<double>(gps.offsetNs));
+    doc.AddItem("slew_lag_ns", static_cast<double>(gps.slewLagNs));
     doc.AddItem("pps_ptp_ns", static_cast<double>(gps.ppsPtpNs));
     doc.AddItem("phc_mono_delta_ns", static_cast<double>(gps.phcMonoDeltaNs));
     doc.AddItem("anchor_mono_ns", static_cast<double>(gps.anchorMonoNs));
@@ -1296,6 +1297,7 @@ static constexpr const char *kPolled[] = {
     "tp5_ok",
     "timtp",
     "offset_ns",
+    "slew_lag_ns",
     "pps_ptp_ns",
     "phc_mono_delta_ns",
     "phc_phase_ns",

@@ -82,6 +82,9 @@ public:
         int64_t offsetUs       = 0;     /* GPS minus the system clock, last measured */
         /* The same in ns, fine enough to see a cable delay change. */
         int64_t offsetNs = 0;
+        /* The part of that lag one second's rate error explains, which the
+         * offset gate allows for; see slewLagNs(). */
+        int64_t slewLagNs = 0;
 
         /* 1588 counter minus the edge's second at the last anchor, which every
          * PTP stamp carries, that phase as phcslew::Filter estimates it now
@@ -582,6 +585,11 @@ private:
     bool phcPhase(int64_t &phaseNs) const;
     int64_t dispersionNs(int64_t ageUs, int64_t unobservedNs) const;
 
+    /* How far the system clock is expected to have drifted since its last
+     * correction, now. Nothing rate-corrects CLOCK_REALTIME, so this is the
+     * rate error that has built up; steer() takes it at each reading, beside
+     * m_offsetNs, and the offset gate judges that reading against it. */
+    int64_t slewLagNs() const;
     void slew(int64_t offsetNs);
     /* Append one epoch, filling any missed since the last. */
     void   recordSample(uint32_t epoch, int64_t offsetNs);
@@ -660,6 +668,12 @@ private:
     uint8_t  m_satellites  = 0;
     int64_t  m_offsetUs    = 0;
     int64_t  m_offsetNs    = 0;
+    /* When the system clock was last handed a correction; zero until then. The
+     * lag it is expected to show is counted from here. */
+    int64_t  m_slewAtUs    = 0;
+    /* What slewLagNs() said at the last steer(), so the lag it explains and the
+     * lag measured sit at the same reading. */
+    int64_t  m_slewLagNs   = 0;
     int32_t  m_ratePpb     = 0; /* the servo's answer, used by now() */
     uint16_t m_rateSamples = 0;
     bool     m_rateFitted  = false; /* latched at the first fit */

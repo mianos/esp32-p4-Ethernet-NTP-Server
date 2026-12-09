@@ -577,11 +577,15 @@ void GpsTime::steer()
     const int64_t offsetNs =
         (static_cast<int64_t>(gps.tv_sec) - static_cast<int64_t>(sys.tv_sec)) * 1000000000 +
         (gps.tv_nsec - sys.tv_nsec);
+    /* Taken before the correction below moves the clock: what the rate error
+     * had built up into this reading is what the offset gate allows for. */
+    const int64_t expectedLagNs = slewLagNs();
     {
         const int64_t offsetUs = offsetNs / 1000;
         portENTER_CRITICAL(&m_mux);
-        m_offsetUs = offsetUs;
-        m_offsetNs = offsetNs;
+        m_offsetUs  = offsetUs;
+        m_offsetNs  = offsetNs;
+        m_slewLagNs = expectedLagNs;
         portEXIT_CRITICAL(&m_mux);
     }
 
@@ -613,6 +617,9 @@ void GpsTime::steer()
         m_stepped = true;
         portENTER_CRITICAL(&m_mux);
         ++m_servoSteps;
+        /* The set leaves tens of us behind; the slew below takes that out and
+         * stamps the count again. */
+        m_slewAtUs = esp_timer_get_time();
         /* The 1588 counter is stepped too, so its anchor is stale until the
          * next edge. */
         m_anchorPhcNs = 0;
@@ -664,7 +671,36 @@ void GpsTime::slew(int64_t offsetNs)
     delta.tv_usec        = static_cast<suseconds_t>(usec);
     if (adjtime(&delta, nullptr) != 0) {
         ESP_LOGW(TAG, "adjtime: errno %d", errno);
+        return;
     }
+    /* The lag this clock is expected to carry is counted from here. */
+    portENTER_CRITICAL(&m_mux);
+    m_slewAtUs = esp_timer_get_time();
+    portEXIT_CRITICAL(&m_mux);
+}
+
+int64_t GpsTime::slewLagNs() const
+{
+    portENTER_CRITICAL(&m_mux);
+    const int32_t ratePpb  = m_ratePpb;
+    const int64_t slewAtUs = m_slewAtUs;
+    portEXIT_CRITICAL(&m_mux);
+
+    if (slewAtUs == 0) {
+        return 0;
+    }
+    /* adjtime() moves CLOCK_REALTIME and leaves its rate alone, so between
+     * corrections the clock falls behind by the rate error of the time since
+     * the last one. That sawtooth is what the offset gate allows for. */
+    int64_t sinceUs = esp_timer_get_time() - slewAtUs;
+    if (sinceUs < 0) {
+        sinceUs = 0;
+    }
+    if (sinceUs > kSlewLagCountUs) {
+        sinceUs = kSlewLagCountUs;
+    }
+    const int64_t ppb = ratePpb < 0 ? -static_cast<int64_t>(ratePpb) : ratePpb;
+    return ppb * sinceUs / 1000000; /* ppb is ns a second */
 }
 
 bool GpsTime::now(struct timespec &ts) const

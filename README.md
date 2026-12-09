@@ -673,8 +673,8 @@ serve -- an anchor, a NAV-PVT date and time, a fix of 2 or above (5, time only,
 passes: it is the steady state with a held position), an anchor inside the
 window, a rate fitted since boot, the served counter inside the 100 µs band --
 and decide at once. Its soft gates ask whether this edge's reading can be
-believed -- refused, critically jammed, the reading past the 100 µs phase band
-or the 20 µs residual band -- and are voted over three edges. The
+believed -- refused, critically jammed, the system clock's lag past what its rate
+error explains, or the 20 µs residual band -- and are voted over three edges. The
 hard gates read NAV-PVT facts held for two seconds rather than as each epoch
 arrives: one epoch of bad facts cost the lock for 1.08 s, and two seconds at the
 crystal's worst allowed rate is 2 µs, less than the dispersion already being
@@ -693,6 +693,19 @@ of the clock the replies carry rather than a judgement about one edge. It reads
 `m_phcPhaseNs`, and only while that reading is current: a counter read inside
 the lock window, with PTP steering the counter. Before PTP steers, served time
 is `esp_timer` and the phase says nothing about a reply.
+
+The offset gate reads the system clock, not the counter, and that clock has no
+rate control: `adjtime()` moves `CLOCK_REALTIME` and leaves its rate alone, so
+between corrections it falls behind by the rate error that built up in the
+interval -- 30 µs on this board, measured as +30.19 µs of lag against a fitted
+-30.176 ppm. The gate allows for exactly that much (`slew_lag_ns` in
+`/gps/info`, counted from the last correction) and votes on the rest, which is
+a clock that is no longer being corrected: still handed a slew every second, it
+keeps falling behind at the same 30 µs, so a band of 500 µs above the expected
+lag catches it in under twenty seconds. It did not, once: a boot lost the lock
+for 1.04 s to a 100 µs band that allowed for none of the sawtooth. The log named
+the offset gate, and the counter's own gate is hard and would have been named
+first, so the counter was inside its 100 µs band throughout.
 
 The first anchor after a gap logs the gap and the error, and `/healthz` keeps
 `gps_last_holdover_s` and `gps_last_holdover_error_us`.

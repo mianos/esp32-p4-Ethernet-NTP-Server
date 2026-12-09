@@ -46,9 +46,17 @@ constexpr int64_t kFactHoldUs = 2000000;
 /* Consecutive bad edges before the soft gates demote. */
 constexpr uint32_t kStreak = 3;
 
-/* Phase offset and worst fit residual beyond which the reference is not
- * locked, so a servo that is still ringing is not served as stratum 1. */
+/* The served counter's phase against the edge beyond which the reference is
+ * not locked, so a servo that is still ringing is not served as stratum 1. */
 constexpr int64_t kOffsetNs = 100000;
+
+/* How far the system clock may lag behind the counter beyond what its rate
+ * error explains. Nothing rate-corrects CLOCK_REALTIME -- adjtime() takes out
+ * what it is handed, once per edge, and nothing more -- so its lag is a
+ * sawtooth of one second's rate error (30 us on this board), not zero. A clock
+ * still handed a correction every second but no longer following it grows at
+ * that same 30 us, so a band this size catches it in under twenty seconds. */
+constexpr int64_t kSlewLagNs = 500000;
 
 constexpr double kTieMaxNs = 20000.0;
 
@@ -106,6 +114,9 @@ struct Inputs {
     int64_t  lockWindowUs = 0;
     bool     trusted      = true;
     int64_t  offsetNs     = 0;
+    /* The lag CLOCK_REALTIME is expected to show: one second's rate error since
+     * its last correction, from GpsTime::slewLagNs(). Zero before any rate. */
+    int64_t  slewLagNs    = 0;
     /* The served counter against the edge, and whether a current edge with a
      * counter read produced that value: a stale one says nothing about where
      * the counter is now. */
@@ -161,7 +172,10 @@ constexpr Verdict decide(const Inputs &in)
     if (in.jamState == 3) {
         return {Reason::jammed, true, false};
     }
-    if (fresh && (in.offsetNs > kOffsetNs || in.offsetNs < -kOffsetNs)) {
+    /* The system clock's lag, less the rate error that is expected to be in it:
+     * the sawtooth is not a fault, a lag the rate does not explain is. */
+    if (fresh && (in.offsetNs > in.slewLagNs + kSlewLagNs ||
+                  in.offsetNs < -in.slewLagNs - kSlewLagNs)) {
         return {Reason::offset, true, false};
     }
     if (fresh && in.rateKnown && in.tieMaxNs > kTieMaxNs) {

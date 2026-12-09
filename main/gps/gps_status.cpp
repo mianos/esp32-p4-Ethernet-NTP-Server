@@ -145,6 +145,7 @@ void GpsTime::publishStatus()
     st.lastFix           = m_lastFix;
     st.offsetUs          = m_offsetUs;
     st.offsetNs          = m_offsetNs;
+    st.slewLagNs         = m_slewLagNs;
     st.frames            = m_decoder.frames();
     st.droppedChecksum   = m_decoder.droppedChecksum();
     st.droppedLength     = m_decoder.droppedLength();
@@ -468,6 +469,7 @@ GpsTime::Status GpsTime::status() const
     in.anchorAgeUs  = st.anchorAgeUs;
     in.trusted      = st.lastEdgeTrusted;
     in.offsetNs     = st.offsetNs;
+    in.slewLagNs    = st.slewLagNs;
     in.phcObserved  = phcPhase(in.phcPhaseNs);
     in.rateKnown    = rateKnown;
     in.rateFitted   = st.rateFitted;
@@ -647,6 +649,7 @@ GpsTime::ReplyFacts GpsTime::replyFacts() const
     in.anchorAgeUs = !m_anchorValid ? -1 : nowUs - m_anchorMonoUs;
     in.trusted     = m_lastEdgeTrusted;
     in.offsetNs    = m_offsetNs;
+    in.slewLagNs   = m_slewLagNs;
     in.phcObserved = phcPhase(in.phcPhaseNs);
     in.rateKnown   = m_rateSamples >= kRateMinSamples;
     in.rateFitted  = m_rateFitted;
