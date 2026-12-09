@@ -41,6 +41,8 @@ lock_gate::Inputs locked(int64_t anchorAgeUs = 1000000)
     in.lockWindowUs = edge_policy::kLockWindowUs;
     in.trusted      = true;
     in.offsetNs     = 0;
+    in.phcPhaseNs   = 0;
+    in.phcObserved  = true;
     in.rateKnown    = true;
     in.rateFitted   = true;
     in.tieMaxNs     = 100.0;
@@ -138,6 +140,60 @@ void testSoftGates()
            reasonOf(in));
 }
 
+/* What a reply carries is the counter, so the counter's own phase is judged
+ * beside the reading the servo steers by. A boot is the case that found this: a
+ * fitted rate and an offset of a few microseconds held the lock while the
+ * counter was still 2 ms from its edge. Immediate, not voted: a voted gate only
+ * demotes, so a box that has never been in lock would claim after two bad votes
+ * -- which is the second the fit and the step are apart. */
+void testCounterPhase()
+{
+    lock_gate::Inputs in = locked();
+
+    in.phcPhaseNs = lock_gate::kOffsetNs;
+    EXPECT("a counter phase at the band edge is inside it",
+           static_cast<long>(lock_gate::Reason::none), reasonOf(in));
+    in.phcPhaseNs = lock_gate::kOffsetNs + 1;
+    const lock_gate::Verdict v = lock_gate::decide(in);
+    EXPECT("a counter phase past the band loses the lock",
+           static_cast<long>(lock_gate::Reason::counterPhase), static_cast<long>(v.reason));
+    EXPECT("and it is decided at once", 1, v.hard);
+    EXPECT("so it is not waiting on votes", 0, v.bad);
+    in.phcPhaseNs = -lock_gate::kOffsetNs - 1;
+    EXPECT("the counter band is symmetric", static_cast<long>(lock_gate::Reason::counterPhase),
+           reasonOf(in));
+
+    /* The boot reading: a rate fitted, the reading good to 3 us, the counter
+     * 2 ms behind its edge -- the fit lands before the step does. */
+    in            = locked();
+    in.offsetNs   = 3060;
+    in.phcPhaseNs = -1985810;
+    EXPECT("a fitted rate does not excuse an out-of-band counter",
+           static_cast<long>(lock_gate::Reason::counterPhase), reasonOf(in));
+
+    /* A phase nobody measured is not a phase: TIM-TP silent, or a step that
+     * dropped the anchor, leaves a reading that says nothing about now. */
+    in             = locked();
+    in.phcObserved = false;
+    in.phcPhaseNs  = 5000000;
+    EXPECT("an unobserved counter is not judged", static_cast<long>(lock_gate::Reason::none),
+           reasonOf(in));
+    EXPECT("and it is not a bad vote", 0, lock_gate::decide(in).bad);
+
+    /* The box's own facts, ordered: no rate at all is the larger fault, and both
+     * come before the receiver's soft gates so neither can be outvoted. */
+    in             = locked();
+    in.rateFitted  = false;
+    in.phcPhaseNs  = 5000000;
+    EXPECT("no rate outranks an out-of-band counter",
+           static_cast<long>(lock_gate::Reason::noRate), reasonOf(in));
+    in            = locked();
+    in.trusted    = false;
+    in.phcPhaseNs = 5000000;
+    EXPECT("the counter outranks a refused edge",
+           static_cast<long>(lock_gate::Reason::counterPhase), reasonOf(in));
+}
+
 void testOrder()
 {
     /* The first failing gate is the one logged, so the order is a decision:
@@ -215,6 +271,7 @@ void testStaleAnchorIgnoresPhase()
     lock_gate::Inputs in = locked(120000000);
     in.lockWindowUs      = 600000000;
     in.offsetNs          = 5000000;
+    in.phcPhaseNs        = 5000000;
     in.tieMaxNs          = 50000.0;
     EXPECT("an old anchor does not judge the phase", static_cast<long>(lock_gate::Reason::none),
            reasonOf(in));
@@ -233,8 +290,8 @@ void testReasonText()
     constexpr lock_gate::Reason kAll[] = {
         lock_gate::Reason::none,      lock_gate::Reason::noAnchor,    lock_gate::Reason::noTime,
         lock_gate::Reason::noFix,     lock_gate::Reason::staleAnchor, lock_gate::Reason::noRate,
-        lock_gate::Reason::untrusted, lock_gate::Reason::jammed,      lock_gate::Reason::offset,
-        lock_gate::Reason::tie,
+        lock_gate::Reason::counterPhase, lock_gate::Reason::untrusted, lock_gate::Reason::jammed,
+        lock_gate::Reason::offset,    lock_gate::Reason::tie,
     };
     for (const lock_gate::Reason r : kAll) {
         EXPECT("every reason has text", 1, std::strlen(lock_gate::reasonText(r)) > 0 ? 1 : 0);
@@ -256,6 +313,7 @@ int main()
     testInLock();
     testHardGates();
     testRateGate();
+    testCounterPhase();
     testSoftGates();
     testOrder();
     testStaleAnchorIgnoresPhase();

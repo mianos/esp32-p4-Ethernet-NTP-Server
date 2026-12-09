@@ -20,6 +20,15 @@
  * first fit, not the live sample count, so a refit after a gap or a reference
  * step costs the fit window but never the lock.
  *
+ * One hard gate is not the receiver's to answer either: the counter's own phase
+ * against the edge. Replies and PTP carry the counter, and the servo steers the
+ * counter rather than the reading, so a counter outside the band is a claim
+ * that far out however good the reading is. Hard, because it is a measurement
+ * of what is being served and not a judgement about one edge -- and because a
+ * voted gate only demotes: a box that has never been in lock would still claim
+ * after two bad votes, which is the boot this gate is for. With the rate gate,
+ * stratum 1 waits for the edge after the counter is stepped.
+ *
  * Plain values in, a verdict out, no ESP-IDF headers and no state, so
  * test/lock_gate_test.cpp can state every gate and their order.
  */
@@ -51,6 +60,7 @@ enum class Reason : uint8_t {
     noFix,
     staleAnchor,
     noRate,
+    counterPhase,
     untrusted,
     jammed,
     offset,
@@ -74,6 +84,8 @@ constexpr const char *reasonText(const Reason r)
         return "anchor older than the lock window";
     case Reason::noRate:
         return "no rate fitted yet";
+    case Reason::counterPhase:
+        return "served counter outside the lock band";
     case Reason::untrusted:
         return "edges refused";
     case Reason::jammed:
@@ -94,6 +106,11 @@ struct Inputs {
     int64_t  lockWindowUs = 0;
     bool     trusted      = true;
     int64_t  offsetNs     = 0;
+    /* The served counter against the edge, and whether a current edge with a
+     * counter read produced that value: a stale one says nothing about where
+     * the counter is now. */
+    int64_t  phcPhaseNs   = 0;
+    bool     phcObserved  = false;
     bool     rateKnown    = false; /* anchors in the fit, for the tie gate */
     bool     rateFitted   = false; /* a rate has been fitted since boot */
     double   tieMaxNs     = 0;
@@ -122,11 +139,20 @@ constexpr Verdict decide(const Inputs &in)
     if (in.anchorAgeUs < 0 || in.anchorAgeUs >= in.lockWindowUs) {
         return {Reason::staleAnchor, false, true};
     }
+    /* An old anchor says nothing about this edge, so the phase gates apply
+     * only inside the short window; that is what lets a holdover lock hold. */
+    const bool fresh = in.anchorAgeUs <= edge_policy::kLockWindowUs;
     /* The box's own readiness, and the one hard gate the receiver cannot
      * answer: an unsteered counter is a 30 ppm clock. Hard so it cannot be
      * outvoted, latched so it costs the boot and not every refit. */
     if (!in.rateFitted) {
         return {Reason::noRate, false, true};
+    }
+    /* The counter's own phase, the second of the box's own facts: at boot it is
+     * walked onto the edge at 30 ppm and the fit lands before the step does, so
+     * without this the one second between them is served as stratum 1. */
+    if (fresh && in.phcObserved && (in.phcPhaseNs > kOffsetNs || in.phcPhaseNs < -kOffsetNs)) {
+        return {Reason::counterPhase, false, true};
     }
     if (!in.trusted) {
         return {Reason::untrusted, true, false};
@@ -135,9 +161,6 @@ constexpr Verdict decide(const Inputs &in)
     if (in.jamState == 3) {
         return {Reason::jammed, true, false};
     }
-    /* An old anchor says nothing about this edge, so the phase gates apply
-     * only inside the short window; that is what lets a holdover lock hold. */
-    const bool fresh = in.anchorAgeUs <= edge_policy::kLockWindowUs;
     if (fresh && (in.offsetNs > kOffsetNs || in.offsetNs < -kOffsetNs)) {
         return {Reason::offset, true, false};
     }

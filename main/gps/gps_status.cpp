@@ -42,6 +42,24 @@ uint8_t GpsTime::copySats(Sat *out, uint8_t max) const
     return n;
 }
 
+bool GpsTime::phcPhase(int64_t &phaseNs) const
+{
+    /* Served time is the counter only while PTP steers it; before that nowUs()
+     * serves esp_timer, and the counter's phase says nothing about a reply. */
+    if (!ptp::steered()) {
+        phaseNs = 0;
+        return false;
+    }
+    /* Copied under the lock the servo writes it with: a 64-bit load is not
+     * atomic here, and a torn phase reads as a demotion-sized error. */
+    portENTER_CRITICAL(&m_mux);
+    const int64_t phase = m_phcPhaseNs;
+    const int64_t atUs  = m_phcPhaseAtUs;
+    portEXIT_CRITICAL(&m_mux);
+    phaseNs = phase;
+    return atUs != 0 && esp_timer_get_time() - atUs <= edge_policy::kLockWindowUs;
+}
+
 bool GpsTime::evaluateLock(const lock_gate::Inputs &in) const
 {
     /* lock_gate::decide() answers which gate failed and whether that is
@@ -450,6 +468,7 @@ GpsTime::Status GpsTime::status() const
     in.anchorAgeUs  = st.anchorAgeUs;
     in.trusted      = st.lastEdgeTrusted;
     in.offsetNs     = st.offsetNs;
+    in.phcObserved  = phcPhase(in.phcPhaseNs);
     in.rateKnown    = rateKnown;
     in.rateFitted   = st.rateFitted;
     in.tieMaxNs     = st.tieMaxNs;
@@ -628,6 +647,7 @@ GpsTime::ReplyFacts GpsTime::replyFacts() const
     in.anchorAgeUs = !m_anchorValid ? -1 : nowUs - m_anchorMonoUs;
     in.trusted     = m_lastEdgeTrusted;
     in.offsetNs    = m_offsetNs;
+    in.phcObserved = phcPhase(in.phcPhaseNs);
     in.rateKnown   = m_rateSamples >= kRateMinSamples;
     in.rateFitted  = m_rateFitted;
     in.tieMaxNs    = m_tieMaxNs;

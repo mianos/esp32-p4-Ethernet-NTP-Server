@@ -190,7 +190,12 @@ void GpsTime::anchor(time_t second)
      * near, a step only when slewing would take minutes. The PHC anchor is
      * dropped after a step, so served time uses esp_timer for one edge. */
     if (ppsPtpNs != 0) {
-        m_phcPhaseNs = ppsPtpNs - static_cast<int64_t>(second) * 1000000000;
+        /* Stamped, so a reader can tell this reading from one left behind by a
+         * silent TIM-TP or by the edge after a step. */
+        portENTER_CRITICAL(&m_mux);
+        m_phcPhaseNs   = ppsPtpNs - static_cast<int64_t>(second) * 1000000000;
+        m_phcPhaseAtUs = esp_timer_get_time();
+        portEXIT_CRITICAL(&m_mux);
         /* The edge after a step shows what the read-to-set gap lost (about
          * 20 us). A landing beyond kPhcStepLagMaxNs is not learned from. */
         if (m_phcJustStepped) {

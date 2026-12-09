@@ -574,6 +574,12 @@ private:
 
     int64_t sampleErrorNs() const;
     int64_t unobservedNs() const;
+
+    /* The served counter's phase against the last edge, into phaseNs, and
+     * whether that reading is current: it is not while TIM-TP is silent (no
+     * counter read) or after a step (which drops the PHC anchor for an edge),
+     * and a stale one says nothing about where the counter is now. */
+    bool phcPhase(int64_t &phaseNs) const;
     int64_t dispersionNs(int64_t ageUs, int64_t unobservedNs) const;
 
     void slew(int64_t offsetNs);
@@ -628,6 +634,10 @@ private:
      * m_phcStepLagNs is what a step's read-to-set gap loses, learned from the
      * edge after each step. */
     int64_t  m_phcPhaseNs     = 0;
+    /* When the read behind m_phcPhaseNs was taken. Written with the phase under
+     * m_mux and copied out the same way: this core cannot load the pair
+     * atomically, and a torn read would be a demotion-sized phase. */
+    int64_t  m_phcPhaseAtUs   = 0;
     int64_t  m_phcPhaseFiltNs = 0;
     int      m_phcOffEdges    = 0;
     uint32_t m_phcSteps       = 0;
