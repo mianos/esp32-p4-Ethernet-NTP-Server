@@ -185,19 +185,23 @@ I (7395) eth_demo: IPv6 global: 2001:db8::20
 I (7465) eth_demo: DHCP lease: ip 192.0.2.20  mask 255.255.255.0  gw 192.0.2.1
 I (7475) WebServer: Starting server on port: 80
 I (7535) ntp_server: serving on udp/123 (dual-stack), reference: GPS/PPS, 3D fix, 18 satellites, stratum 16 (not locked: advertising stratum 16)
-I (67410) gps_time: servo: -30129 ppb (-30.129 ppm) over 60 anchors, residual 0.2 us
-I (67610) gps_time: locked: stratum 1 from here on (PPS edges so far: 65, rate -30129 ppb)
-I (68430) gps_time: phc stepped +1990365 ns onto the edge (+0 ns of it the set's lag)
+I (67680) gps_time: servo: -30186 ppb (-30.186 ppm) over 60 anchors, residual 0.1 us
+I (68680) gps_time: phc stepped +1994745 ns onto the edge (+0 ns of it the set's lag)
+I (70680) gps_time: locked: stratum 1 from here on (PPS edges so far: 68, rate -30186 ppb)
 ```
 
 The clock is set before the network is up, and the responder answers before the
-lease arrives, but it answers stratum 16 for the first minute. The crystal's
-rate is not known until sixty anchors have been fitted, and until then the
-counter is unsteered: 30 ppm off on this board, so a stratum-1 answer would be
-30 ppm out. The fit lands at 67.4 s here, the claim 200 ms behind it with the
-measured rate in the line, and the 2 ms the unsteered minute walked is stepped
-onto the edge a second after that. A client polling early gets LI 3 and stratum
-16 and discards the answer, which is the point of the gate.
+lease arrives, but it answers stratum 16 for the first seventy seconds. Two
+things have to be true before that answer can be stratum 1, and they arrive in
+that order. The crystal's rate is not known until sixty anchors have been
+fitted, and until it is the counter is unsteered: 30 ppm off on this board, so
+a stratum-1 answer would be 30 ppm out. The fit lands at 67.7 s here. The
+counter is stepped onto the edge a second later, since the phase the unsteered
+minute walked has to come off, and for one more edge the reading on record is
+the one taken before the step. The claim comes at 70.7 s, and no stratum-1
+second in the first three minutes after it had the counter more than 330 ns from
+its edge. A client polling early gets LI 3 and stratum 16 and discards the
+answer, which is the point of the gate.
 
 The address the lease prints is the one to use. `curl http://<box>/healthz` and
 `ping` should both answer; `<box>` is that address in every example below. A ping
@@ -452,8 +456,9 @@ image rolls back at the next reset), `ntpbox_api_refused_total` climbing while
 which is what a crash note needs), and `ntpbox_gps_jamming_index` rising while
 `ntpbox_gps_agc_count` falls (an interferer, not weather).
 
-`ntpbox_gps_locked` is 0 for the first ~68 s of every boot, until the first rate
-fit, so an alert on it wants a `for:` longer than that.
+`ntpbox_gps_locked` is 0 for the first ~70 s of every boot, until a rate is
+fitted and the counter it leaves behind is stepped onto the edge, so an alert on
+it wants a `for:` longer than that.
 
 
 ### The token
@@ -648,24 +653,28 @@ see `docs/ubx.md`.
 
 | State | LI | stratum | refid | A client does |
 |---|---|---|---|---|
-| fix ≥ 2D, valid time, a rate fitted, edge inside the window | 0 (1 or 2 in the minute before a leap) | 1 | `GPS` | trusts it |
+| fix ≥ 2D, valid time, a rate fitted, the counter inside 100 µs, edge in the window | 0 (1 or 2 in the minute before a leap) | 1 | `GPS` | trusts it |
 | fix and a measured rate, edge older than 10 min | 3 | 16 | `INIT` | discards it |
 | no fix / no edge / edge over 3 s old | 3 | 16 | `INIT` | discards it |
 | the first minute after boot: no rate fitted yet | 3 | 16 | `INIT` | discards it |
+| the second or two after it: fitted, counter not stepped yet | 3 | 16 | `INIT` | discards it |
 
 Before the crystal's rate is known (sixty anchors, a minute) the answer is
-stratum 16 whatever the fix says, and three missed edges demote the server.
-After that the lock window is ten minutes, with root dispersion growing 1 µs per
-second from about 22 µs at the edge. Replies are also demoted once dispersion
-passes 400 µs, which by that arithmetic is about six minutes into a holdover,
-before the ten-minute window ends (worked out from the code, not measured).
+stratum 16 whatever the fix says, and it stays there until the counter has been
+stepped onto its edge a second or two after the fit. Three missed edges demote
+the server. After that the lock window is ten minutes, with root dispersion
+growing 1 µs per second from about 22 µs at the edge. Replies are also demoted
+once dispersion passes 400 µs, which by that arithmetic is about six minutes
+into a holdover, before the ten-minute window ends (worked out from the code,
+not measured).
 
 The lock is `lock_gate.h`. Its hard gates ask whether there is anything to
 serve -- an anchor, a NAV-PVT date and time, a fix of 2 or above (5, time only,
 passes: it is the steady state with a held position), an anchor inside the
-window, a rate fitted since boot -- and decide at once. Its soft gates ask
-whether this edge can be believed -- refused, critically jammed, past the 100 µs
-phase band or the 20 µs residual band -- and are voted over three edges. The
+window, a rate fitted since boot, the served counter inside the 100 µs band --
+and decide at once. Its soft gates ask whether this edge's reading can be
+believed -- refused, critically jammed, the reading past the 100 µs phase band
+or the 20 µs residual band -- and are voted over three edges. The
 hard gates read NAV-PVT facts held for two seconds rather than as each epoch
 arrives: one epoch of bad facts cost the lock for 1.08 s, and two seconds at the
 crystal's worst allowed rate is 2 µs, less than the dispersion already being
@@ -676,6 +685,14 @@ The rate gate is a latch set where the first fit commits, not the live sample
 count. A gap or a reference step restarts the fit window, and the counter keeps
 the trim the servo last gave it, so reading the live count would cost the lock
 for a minute after every three-second gap; the latch costs the boot once.
+
+The counter gate is hard for a different reason: a voted gate only demotes, so
+a box that has never been in lock claims after two bad votes, and the boot has
+exactly those two edges between the fit and the step. It is also a measurement
+of the clock the replies carry rather than a judgement about one edge. It reads
+`m_phcPhaseNs`, and only while that reading is current: a counter read inside
+the lock window, with PTP steering the counter. Before PTP steers, served time
+is `esp_timer` and the phase says nothing about a reply.
 
 The first anchor after a gap logs the gap and the error, and `/healthz` keeps
 `gps_last_holdover_s` and `gps_last_holdover_error_us`.
