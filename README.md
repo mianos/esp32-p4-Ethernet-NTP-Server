@@ -713,8 +713,12 @@ While a test is armed, `gps_pps_suppressed_s` is present.
 Every anchor is one sample of the mono counter against the GPS, and a
 least-squares fit over the last five minutes gives the crystal's rate error in
 ppb: about −30 ppm on this board, wandering with temperature. Negative means
-the counter runs slow. The mono counter is the systimer `esp_timer` is built on,
-read at its own 16 MHz (62.5 ns) rather than in `esp_timer`'s whole
+the counter runs slow, and the fit is the size of the correction that follows,
+not an error left behind: `ntpbox_clock_rate_ppb` is the measurement the servo
+cancels. What it leaves is the fit's residual, which shows up as the phase
+holding still (tens of ns, not tens of ppm); a rate left uncorrected would
+walk the phase 30 µs a second. The mono counter is the systimer `esp_timer` is
+built on, read at its own 16 MHz (62.5 ns) rather than in `esp_timer`'s whole
 microseconds: the same epoch and the same crystal, seen a step finer.
 
 The rate is pushed into the 1588 counter (`esp_eth_mac_adj_ptp_time()`), so the
