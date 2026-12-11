@@ -32,6 +32,7 @@
 #include "gps/leap.h"
 #include "clock/ntp_time.h"
 #include "ntp/serve_path.h"
+#include "ntp/median.h"
 #include "ntp/tx_lag.h"
 #include "app/settings.h"
 #include "app/text.h"
@@ -97,6 +98,19 @@ constexpr uint32_t kKodIntervalMs  = 1000;
 constexpr size_t   kAddressKeySize = 16;
 
 enum class Action { Answer, Kod, Drop };
+
+/* FNV-1a. One copy: this and the client counter both used to carry their own,
+ * with the offset basis and prime spelled twice. */
+uint32_t fnv1a(const void *data, std::size_t n)
+{
+    const auto *p = static_cast<const uint8_t *>(data);
+    uint32_t    h = 2166136261u;
+    for (std::size_t i = 0; i < n; ++i) {
+        h ^= p[i];
+        h *= 16777619u;
+    }
+    return h;
+}
 
 /* ---- Wire format helpers ---------------------------------------------- */
 
@@ -269,7 +283,6 @@ public:
             }
             std::memcpy(transmitOut, slot.transmit, kPairBytes);
             slot.used = false;
-            ++m_taken;
             return true;
         }
         return false;
@@ -299,7 +312,6 @@ public:
     }
 
     SavedPair m_slots[kPairSlots];
-    uint32_t  m_taken = 0;
     uint32_t  m_saved = 0;
     size_t    m_next  = 0;
 };
@@ -528,12 +540,7 @@ private:
             return quad;
         }
 
-        uint32_t hash = 2166136261u;
-        for (const char c : *name) {
-            hash ^= static_cast<uint8_t>(c);
-            hash *= 16777619u;
-        }
-        return hash;
+        return fnv1a(name->data(), name->size());
     }
 };
 
@@ -771,13 +778,21 @@ void NtpServer::fillControlFacts(ControlFacts &facts, const TimeReference &ref) 
     facts.dispersionNs                = static_cast<int64_t>(uncertainty.dispersionS * 1e9);
 
     const GpsTime::Status gps = GpsTime::instance().status();
-    facts.jitterNs            = gps.jitterNs;
-    facts.offsetNs            = gps.offsetNs;
+    /* The receiver's offset and jitter describe the receiver. Against the
+     * upstream association they would be reported as the peer's, so they are
+     * left at zero when the upstream is what is being served. */
+    if (!facts.upstream) {
+        facts.jitterNs = gps.jitterNs;
+        facts.offsetNs = gps.offsetNs;
+    }
 
     facts.answered        = m_answered.load(std::memory_order_relaxed);
     facts.kod             = m_kod.load(std::memory_order_relaxed);
     facts.dropped         = m_dropped.load(std::memory_order_relaxed);
-    facts.requests        = facts.answered + facts.kod + facts.dropped;
+    facts.malformed       = m_malformed.load(std::memory_order_relaxed);
+    facts.limited         = m_limited.load(std::memory_order_relaxed);
+    facts.v4              = m_v4.load(std::memory_order_relaxed);
+    facts.requests        = m_requests.load(std::memory_order_relaxed);
     facts.controlRequests = m_control.load(std::memory_order_relaxed);
     facts.uptimeS         = esp_timer_get_time() / 1000000;
     if (const esp_app_desc_t *desc = esp_app_get_description()) {
@@ -892,16 +907,9 @@ void NtpServer::reportServePath(int64_t nowUs)
     if (clients == 0) {
         return;
     }
-    for (int i = 1; i < clients; ++i) {
-        const int64_t v = halves[i];
-        int           j = i;
-        while (j > 0 && halves[j - 1] > v) {
-            halves[j] = halves[j - 1];
-            --j;
-        }
-        halves[j] = v;
-    }
-    /* Lower middle for an even count. */
+    order::sort(halves, clients);
+    /* Lower middle for an even count: half the range, and either middle gives
+     * the same range to within one sample. */
     ServePath::instance().observe(halves[(clients - 1) / 2], samples);
 }
 
@@ -915,23 +923,18 @@ void NtpServer::serveLoop()
     uint32_t    winAnswered = 0, winKod = 0, winDropped = 0; /* since report */
     uint32_t    reportAt  = pdTICKS_TO_MS(xTaskGetTickCount()) + kReportEveryMs;
     bool        firstSeen = false;
+    bool        toldStamp = false;
 
     /* Distinct source addresses (not ports) over the last kRecentSources
      * answers. */
     const auto recordSource = [this](const sockaddr_storage &addr) {
-        uint32_t   h   = 2166136261u; /* FNV-1a */
-        const auto mix = [&h](const uint8_t *p, std::size_t n) {
-            for (std::size_t i = 0; i < n; ++i) {
-                h ^= p[i];
-                h *= 16777619u;
-            }
-        };
+        uint32_t h = 0;
         if (addr.ss_family == AF_INET) {
             const auto *in = reinterpret_cast<const sockaddr_in *>(&addr);
-            mix(reinterpret_cast<const uint8_t *>(&in->sin_addr), sizeof(in->sin_addr));
+            h = fnv1a(&in->sin_addr, sizeof(in->sin_addr));
         } else if (addr.ss_family == AF_INET6) {
             const auto *in6 = reinterpret_cast<const sockaddr_in6 *>(&addr);
-            mix(in6->sin6_addr.s6_addr, 16);
+            h = fnv1a(in6->sin6_addr.s6_addr, 16);
         } else {
             return;
         }
@@ -996,7 +999,6 @@ void NtpServer::serveLoop()
         const bool hardware =
             len >= 0 && peerLen != 0 && ptp::takeRx(peer, peerLen, peerPort, &hwRx);
 
-        static bool toldStamp = false;
         if (len >= 0 && !toldStamp) {
             toldStamp = true;
             ESP_LOGD(TAG, "arrival stamp: %s family %d peerLen %u port %u peer0 %02x%02x",
@@ -1017,6 +1019,13 @@ void NtpServer::serveLoop()
 
         const uint32_t nowMs = pdTICKS_TO_MS(xTaskGetTickCount());
 
+        /* Every datagram that arrived, whatever happens to it next. Answered,
+         * KoD, dropped and mode 6 all count here, so this is the only total that
+         * matches what a client sees on the wire. */
+        if (len >= 0) {
+            m_requests.fetch_add(1, std::memory_order_relaxed);
+        }
+
         if (len < 0) {
             /* A timeout is normal. */
             if (errno != EAGAIN && errno != EWOULDBLOCK) {
@@ -1029,6 +1038,7 @@ void NtpServer::serveLoop()
             ++dropped;
             ++winDropped;
             m_dropped.store(dropped, std::memory_order_relaxed);
+            m_limited.fetch_add(1, std::memory_order_relaxed);
         } else if ((packet[0] & 0x07) == kModeControl) {
             const TimeReference ref = m_ref->reference();
             ControlFacts        facts;
@@ -1063,12 +1073,17 @@ void NtpServer::serveLoop()
                 ++dropped;
                 ++winDropped;
                 m_dropped.store(dropped, std::memory_order_relaxed);
+                m_malformed.fetch_add(1, std::memory_order_relaxed);
             } else {
+                if (req.version == 4) {
+                    m_v4.fetch_add(1, std::memory_order_relaxed);
+                }
                 const Action action = limiter.check(from, nowMs);
                 if (action == Action::Drop) {
                     ++dropped;
                     ++winDropped;
                     m_dropped.store(dropped, std::memory_order_relaxed);
+                    m_limited.fetch_add(1, std::memory_order_relaxed);
                 } else {
                     const bool kod = action == Action::Kod;
 
@@ -1084,9 +1099,9 @@ void NtpServer::serveLoop()
                     /* On the sendto() path, move the transmit stamp later by
                      * the measured send delay. Not on the raw path, which is
                      * much faster than sendto(). */
-                    if (!hardware) {
-                        m_txCorrected.fetch_add(1, std::memory_order_relaxed);
-                        transmitted.tv_nsec += TxLag::instance().lagNs();
+                    const int64_t txLagNs = hardware ? 0 : TxLag::instance().lagNs();
+                    if (txLagNs != 0) {
+                        transmitted.tv_nsec += txLagNs;
                         while (transmitted.tv_nsec >= 1000000000L) {
                             transmitted.tv_nsec -= 1000000000L;
                             ++transmitted.tv_sec;
@@ -1114,9 +1129,6 @@ void NtpServer::serveLoop()
                     }
 
                     uint8_t reply[kPacketBytes] = {};
-                    if (interleavedMode) {
-                        m_interleaved.fetch_add(1, std::memory_order_relaxed);
-                    }
                     buildReply(reply, req, ref, kod, received, transmitted,
                                interleavedMode ? savedTransmit : nullptr);
                     /* Receive and transmit must differ in a basic reply, or the
@@ -1169,6 +1181,12 @@ void NtpServer::serveLoop()
                         ++answered;
                         ++winAnswered;
                         m_answered.store(answered, std::memory_order_relaxed);
+                        /* Counted only where the correction reached the wire: a
+                         * zero lag adds nothing, and an interleaved reply sends
+                         * the measured stamp instead of `transmitted`. */
+                        if (txLagNs != 0 && !interleavedMode) {
+                            m_txCorrected.fetch_add(1, std::memory_order_relaxed);
+                        }
                         m_lastServedUs.store(esp_timer_get_time(), std::memory_order_relaxed);
                         recordSource(from);
                         if (!firstSeen) {
@@ -1181,7 +1199,6 @@ void NtpServer::serveLoop()
                 }
             }
 
-            m_requests.store(answered, std::memory_order_relaxed);
         }
 
         if (static_cast<int32_t>(nowMs - reportAt) >= 0) {
@@ -1192,7 +1209,6 @@ void NtpServer::serveLoop()
                          winKod, winDropped, kReportEveryMs / 1000);
             }
             m_ilSaved.store(pairs.m_saved, std::memory_order_relaxed);
-            m_ilKeyOnly.store(pairs.m_taken, std::memory_order_relaxed);
             winAnswered = winKod = winDropped = 0;
             reportAt                          = nowMs + kReportEveryMs;
         }

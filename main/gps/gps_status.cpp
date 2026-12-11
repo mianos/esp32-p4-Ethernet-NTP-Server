@@ -427,8 +427,8 @@ GpsTime::Status GpsTime::status() const
     st.holdAssertInS =
         holdAssertAtUs == 0 ? -1 : (static_cast<double>(holdAssertAtUs - nowUs) / 1e6);
     st.lastEdgeAgeMs = lastEdgeUs < 0 ? -1 : (static_cast<double>(nowUs - lastEdgeUs) / 1e3);
-    st.holdReady =
-        st.fixType >= 2 && satCount >= 4 && lastEdgeUs > 0 && nowUs - lastEdgeUs < 3000000;
+    /* The same rule assertHold() waits on, not a second copy of it. */
+    st.holdReady = holdReady(st.fixType, satCount, lastEdgeUs, nowUs);
     st.svinAgeS = svinAtUs != 0 ? static_cast<double>(nowUs - svinAtUs) / 1e6 : -1;
     if (suppressUntil > nowUs) {
         st.ppsSuppressUs = suppressUntil - nowUs;
@@ -666,11 +666,10 @@ GpsTime::ReplyFacts GpsTime::replyFacts() const
     rf.refId = rf.locked ? kRefIdGps : kRefIdInit;
     rf.leap = leapIndicator();
     if (rf.locked) {
+        /* Never zero: sampleErrorNs() starts at the interrupt allowance. */
         const int64_t budget = dispersionNs(in.anchorAgeUs, unobservedNs());
-        if (budget > 0) {
-            rf.rootDelayNs  = static_cast<uint32_t>(rootDelayNs());
-            rf.dispersionNs = static_cast<uint32_t>(budget);
-        }
+        rf.rootDelayNs       = static_cast<uint32_t>(rootDelayNs());
+        rf.dispersionNs      = static_cast<uint32_t>(budget);
 
         if (budget > kServeHonestNs) {
             rf.locked  = false;

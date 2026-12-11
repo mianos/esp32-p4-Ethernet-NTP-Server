@@ -23,9 +23,11 @@ namespace {
 constexpr const char *TAG = "pps_latency";
 
 /* Half of PLL_F80M, because the P4's timer prescaler cannot divide by one: 80 MHz
- * asserts in timer_ll_set_clock_prescale. */
-constexpr int64_t  kTickNs       = 25;
+ * asserts in timer_ll_set_clock_prescale. The tick is derived, so changing the
+ * resolution cannot leave every latency 2x wrong with no compiler complaint. */
 constexpr uint32_t kResolutionHz = 40000000;
+constexpr int64_t  kTickNs       = 1000000000LL / kResolutionHz;
+static_assert(kTickNs * kResolutionHz == 1000000000LL, "the timer's tick must divide a second");
 
 /* An interrupt that took longer than this did not merely wait behind a masked
  * stretch, so the capture belongs to an earlier edge or none at all. */
@@ -119,6 +121,7 @@ std::atomic<int64_t>  s_lastPersistUs{0};
 std::atomic<bool>     s_persisting{false};
 int32_t               s_pendingStampNs;
 int32_t               s_pendingPhcNs;
+unsigned              s_pendingWhich = 0; /* the floors the verdict named */
 bool                  s_riseChecked;
 
 void teardown()
@@ -191,12 +194,16 @@ void persistTaskEntry(void *)
 {
     const int64_t stamp = s_pendingStampNs;
     const int64_t phc   = s_pendingPhcNs;
+    const bool    doStamp = (s_pendingWhich & floor_persist::kStamp) != 0;
+    const bool    doPhc   = (s_pendingWhich & floor_persist::kPhc) != 0;
 
     nvs_handle_t handle = 0;
     esp_err_t    err    = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
     if (err == ESP_OK) {
-        err = nvs_set_i64(handle, kNvsStampKey, stamp);
-        if (err == ESP_OK) {
+        if (doStamp) {
+            err = nvs_set_i64(handle, kNvsStampKey, stamp);
+        }
+        if (err == ESP_OK && doPhc) {
             err = nvs_set_i64(handle, kNvsPhcKey, phc);
         }
         if (err == ESP_OK) {
@@ -207,11 +214,16 @@ void persistTaskEntry(void *)
 
     s_lastPersistUs.store(esp_timer_get_time());
     if (err == ESP_OK) {
-        s_savedStampNs.store(static_cast<int32_t>(stamp));
-        s_savedPhcNs.store(static_cast<int32_t>(phc));
+        if (doStamp) {
+            s_savedStampNs.store(static_cast<int32_t>(stamp));
+        }
+        if (doPhc) {
+            s_savedPhcNs.store(static_cast<int32_t>(phc));
+        }
         s_writes.fetch_add(1);
         ESP_LOGI(TAG, "floors saved: stamp %lld ns, phc %lld ns",
-                 static_cast<long long>(stamp), static_cast<long long>(phc));
+                 static_cast<long long>(doStamp ? stamp : -1),
+                 static_cast<long long>(doPhc ? phc : -1));
     } else {
         /* Left pending, and the gap keeps the retry to one a minute. */
         ESP_LOGW(TAG, "save floors: %s", esp_err_to_name(err));
@@ -496,12 +508,17 @@ void service()
     gate.wroteBefore  = last != 0;
     gate.sinceSaveUs  = nowUs - last;
     gate.inFlight     = s_persisting.load();
-    if (!floor_persist::judge(gate).due()) {
+    const floor_persist::Verdict verdict = floor_persist::judge(gate);
+    if (!verdict.due()) {
         return;
     }
 
-    s_pendingStampNs = static_cast<int32_t>(probe.stampFloorNs);
-    s_pendingPhcNs   = static_cast<int32_t>(probe.phcFloorNs);
+    /* Only the floors that justified the write. Writing both meant a boot whose
+     * PHC floor had got worse still overwrote a better one, as long as the stamp
+     * floor had improved -- the case this module exists for. */
+    s_pendingWhich    = verdict.which;
+    s_pendingStampNs  = (verdict.which & floor_persist::kStamp) ? probe.stampFloorNs : 0;
+    s_pendingPhcNs    = (verdict.which & floor_persist::kPhc) ? probe.phcFloorNs : 0;
     s_persisting.store(true);
     if (xTaskCreatePinnedToCore(persistTaskEntry, "pps_nvs", kPersistStack, nullptr,
                                 kPersistPriority, nullptr, cores::kWork) != pdPASS) {

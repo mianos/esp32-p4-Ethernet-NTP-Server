@@ -619,7 +619,7 @@ int cmdGps(void *, int argc, char **argv)
         /* The same limit as HTTP, digits only: strtoul would read "-1" as huge. */
         char               *end    = nullptr;
         const unsigned long parsed = std::strtoul(argv[2], &end, 10);
-        if (argv[2][0] < '0' || argv[2][0] > '9' || *end != '\0' || parsed > 3600) {
+        if (argv[2][0] < '0' || argv[2][0] > '9' || *end != '\0' || parsed > GpsTime::kMaxSuppressS) {
             std::printf("gps suppress: 0..3600 seconds\n");
             return 1;
         }
@@ -690,7 +690,7 @@ esp_err_t console::start()
     add("log", "UDP log sink", "[<ip> <port>]", cmdLog);
     add("status", "One screen: link, addressing, fix, serving", "", cmdStatus);
     add("logs", "Print the tail of the log kept in RAM", "[bytes]", cmdLogs);
-    add("token", "Show, set or clear the API token writes need", "[set <value> | clear]",
+    add("token", "Show, set or clear the API token writes and /logs need", "[set <value> | clear]",
         cmdToken);
     add("intr", "Which interrupt is on which core", "", cmdIntr);
     add("eth", "Link state, or restart the MAC", "[restart]", cmdEth);

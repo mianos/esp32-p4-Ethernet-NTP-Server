@@ -126,7 +126,7 @@ constexpr uint32_t kStatusPollMs = 5000;
 constexpr int64_t  kLinkDownRestartUs = 60000000;
 constexpr uint32_t kMaxRestarts       = 5;
 
-constexpr uint32_t kRestartSettleMs = 250;
+
 /* The driver polls MDIO every 2 s and IDF's SMI path has no lock, so the PHY
  * status is read only every sixth tick (30 s). */
 constexpr uint32_t    kPhyStatusEvery  = 6;
@@ -456,7 +456,7 @@ esp_err_t EthernetLink::restart(const char *why)
     ESP_LOGW(TAG, "restarting the MAC (%s) -- %" PRIu32 " this boot, no reboot", why, m_restarts);
     esp_err_t err = esp_eth_stop(m_eth);
     if (err == ESP_OK) {
-        vTaskDelay(pdMS_TO_TICKS(kRestartSettleMs));
+        vTaskDelay(pdMS_TO_TICKS(EthernetLink::kRestartSettleMs));
         err = esp_eth_start(m_eth);
     }
     if (err == ESP_OK) {
@@ -468,7 +468,6 @@ esp_err_t EthernetLink::restart(const char *why)
     } else {
         ESP_LOGE(TAG, "MAC restart failed: %s", esp_err_to_name(err));
     }
-    m_lastRestartUs = esp_timer_get_time();
     m_restarting.store(false);
     return err;
 }
@@ -594,10 +593,10 @@ void EthernetLink::onAddressUp(const esp_netif_ip_info_t &ip_info)
     NtpTime::instance().onGotIp();
 
     /* HTTP on the first address; it listens on all addresses after that. */
-    if (!m_webStarted) {
+    if (!m_webStarted.load()) {
         const esp_err_t err = NtpWebServer::instance().begin();
         if (err == ESP_OK) {
-            m_webStarted = true;
+            m_webStarted.store(true);
             ESP_LOGI(TAG, "http: http://" IPSTR "/healthz  http://" IPSTR "/config",
                      IP2STR(&ip_info.ip), IP2STR(&ip_info.ip));
         } else {

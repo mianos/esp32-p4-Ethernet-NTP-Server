@@ -66,8 +66,6 @@ private:
      * the HTTP task without a lock; a torn read costs at most one decision. */
     int64_t m_quietSinceUs   = 0;
     int64_t m_healthySinceUs = 0;
-    /* Written but no longer read: the settling window it timed was removed. */
-    int64_t m_settleUs = 0;
 
     /* When a failed engage may be retried. */
     int64_t m_nextEngageUs = 0;

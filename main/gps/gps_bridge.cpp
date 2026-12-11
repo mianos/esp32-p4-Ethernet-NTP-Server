@@ -42,7 +42,10 @@ void GpsTime::bridgeTask()
         }
         ESP_LOGI(TAG, "u-center bridge on tcp/%d", kBridgePort);
 
-        int  clients[kMaxClients] = {-1, -1, -1, -1};
+        int  clients[kMaxClients];
+        for (int &slot : clients) {
+            slot = -1;
+        }
         bool quieted              = false;
         /* u-center polls MON-COMMS on connect and this receiver ignores it, so
          * the bridge answers after 400 ms of silence. */
@@ -207,9 +210,9 @@ void GpsTime::bridgeTask()
                         /* All slots full; reported, since from outside it looks
                          * like being ignored. */
                         m_bridgeRefused = m_bridgeRefused + 1;
-                        text::put(m_bridgeEnd, "refused: both slots taken");
-                        ESP_LOGW(TAG, "client refused from %s: both slots taken",
-                                 inet_ntoa(peer.sin_addr));
+                        text::put(m_bridgeEnd, "refused: all clients taken");
+                        ESP_LOGW(TAG, "client refused from %s: all %d slots taken",
+                                 inet_ntoa(peer.sin_addr), kMaxClients);
                         close(c);
                     } else {
                         fcntl(c, F_SETFL, fcntl(c, F_GETFL, 0) | O_NONBLOCK);

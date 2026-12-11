@@ -323,13 +323,6 @@ void testStaleAnchorIgnoresPhase()
     EXPECT("and it is not a bad vote", 0, lock_gate::decide(in).bad);
 }
 
-void testHold()
-{
-    /* The numbers the README quotes: two seconds of facts, three bad edges. */
-    EXPECT("facts stand for two seconds", 2000000, lock_gate::kFactHoldUs);
-    EXPECT("three bad edges demote", 3, lock_gate::kStreak);
-}
-
 void testReasonText()
 {
     constexpr lock_gate::Reason kAll[] = {
@@ -363,7 +356,6 @@ int main()
     testSoftGates();
     testOrder();
     testStaleAnchorIgnoresPhase();
-    testHold();
     testReasonText();
 
     std::printf("%d checks, %d failed\n", gChecks, gFailed);

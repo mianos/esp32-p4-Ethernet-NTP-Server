@@ -41,8 +41,8 @@ while time.time() - t0 < seconds:
         try:
             d = json.load(urllib.request.urlopen("http://%s/gps/info" % host, timeout=4))
             frontend.append((round(d["noise_dbm"], 1), d["agc"], d["jam_ind"], round(d["cn0_mean"], 1)))
-        except Exception:
-            pass
+        except Exception as why:  # noqa: BLE001 - reported, not swallowed
+            print("front end: /gps/info %s: %s" % (host, why), file=sys.stderr)
     try:
         data = s.recv(65536)
     except BlockingIOError:

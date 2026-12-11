@@ -151,8 +151,9 @@ def interleaved_section(host):
     if first is None:
         print("first (basic)                     NO REPLY")
         return
+    # Origin echoes what the request carried, and a basic request sends zeros.
     print(f"first (basic)                     len={len(first)} origin_echoed="
-          f"{first[24:32] == struct.unpack_from('>8s', first, 24)[0]}")
+          f"{first[24:32] == bytes(8)}")
     t2_first = first[32:40]
     t3_first = first[40:48]
 

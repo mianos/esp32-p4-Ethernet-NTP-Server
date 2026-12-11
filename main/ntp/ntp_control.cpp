@@ -245,7 +245,9 @@ void writeSystemVars(Writer &w, const ControlFacts &f)
     w.counter("ss_uptime", f.uptimeS);
     w.counter("ss_numctlreq", f.controlRequests);
     w.counter("ss_received", f.requests);
-    w.counter("ss_thisver", f.requests);
+    /* Version 4 requests only: `ss_received` is every datagram, so reporting the
+     * same number for both said this server had never seen another version. */
+    w.counter("ss_thisver", f.v4);
 
     w.counter("ss_oldver", 0);
     w.counter("ss_ver1", 0);
@@ -254,8 +256,9 @@ void writeSystemVars(Writer &w, const ControlFacts &f)
     w.counter("ss_ver1symm", 0);
     w.counter("ss_processed", f.answered);
     w.counter("ss_kodsent", f.kod);
-    w.counter("ss_limited", f.dropped);
-    w.counter("ss_badformat", 0);
+    /* `dropped` is both of these added together, so it was wrong for each. */
+    w.counter("ss_limited", f.limited);
+    w.counter("ss_badformat", f.malformed);
     w.counter("ss_badauth", 0);
     w.counter("ss_declined", 0);
     w.counter("ss_restricted", 0);
@@ -409,9 +412,6 @@ size_t buildControlReply(uint8_t *out, size_t cap, const uint8_t *req, size_t le
     out[8]             = static_cast<uint8_t>(offset >> 8);
     out[9]             = static_cast<uint8_t>(offset & 0xFF);
     const size_t count = w.dataLen();
-    out[10]            = static_cast<uint8_t>(count >> 8);
-    out[11]            = static_cast<uint8_t>(count & 0xFF);
-
     total = static_cast<uint16_t>(count);
 
     /* One chunk from `offset`; the M bit marks all but the last. */
@@ -422,6 +422,7 @@ size_t buildControlReply(uint8_t *out, size_t cap, const uint8_t *req, size_t le
     if (offset + chunk < count) {
         out[1] |= kBitMore;
     }
+    /* The count field is the size of this fragment, not of the whole answer. */
     out[10] = static_cast<uint8_t>(chunk >> 8);
     out[11] = static_cast<uint8_t>(chunk & 0xFF);
     std::memmove(out + kHeaderLen, out + kHeaderLen + offset, chunk);

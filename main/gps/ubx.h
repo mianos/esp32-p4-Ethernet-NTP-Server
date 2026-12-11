@@ -121,9 +121,6 @@ public:
 
     void feed(std::span<const uint8_t> bytes);
 
-    /* Bytes of a half-assembled frame, 0 when idle. */
-    std::size_t pending() const { return m_state == State::Idle ? 0 : m_frame.len + 6; }
-
     uint32_t frames() const { return m_frames; }
     uint32_t droppedChecksum() const { return m_badChecksum; }
     uint32_t droppedLength() const { return m_badLength; }

@@ -47,18 +47,24 @@ public:
 
     bool running() const { return m_running.load(std::memory_order_relaxed); }
 
-    /* Counters for /healthz. */
+    /* Counters for /healthz. `requests` is every datagram that arrived, so it
+     * is answered + kod + dropped + mode 6, and it can differ from `answered`. */
     uint32_t requests() const { return m_requests.load(std::memory_order_relaxed); }
-    uint32_t interleavedServed() const { return m_interleaved.load(std::memory_order_relaxed); }
     /* Requests that could be interleaved (non-zero origin, receive differing
      * from transmit), and those whose origin matched a saved receive stamp. */
     uint32_t interleavedTried() const { return m_ilTry.load(std::memory_order_relaxed); }
-    /* Replies sent through sendto() with the TxLag correction; zero while the
-     * raw 1588 path is used. */
+    /* Replies sent through sendto() that went out with a non-zero TxLag
+     * correction added. Zero while the raw 1588 path is used, and zero while
+     * TxLag has no measurement or is disabled. */
     uint32_t txCorrected() const { return m_txCorrected.load(std::memory_order_relaxed); }
     uint32_t interleavedHit() const { return m_ilHit.load(std::memory_order_relaxed); }
     uint32_t interleavedSaved() const { return m_ilSaved.load(std::memory_order_relaxed); }
-    uint32_t interleavedKeyOnly() const { return m_ilKeyOnly.load(std::memory_order_relaxed); }
+    /* Requests whose header was not a mode 3 v3/v4 request of 48+ bytes, and
+     * those the rate limiter dropped. Both are also in `dropped`. */
+    uint32_t malformed() const { return m_malformed.load(std::memory_order_relaxed); }
+    uint32_t limited() const { return m_limited.load(std::memory_order_relaxed); }
+    /* Requests that declared version 4. */
+    uint32_t version4() const { return m_v4.load(std::memory_order_relaxed); }
     /* TxLag's correction and spread; zero until measured. */
     double txLagUs() const { return TxLag::instance().lagUs(); }
     double txScatterUs() const { return TxLag::instance().scatterUs(); }
@@ -122,12 +128,13 @@ private:
     std::atomic<uint32_t>    m_kod{0};
     std::atomic<uint32_t>    m_dropped{0};
     std::atomic<uint32_t>    m_control{0};
-    std::atomic<uint32_t>    m_interleaved{0};
     std::atomic<uint32_t>    m_ilTry{0};
     std::atomic<uint32_t>    m_txCorrected{0};
     std::atomic<uint32_t>    m_ilHit{0};
     std::atomic<uint32_t>    m_ilSaved{0};
-    std::atomic<uint32_t>    m_ilKeyOnly{0};
+    std::atomic<uint32_t>    m_malformed{0};
+    std::atomic<uint32_t>    m_limited{0};
+    std::atomic<uint32_t>    m_v4{0};
     std::atomic<uint32_t>    m_ratePerMin{0};
     std::atomic<int64_t>     m_lastServedUs{-1};
     std::atomic<uint8_t>     m_clients{0};

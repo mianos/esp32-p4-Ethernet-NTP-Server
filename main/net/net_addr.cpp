@@ -95,14 +95,4 @@ esp_ip4_addr_t maskFromPrefix(uint8_t prefix)
     return mask;
 }
 
-std::string text(const esp_ip4_addr_t &addr)
-{
-    const uint32_t host    = ntohl(addr.addr);
-    char           buf[16] = {};
-    std::snprintf(buf, sizeof(buf), "%u.%u.%u.%u", static_cast<unsigned>((host >> 24) & 0xff),
-                  static_cast<unsigned>((host >> 16) & 0xff),
-                  static_cast<unsigned>((host >> 8) & 0xff), static_cast<unsigned>(host & 0xff));
-    return buf;
-}
-
 }  // namespace net_addr

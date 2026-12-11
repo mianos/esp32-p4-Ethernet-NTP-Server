@@ -4,6 +4,8 @@
 
 #include "ntp/tx_lag.h"
 
+#include "ntp/median.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
@@ -84,16 +86,12 @@ void TxLag::absorb(int64_t lag)
 
     int64_t sorted[kRing] = {};
     for (uint32_t i = 0; i < m_ringFill; ++i) {
-        const int64_t v = m_ring[i];
-        uint32_t      j = i;
-        while (j > 0 && sorted[j - 1] > v) {
-            sorted[j] = sorted[j - 1];
-            --j;
-        }
-        sorted[j] = v;
+        sorted[i] = m_ring[i];
     }
-
-    const int64_t median = sorted[m_ringFill / 2];
+    order::sort(sorted, m_ringFill);
+    /* Upper middle, as this always was: the probe's ring is even-sized and the
+     * later element is the one this correction has always used. */
+    const int64_t median = order::middle(sorted, m_ringFill, true);
 
     /* Median absolute deviation, so one stall does not widen it. */
     int64_t deviations[kRing] = {};
@@ -101,18 +99,10 @@ void TxLag::absorb(int64_t lag)
         const int64_t d = m_ring[i] - median;
         deviations[i]   = d < 0 ? -d : d;
     }
-    for (uint32_t i = 0; i < m_ringFill; ++i) {
-        const int64_t v = deviations[i];
-        uint32_t      j = i;
-        while (j > 0 && deviations[j - 1] > v) {
-            deviations[j] = deviations[j - 1];
-            --j;
-        }
-        deviations[j] = v;
-    }
+    order::sort(deviations, m_ringFill);
 
     m_lagNs.store(median, std::memory_order_relaxed);
-    m_scatterNs.store(deviations[m_ringFill / 2], std::memory_order_relaxed);
+    m_scatterNs.store(order::middle(deviations, m_ringFill, true), std::memory_order_relaxed);
 
     ESP_LOGD(TAG, "txprobe raw %lld us  median %.1f  mad %.1f  n %u", (long long)(lag / 1000),
              lagUs(), scatterUs(), (unsigned)n);
@@ -139,14 +129,9 @@ void TxLag::reportReplies()
 
     int64_t sorted[kReplyRing] = {};
     for (uint32_t i = 0; i < filled; ++i) {
-        const int64_t v = m_reply[i];
-        uint32_t      j = i;
-        while (j > 0 && sorted[j - 1] > v) {
-            sorted[j] = sorted[j - 1];
-            --j;
-        }
-        sorted[j] = v;
+        sorted[i] = m_reply[i];
     }
+    order::sort(sorted, filled);
 
     const auto pct = [&](double p) { return sorted[static_cast<uint32_t>(p * (filled - 1))]; };
     ESP_LOGD(TAG, "replypath n %u p10 %.1f med %.1f p90 %.1f us%s", (unsigned)filled,

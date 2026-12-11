@@ -22,6 +22,9 @@
 
 class EthernetLink {
 public:
+    /* How long the MAC stays down for a restart. /eth/restart reports it. */
+    static constexpr uint32_t kRestartSettleMs = 250;
+
     static EthernetLink &instance();
 
     /* The whole bring-up. Call once, after esp_netif_init() and
@@ -89,15 +92,15 @@ private:
     esp_netif_t   *m_netif = nullptr;
     /* Written by the event handlers, read by the status task. */
     std::atomic<bool> m_haveIp{false};
-    /* Not event-task-only, whatever this used to say: onAddressUp() runs it
-     * from applySettings() too (httpd, console), so the read-and-set below can
-     * be entered twice. */
-    bool m_webStarted = false;
+    /* Set on the first address, cleared never. Read from the event task and
+     * from applySettings() (httpd, console), so it is atomic; the check is
+     * advisory because begin() is idempotent, and the loser of a race calling
+     * net_log::start() again is guarded there. */
+    std::atomic<bool> m_webStarted{false};
     /* Restart state; the rest is touched only by the holder of m_restarting. */
     std::atomic<bool> m_restarting{false};
     uint32_t          m_restarts      = 0;
     uint32_t          m_autoRestarts  = 0; /* by the link watchdog since the last address */
-    int64_t           m_lastRestartUs = 0;
 
     int64_t m_linkDownSinceUs  = 0;
     bool    m_restartCapLogged = false;

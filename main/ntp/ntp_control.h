@@ -34,6 +34,9 @@ struct ControlFacts {
     uint32_t answered        = 0;
     uint32_t kod             = 0;
     uint32_t dropped         = 0;
+    uint32_t malformed       = 0; /* header not a mode 3 v3/v4 request, 48+ bytes */
+    uint32_t limited         = 0; /* dropped by the rate limiter */
+    uint32_t v4              = 0; /* requests that declared version 4 */
     uint32_t controlRequests = 0;
     int64_t  uptimeS         = 0;
 

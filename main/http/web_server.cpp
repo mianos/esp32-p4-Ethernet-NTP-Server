@@ -41,13 +41,16 @@
 
 namespace {
 
+/* Most samples /gps/samples will return in one reply, and the size of the page
+ * buffer it drains into. */
+constexpr uint32_t kSamplePage = 400;
+
 constexpr const char *TAG = "webserver";
 
 /* POST /ntp/sync blocks the request for at most this long. */
 constexpr uint32_t kSyncWaitMs = 5000;
 
 /* Long enough to watch holdover end and the reference demote and recover. */
-constexpr int kMaxSuppressS = 3600;
 
 /* 1 KB per chunk; the handler runs on the httpd task's stack. */
 constexpr int kOtaChunkBytes = 1024;
@@ -81,9 +84,6 @@ bool clockIsSet()
 {
     return time(nullptr) >= 1577836800; /* 2020-01-01T00:00:00Z */
 }
-
-/* GET /logs serves the whole ring, which is this big. */
-constexpr size_t kLogRingBytes = 8192;
 
 /* How often a refused request is worth a log line: enough to notice somebody
  * trying, not enough to become a log flood of its own. */
@@ -242,10 +242,8 @@ esp_err_t NtpWebServer::dispatch(httpd_req_t *req)
      * request that is served are counted the same way. */
     ++s_requests;
 
+    /* From the static table at register_routes(); it cannot be null. */
     const Route *route = static_cast<const Route *>(req->user_ctx);
-    if (route == nullptr) {
-        return sendJsonError(req, 500, "route lost its context");
-    }
     if (route->access == Access::Token && !authorized(req)) {
         return ESP_FAIL; /* the 401 has been sent */
     }
@@ -323,7 +321,7 @@ esp_err_t NtpWebServer::logs_get_handler(httpd_req_t *req)
     /* The whole ring: it is 8 KB at most, and a truncated tail is worse than no
      * tail at all when the question is why the box stopped answering. */
     std::string body = std::format("# {} bytes dropped since boot\n", logring::evicted());
-    body += logring::tail(kLogRingBytes);
+    body += logring::tail(logring::kCapacity);
 
     httpd_resp_set_type(req, "text/plain; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -568,10 +566,10 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
         /* The ServePath term in dispersion. */
         json.AddItem("ntp_il_try", static_cast<double>(server.interleavedTried()));
         json.AddItem("ntp_il_saved", static_cast<double>(server.interleavedSaved()));
-        json.AddItem("ntp_il_keyonly", static_cast<double>(server.interleavedKeyOnly()));
         json.AddItem("ntp_il_hit", static_cast<double>(server.interleavedHit()));
         json.AddItem("ntp_serve_bound_us", ServePath::instance().boundUs());
-        json.AddItem("ntp_interleaved_served", static_cast<double>(server.interleavedServed()));
+        json.AddItem("ntp_malformed", static_cast<double>(server.malformed()));
+        json.AddItem("ntp_limited", static_cast<double>(server.limited()));
         json.AddItem("ntp_clients", static_cast<double>(counters.clients));
         if (counters.lastServedS >= 0) {
             json.AddItem("ntp_last_served_s", counters.lastServedS);
@@ -801,9 +799,9 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
         m.micros("ntpbox_ntp_serve_bound_seconds", ServePath::instance().boundUs());
         m.counter("ntpbox_ntp_interleaved_tried_total", server.interleavedTried());
         m.counter("ntpbox_ntp_interleaved_saved_total", server.interleavedSaved());
-        m.counter("ntpbox_ntp_interleaved_keyonly_total", server.interleavedKeyOnly());
         m.counter("ntpbox_ntp_interleaved_hit_total", server.interleavedHit());
-        m.counter("ntpbox_ntp_interleaved_served_total", server.interleavedServed());
+        m.counter("ntpbox_ntp_malformed_total", server.malformed());
+        m.counter("ntpbox_ntp_limited_total", server.limited());
     }
 
     httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");
@@ -972,8 +970,9 @@ esp_err_t NtpWebServer::gps_pps_post_handler(httpd_req_t *req)
     }
 
     int seconds = 0;
-    if (!doc.GetField("suppress_s", seconds) || seconds < 0 || seconds > kMaxSuppressS) {
-        return sendJsonError(req, 400, "suppress_s must be 0..3600, or 0 to end the test");
+    if (!doc.GetField("suppress_s", seconds) || seconds < 0 ||
+        seconds > GpsTime::kMaxSuppressS) {
+        return sendJsonError(req, 400, "suppress_s out of range, or 0 to end the test");
     }
 
     const std::string     caller  = callerAddress(req);
@@ -983,7 +982,7 @@ esp_err_t NtpWebServer::gps_pps_post_handler(httpd_req_t *req)
     JsonWrapper resp;
     resp.AddItem("pps_suppressed_s", static_cast<double>(applied));
     resp.AddItem("locked", gps.locked);
-    resp.AddItem("stratum", static_cast<double>(gps.locked ? 1 : 16));
+    resp.AddItem("stratum", static_cast<double>(NtpServer::instance().reference().stratum));
     resp.AddItem("holdover_s", static_cast<double>(gps.ppsAgeUs > 0 ? gps.ppsAgeUs / 1000000 : 0));
     ESP_LOGW(TAG, "POST /gps/pps from %s: suppress_s=%u", caller.c_str(),
              static_cast<unsigned>(applied));
@@ -1007,13 +1006,13 @@ esp_err_t NtpWebServer::gps_samples_get_handler(httpd_req_t *req)
         }
         if (httpd_query_key_value(buf, "max", value, sizeof(value)) == ESP_OK) {
             if (const auto asked = text::toNumber<unsigned>(value);
-                asked && *asked > 0 && *asked < 400) {
+                asked && *asked > 0 && *asked <= kSamplePage) {
                 max = *asked;
             }
         }
     }
 
-    static GpsTime::Sample page[400];
+    static GpsTime::Sample page[kSamplePage];
     uint32_t               first = 0;
     uint32_t               last  = 0;
     uint32_t               lost  = 0;
@@ -1234,7 +1233,6 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
     doc.AddItem("ticks_per_us", static_cast<double>(gps.ticksPerUs));
     doc.AddItem("recent_frames", gps.recentFrames);
     {
-        doc.AddItem("baud_dup", static_cast<double>(gps.baud));
         if (gps.ioSeen && gps.ioAgeUs >= 0) {
             doc.AddItem("io_rx_bytes", static_cast<double>(gps.ioRxBytes));
             doc.AddItem("io_tx_bytes", static_cast<double>(gps.ioTxBytes));
@@ -1833,9 +1831,6 @@ esp_err_t NtpWebServer::firmware_get_handler(httpd_req_t *req)
     return sendJson(req, doc, 200);
 }
 
-/* Writes the body to the inactive slot and reboots into it. esp_ota_end()
- * checks it is an app image for this chip; a valid but bad image is caught by
- * the rollback in eth_link.cpp. The route needs the token once one is set. */
 bool NtpWebServer::readJsonBodyTimed(httpd_req_t *req, JsonWrapper &out)
 {
     /* Budgets for a caller that has stopped sending. They are checked only when
@@ -1889,7 +1884,7 @@ esp_err_t NtpWebServer::eth_restart_post_handler(httpd_req_t *req)
     /* Restart the MAC remotely, to exercise the stall recovery. Reply first. */
     JsonWrapper resp;
     resp.AddItem("restarts_so_far", static_cast<double>(EthernetLink::instance().restarts()));
-    resp.AddItem("down_ms", 100.0);
+    resp.AddItem("down_ms", static_cast<double>(EthernetLink::kRestartSettleMs));
     const esp_err_t err = sendJson(req, resp, 200);
     if (err != ESP_OK) {
         return err;
@@ -1903,6 +1898,9 @@ esp_err_t NtpWebServer::eth_restart_post_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* Writes the body to the inactive slot and reboots into it. esp_ota_end()
+ * checks it is an app image for this chip; a valid but bad image is caught by
+ * the rollback in eth_link.cpp. The route needs the token once one is set. */
 esp_err_t NtpWebServer::firmware_post_handler(httpd_req_t *req)
 {
     if (req->content_len <= 0) {

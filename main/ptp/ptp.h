@@ -102,8 +102,7 @@ struct Stats {
     uint32_t delayResp;
     int64_t  lastPeerNs;    /* when the last neighbour frame arrived */
     int64_t  slaveOffsetNs; /* last measured offset against a master */
-    uint8_t  lastPeer[16];
-    uint8_t  lastPeerLen;
+    uint8_t  lastPeer[6]; /* the sender's MAC, from the last stamped frame */
     uint32_t rxStamps; /* UDP/123 arrival stamps recorded */
     uint32_t txStamps; /* frames sent with a hardware stamp */
     uint32_t txMissing;

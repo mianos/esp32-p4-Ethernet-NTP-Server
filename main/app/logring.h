@@ -12,6 +12,9 @@
 
 namespace logring {
 
+/* The ring's size, so a reader of `tail()` cannot pass a second copy of it. */
+constexpr size_t kCapacity = 8192;
+
 /* Route esp_log's output through the ring. Call once, as early as possible:
  * lines logged before this are not in it. Idempotent. */
 void install();

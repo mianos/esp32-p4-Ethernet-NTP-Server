@@ -18,7 +18,5 @@ bool parseQuad(const std::string &text, esp_ip4_addr_t &addr);
 /* The netmask a prefix stands for, in the network order esp_netif keeps them. */
 esp_ip4_addr_t maskFromPrefix(uint8_t prefix);
 
-/* Dotted-quad text, for logs. */
-std::string text(const esp_ip4_addr_t &addr);
 
 }  // namespace net_addr

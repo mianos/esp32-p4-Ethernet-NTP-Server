@@ -39,9 +39,6 @@ public:
     double lagUs() const { return static_cast<double>(lagNs()) / 1000.0; }
     double scatterUs() const { return static_cast<double>(scatterNs()) / 1000.0; }
 
-    /* Probes so far. */
-    uint32_t samples() const { return m_samples.load(std::memory_order_relaxed); }
-
     /* One real reply's send duration in ns, reported as percentiles each
      * minute to compare with the probe. */
     void recordReply(int64_t ns);

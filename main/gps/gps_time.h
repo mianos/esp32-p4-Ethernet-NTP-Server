@@ -30,7 +30,6 @@
 #include <memory>
 #include <string>
 
-#include "driver/mcpwm_cap.h"
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
 
@@ -43,6 +42,10 @@
 
 class GpsTime : private ubx::Listener {
 public:
+    /* Longest PPS suppression a request may ask for. The HTTP handler and the
+     * console both quoted their own 3600 before this. */
+    static constexpr uint32_t kMaxSuppressS = 3600;
+
     /* One UBX-NAV-SAT satellite for the sky view; flags are the receiver's own
      * bits. Multiband receivers list a satellite once per band, so rows are not
      * deduplicated by svId. */
@@ -484,14 +487,11 @@ private:
 
     GpsTime() = default;
 
-    static void           ppsIsr(void *arg);
-    static bool IRAM_ATTR ppsCapIsr(mcpwm_cap_channel_handle_t        channel,
-                                    const mcpwm_capture_event_data_t *edge, void *arg);
-    /* Both edge paths end here, so the suppression hook and spacing rule apply
-     * to each. The PHC reading is taken by the handler before any lock. */
-    void        recordEdge(int64_t edgeNs, int64_t edgePhcNs);
-    esp_err_t   beginCapture();
-    esp_err_t   beginInterruptEdge();
+    static void ppsIsr(void *arg);
+    /* Where the edge lands: the suppression hook and the spacing rule apply.
+     * The PHC reading is taken by the handler before any lock. */
+    void      recordEdge(int64_t edgeNs, int64_t edgePhcNs);
+    esp_err_t beginInterruptEdge();
     esp_err_t   beginEdge();
     esp_err_t   beginEdgeOnTimingCore();
     static void taskEntry(void *arg);
@@ -626,19 +626,28 @@ private:
      * and the current instant are converted by one expression. */
     static int64_t projectNs(int64_t utcNs, int64_t elapsedNs, int32_t ratePpb);
 
+    /* What the hold retry waits on, and what /gps/info publishes as holdReady.
+     * One rule: they used to be two copies of the same four conditions. */
+    static bool holdReady(uint8_t fixType, uint8_t sats, int64_t lastEdgeUs, int64_t nowUs)
+    {
+        return fixType >= 2 && sats >= 4 && lastEdgeUs > 0 &&
+               nowUs - lastEdgeUs < edge_policy::kLockWindowUs;
+    }
+
     /* Guards the edge and anchor. A spinlock rather than atomic<int64_t>, which
      * on RV32 goes through libatomic. The PPS interrupt takes this one, so a
      * section holds stores and nothing else: no calls, no formatting. */
     mutable portMUX_TYPE m_mux = portMUX_INITIALIZER_UNLOCKED;
-    /* Capture path state. m_lastEdgeUs also tells a real edge from the echo of
-     * the software catch. */
-    mcpwm_cap_timer_handle_t   m_capTimer   = nullptr;
-    mcpwm_cap_channel_handle_t m_capChannel = nullptr;
-    int64_t                    m_lastEdgeUs = -1;
-    /* Capture timer clock as the driver reports it; it differs between parts. */
-    uint32_t m_capHz = 0;
+    /* The last edge, for the holdover and the dispersion growth. */
+    int64_t m_lastEdgeUs = -1;
 
-    bool m_capNowValid = false;
+    /* What the 1588 rate register is believed to hold, and the slew it was set
+     * with: the register model pushRateNow() argues from. It was four
+     * function-local statics, which no reset path could clear. */
+    int32_t m_phcAppliedPpb  = 0;
+    bool    m_phcAppliedSet  = false;
+    int32_t m_phcAppliedSlew = 0;
+    int64_t m_phcAppliedUs   = 0;
 
     int64_t m_ppsMonoUs = 0;
     /* The same edge in ns, latency-corrected; only the rate fit reads it. */
@@ -986,6 +995,8 @@ private:
     bool              m_svinValid         = false;
     bool              m_holdValidated     = false;
     bool              m_svinActive        = false;
+    /* The edge of that flag, so the end of a survey is announced once. */
+    bool              m_svinWasActive     = false;
     int64_t           m_svinAtUs          = 0;
     /* The hold the receiver reported, kept so it can be re-sent after a reset
      * clears it. */

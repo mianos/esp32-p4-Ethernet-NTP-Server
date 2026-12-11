@@ -14,7 +14,7 @@ from collections import Counter
 import ubx
 
 host = sys.argv[1] if len(sys.argv) > 1 else "esp32p4-ntp"
-MON_COMMS = bytes([0xB5, 0x62, 0x0A, 0x36, 0x00, 0x00, 0x40, 0xCA])
+MON_COMMS = ubx.build(0x0A, 0x36)
 
 s = socket.create_connection((host, 3333), timeout=5)
 s.setblocking(False)

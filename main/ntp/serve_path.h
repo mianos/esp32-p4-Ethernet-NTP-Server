@@ -24,9 +24,6 @@ public:
     int64_t boundNs();
     double  boundUs() { return static_cast<double>(boundNs()) / 1000.0; }
 
-    /* Minutes folded in so far. */
-    uint32_t minutes() const { return m_minutes.load(std::memory_order_relaxed); }
-
     /* Kept well below kServeHonestNs (asserted in gps_status.cpp), so clients'
      * stamps alone cannot demote the server. */
     static constexpr int64_t kCapNs = 200000;

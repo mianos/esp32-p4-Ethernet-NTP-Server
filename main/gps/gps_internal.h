@@ -89,26 +89,6 @@ constexpr int64_t kLockWindowUs = edge_policy::kLockWindowUs;
  * wander (kWanderNsPerS), not by the fit. */
 constexpr int64_t kHoldoverWindowUs = 600000000;
 
-/* A real edge and the software catch that follows it are microseconds apart;
- * two edges are not. */
-constexpr int64_t kSoftCatchWindowUs = 20;
-
-/* MCPWM capture instead of the GPIO interrupt. Off: the capture latches the edge
- * exactly, but relating it to "now" needs a second counter read, and that jitter
- * measured worse than the interrupt stamp (fit worst residual 1.5-5.1 us against
- * 0.5-0.7 us). Measured before the 1588 counter was in use. */
-constexpr bool kCaptureEdge = false;
-
-/* Largest believable echo-to-edge gap; beyond it the interrupt's own stamp is
- * used. 50 us even at 320 MHz, and well inside the counter wrap. */
-constexpr int32_t kMaxCatchTicks = 16000;
-
-/* The capture timer has no readable count, so a PWM timer in the same group is
- * the "now" end. */
-constexpr int kCapGroup = 0;
-
-constexpr int kCapNowTimer = 0;
-
 /* Dispersion allowance for interrupt entry and esp_timer's 1 us resolution. The
  * mean latency cannot be measured against the pulse, so it is a named
  * allowance; pps_latency removes the spread. */

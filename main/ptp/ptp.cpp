@@ -65,18 +65,20 @@ portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 RxStamp      s_ring[kRing];
 size_t       s_next = 0;
 ptp::Stats   s_stats{};
-uint8_t      s_lastFail = 0;
 
 void fail(uint8_t reason)
 {
-    s_lastFail = reason;
-    if (s_stats.txMissing == 0) {
+    /* Its own latch: gating this on txMissing meant the first frame that lost a
+     * hardware stamp silenced every sendUdp failure for the rest of the boot. */
+    static bool told = false;
+    if (!told) {
+        told = true;
         ESP_LOGW(TAG, "sendUdp refused: reason %u", static_cast<unsigned>(reason));
     }
 }
 
-/* Always inlined: see get16(); a call here would run flash code with
- * interrupts masked in the delay-request section. */
+/* Always inlined: a call here would run flash code while the PPS interrupt is
+ * masked. */
 __attribute__((always_inline)) inline uint16_t be16(const uint8_t *p)
 {
     return static_cast<uint16_t>((p[0] << 8) | p[1]);
@@ -212,13 +214,6 @@ void put16(uint8_t *p, uint16_t v)
     p[1] = static_cast<uint8_t>(v & 0xff);
 }
 
-/* Always inlined: the delay-request slot is filled under gDelayMux, where a
- * call would run flash code with interrupts masked. */
-__attribute__((always_inline)) inline uint16_t get16(const uint8_t *p)
-{
-    return be16(p);
-}
-
 /* 48-bit seconds then 32-bit nanoseconds, both big endian. */
 void putStamp(uint8_t *p, int64_t ns)
 {
@@ -232,8 +227,23 @@ void putStamp(uint8_t *p, int64_t ns)
     }
 }
 
+/* The reader for putStamp's layout: 48-bit seconds then 32-bit nanoseconds,
+ * both big endian, as ns. */
+int64_t readStamp(const uint8_t *p)
+{
+    uint64_t seconds = 0;
+    for (int i = 0; i < 6; ++i) {
+        seconds = (seconds << 8) | p[i];
+    }
+    uint32_t fraction = 0;
+    for (int i = 0; i < 4; ++i) {
+        fraction = (fraction << 8) | p[6 + i];
+    }
+    return static_cast<int64_t>(seconds) * 1000000000LL + fraction;
+}
+
 /* TAI-UTC: NAV-TIMELS gives GPS-UTC, and TAI = GPS + 19 s (gps/leap.h). */
-uint8_t utcOffset()
+uint8_t taiMinusUtcS()
 {
     /* leapSeconds(), not status(), which is too big for this task's stack. */
     return leap::taiMinusUtc(static_cast<int>(GpsTime::instance().leapSeconds()));
@@ -241,7 +251,7 @@ uint8_t utcOffset()
 
 int64_t taiNs()
 {
-    return ptp::nowNs() + static_cast<int64_t>(utcOffset()) * 1000000000LL;
+    return ptp::nowNs() + static_cast<int64_t>(taiMinusUtcS()) * 1000000000LL;
 }
 
 size_t putHeader(uint8_t *out, uint8_t type, size_t length, uint16_t seq, uint8_t flags0,
@@ -316,7 +326,7 @@ void sendAnnounce()
     putHeader(body, kMsgAnnounce, kAnnounceLen, gSeq[kMsgAnnounce]++, flags0,
               static_cast<uint8_t>(kFlagUtcValid | kFlagTimescale | kFlagTraceable));
     putStamp(body + kHeader, taiNs());
-    put16(body + kHeader + 10, utcOffset());
+    put16(body + kHeader + 10, taiMinusUtcS());
     body[kHeader + 13] = gPriority1;
     body[kHeader + 14] = quality;
     body[kHeader + 15] = accuracy;
@@ -325,8 +335,9 @@ void sendAnnounce()
     std::memcpy(body + kHeader + 19, gClock, 8);
     put16(body + kHeader + 27, 0); /* stepsRemoved */
     body[kHeader + 29] = source;
-    (void)sendPtp(kMulticast, body, kAnnounceLen, nullptr);
-    ++s_stats.announceSent;
+    if (sendPtp(kMulticast, body, kAnnounceLen, nullptr) == ESP_OK) {
+        ++s_stats.announceSent;
+    }
 }
 
 /* Sync, then the Follow_Up carrying its egress stamp. */
@@ -347,9 +358,10 @@ void sendSync()
     }
     uint8_t follow[kFollowUpLen] = {};
     putHeader(follow, kMsgFollowUp, kFollowUpLen, seq, kFlagTwoStep, 0);
-    putStamp(follow + kHeader, syncNs + static_cast<int64_t>(utcOffset()) * 1000000000LL);
-    (void)sendPtp(kMulticast, follow, kFollowUpLen, nullptr);
-    ++s_stats.syncSent;
+    putStamp(follow + kHeader, syncNs + static_cast<int64_t>(taiMinusUtcS()) * 1000000000LL);
+    if (sendPtp(kMulticast, follow, kFollowUpLen, nullptr) == ESP_OK) {
+        ++s_stats.syncSent;
+    }
 }
 
 /* One queued Delay_Req, or false when the queue is empty. */
@@ -373,11 +385,12 @@ void answerDelayReq(const DelayReq &req)
 {
     uint8_t resp[kDelayRespLen] = {};
     putHeader(resp, kMsgDelayResp, kDelayRespLen, req.seq, 0, 0);
-    putStamp(resp + kHeader, req.rxNs + static_cast<int64_t>(utcOffset()) * 1000000000LL);
+    putStamp(resp + kHeader, req.rxNs + static_cast<int64_t>(taiMinusUtcS()) * 1000000000LL);
     std::memcpy(resp + kHeader + kStamp, req.clock, 8);
     put16(resp + kHeader + kStamp + 8, req.port);
-    (void)sendPtp(req.mac, resp, kDelayRespLen, nullptr);
-    ++s_stats.delayResp;
+    if (sendPtp(req.mac, resp, kDelayRespLen, nullptr) == ESP_OK) {
+        ++s_stats.delayResp;
+    }
 }
 
 void slaveTick();
@@ -415,10 +428,8 @@ void ptpTask(void *)
 
 /* ---- slave ---- */
 
-void sendDelayReq(const uint8_t mac[6], const uint8_t clock[8], uint16_t port)
+void sendDelayReq(const uint8_t mac[6])
 {
-    (void)clock;
-    (void)port;
     uint8_t        body[kHeader + kStamp] = {};
     const uint16_t seq                    = gSeq[kMsgDelayReq]++;
     putHeader(body, kMsgDelayReq, kHeader + kStamp, seq, 0, 0);
@@ -436,7 +447,7 @@ void onSync(const uint8_t *frame, int64_t rxNs, uint16_t seq)
     gSlave.t2       = rxNs;
     gSlave.syncSeq  = seq;
     std::memcpy(gSlave.clock, frame + 14 + 20, 8);
-    gSlave.port = get16(frame + 14 + 28);
+    gSlave.port = be16(frame + 14 + 28);
 }
 
 void onFollowUp(const uint8_t *frame, uint16_t seq)
@@ -445,19 +456,10 @@ void onFollowUp(const uint8_t *frame, uint16_t seq)
         return;
     }
     gSlave.syncSeen        = false;
-    const uint8_t *stamp   = frame + 14 + kHeader;
-    uint64_t       seconds = 0;
-    for (int i = 0; i < 6; ++i) {
-        seconds = (seconds << 8) | stamp[i];
-    }
-    uint32_t fraction = 0;
-    for (int i = 0; i < 4; ++i) {
-        fraction = (fraction << 8) | stamp[6 + i];
-    }
-    gSlave.t1 = static_cast<int64_t>(seconds) * 1000000000LL + fraction;
+    gSlave.t1 = readStamp(frame + 14 + kHeader);
     /* The Delay_Req goes out at once, so the exchange is one round trip and the
      * pair is still fresh when the answer comes back. */
-    sendDelayReq(frame + 6, gSlave.clock, gSlave.port);
+    sendDelayReq(frame + 6);
 }
 
 void onDelayResp(const uint8_t *frame, int64_t rxNs, uint16_t seq)
@@ -467,18 +469,9 @@ void onDelayResp(const uint8_t *frame, int64_t rxNs, uint16_t seq)
     }
     /* offset = ((t2 - t1) - (t4 - t3)) / 2, with t4 the receiveTimestamp in
      * this Delay_Resp. The master's TAI stamps are converted to UTC first. */
-    const uint8_t *stamp   = frame + 14 + kHeader;
-    uint64_t       seconds = 0;
-    for (int i = 0; i < 6; ++i) {
-        seconds = (seconds << 8) | stamp[i];
-    }
-    uint32_t fraction = 0;
-    for (int i = 0; i < 4; ++i) {
-        fraction = (fraction << 8) | stamp[6 + i];
-    }
-    const int64_t taiToUtc = static_cast<int64_t>(utcOffset()) * 1000000000LL;
-    const int64_t t4       = static_cast<int64_t>(seconds) * 1000000000LL + fraction - taiToUtc;
-    const int64_t t1       = gSlave.t1 - taiToUtc;
+    const int64_t taiMinusUtcNs = static_cast<int64_t>(taiMinusUtcS()) * 1000000000LL;
+    const int64_t t4            = readStamp(frame + 14 + kHeader) - taiMinusUtcNs;
+    const int64_t t1            = gSlave.t1 - taiMinusUtcNs;
     const int64_t offset   = ((gSlave.t2 - t1) - (t4 - gSlave.t3)) / 2;
     gSlave.offsetNs        = offset;
     gSlave.delayNs         = ((t4 - gSlave.t3) + (gSlave.t2 - t1)) / 2;
@@ -513,19 +506,19 @@ void noteDelayReq(const uint8_t *frame, uint32_t len, int64_t ns)
     gDelayNext     = (gDelayNext + 1) % kDelayRing;
     std::memcpy(slot.mac, frame + 6, 6);
     std::memcpy(slot.clock, frame + 14 + 20, 8);
-    slot.port = get16(frame + 14 + 28);
-    slot.seq  = get16(frame + 14 + 30);
+    slot.port = be16(frame + 14 + 28);
+    slot.seq  = be16(frame + 14 + 30);
     slot.rxNs = ns;
     portEXIT_CRITICAL(&gDelayMux);
 }
 
+/* The sender, which is frame+0..5. This stored the destination, and every
+ * Sync and Announce that arrives is multicast, so /healthz always showed
+ * 01:1b:19:00:00:00 as the peer. */
 void notePeer(const uint8_t *frame)
 {
     std::memset(s_stats.lastPeer, 0, sizeof(s_stats.lastPeer));
-    std::memcpy(s_stats.lastPeer, frame + 6, 4);
-    s_stats.lastPeer[4] = frame[10];
-    s_stats.lastPeer[5] = frame[11];
-    s_stats.lastPeerLen = 4; /* the MAC in four "octets" plus two */
+    std::memcpy(s_stats.lastPeer, frame, 6);
 }
 
 esp_err_t inputHandler(esp_eth_handle_t, uint8_t *buffer, uint32_t length, void *priv, void *info)
@@ -548,16 +541,16 @@ esp_err_t inputHandler(esp_eth_handle_t, uint8_t *buffer, uint32_t length, void 
                 noteDelayReq(buffer, length, ns);
             } else if (gMode == static_cast<uint8_t>(ptp::Mode::Slave)) {
                 switch (buffer[14]) {
-                case kMsgSync: onSync(buffer, ns, get16(buffer + 14 + 30)); break;
+                case kMsgSync: onSync(buffer, ns, be16(buffer + 14 + 30)); break;
                 /* These two also read a stamp after the header. */
                 case kMsgFollowUp:
                     if (length >= 14 + kHeader + kStamp) {
-                        onFollowUp(buffer, get16(buffer + 14 + 30));
+                        onFollowUp(buffer, be16(buffer + 14 + 30));
                     }
                     break;
                 case kMsgDelayResp:
                     if (length >= 14 + kHeader + kStamp) {
-                        onDelayResp(buffer, ns, get16(buffer + 14 + 30));
+                        onDelayResp(buffer, ns, be16(buffer + 14 + 30));
                     }
                     break;
                 default: break;
@@ -620,7 +613,7 @@ esp_err_t enable(bool restart)
     }
 
     /* Enabling a running block again stops it stamping, so disable first. */
-    if (restart && s_enabled && s_mac != nullptr) {
+    if (restart && s_enabled) {
         gSteered = false;
         (void)esp_eth_mac_ptp_disable(s_mac);
     }
@@ -834,11 +827,7 @@ esp_err_t transmit(const void *frame, size_t len, int64_t *stampNs)
     }
     ++s_stats.txStamps;
     s_stats.lastNs = got;
-    if (stampNs != nullptr) {
-        /* The local copy: s_stats.lastNs is shared with the RX path and can be
-         * overwritten between the store above and this load. */
-        *stampNs = got;
-    }
+    *stampNs = got;
     return ESP_OK;
 }
 

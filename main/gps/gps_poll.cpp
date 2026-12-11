@@ -61,15 +61,16 @@ void GpsTime::watchRxSilence(const int64_t nowUs)
      * port. */
     if (!m_bridgeActive && m_frameSeen && m_lastFrameUs != 0 &&
         nowUs - m_lastFrameUs > kFrameSilenceUs) {
-        m_frameSeen   = false;
-        m_lastFrameUs = 0;
+        const int64_t gapUs = nowUs - m_lastFrameUs;
+        m_frameSeen         = false;
+        m_lastFrameUs       = 0;
         ++m_rescans;
         /* Reset the decoder (a stuck frame is the likelier cause) and give
          * the current rate a full first-rate turn before moving. */
         m_decoder.reset();
         m_nextScanUs = nowUs + kFirstRateUs;
         ESP_LOGW(TAG, "no frames for %lld ms: rescanning the baud rate",
-                 static_cast<long long>(kFrameSilenceUs / 1000));
+                 static_cast<long long>(gapUs / 1000));
     }
 }
 
@@ -93,8 +94,9 @@ void GpsTime::watchPoorSeconds(const int64_t nowUs)
                     m_frameSeen = false;
                     m_poorSecs  = 0;
                     m_decoder.reset();
-                    ESP_LOGW(TAG, "only %u frames in 6 s at %u baud: rescanning",
-                             static_cast<unsigned>(m_secFrames * 6),
+                    /* Reached only with m_secFrames below 1, so it is always
+                     * zero: say what happened rather than multiply it. */
+                    ESP_LOGW(TAG, "no frames for 6 s at %u baud: rescanning",
                              static_cast<unsigned>(m_baud));
                 }
             } else {
@@ -259,7 +261,6 @@ void GpsTime::applyBiasRequest()
         m_antLatched   = false;
         m_shortSamples = 0;
         applyBias(on);
-        gpio_set_level(static_cast<gpio_num_t>(kAntDrivePin), on ? 0 : 1);
         ESP_LOGW(TAG, "antenna bias %s on request (module said %s)", on ? "ON" : "OFF",
                  br == 1   ? "accepted"
                  : br == 0 ? "refused"

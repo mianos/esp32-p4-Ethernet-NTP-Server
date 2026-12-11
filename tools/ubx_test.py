@@ -124,10 +124,6 @@ class Framing(unittest.TestCase):
         self.assertEqual(len(d.dropped_length), 1)
         self.assertEqual(len(d.frames), 1)
 
-    def test_pending_reports_mid_frame(self):
-        d = ubx.Decoder()
-        self.assertEqual(d.pending, 0) if hasattr(d, "pending") else None
-
 
 class Tables(unittest.TestCase):
     """tools/ubx.py and main/gps/ubx.h must agree, or a tool passes what the board

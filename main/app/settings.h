@@ -222,26 +222,6 @@ public:
         LockGuard lock(m_lock);
         return m_ipDns;
     }
-    void setIpMode(const std::string &v)
-    {
-        LockGuard lock(m_lock);
-        m_ipMode = v;
-    }
-    void setIpAddress(const std::string &v)
-    {
-        LockGuard lock(m_lock);
-        m_ipAddress = v;
-    }
-    void setIpGateway(const std::string &v)
-    {
-        LockGuard lock(m_lock);
-        m_ipGateway = v;
-    }
-    void setIpDns(const std::string &v)
-    {
-        LockGuard lock(m_lock);
-        m_ipDns = v;
-    }
     void setGpsTimeMode(const std::string &v)
     {
         LockGuard lock(m_lock);

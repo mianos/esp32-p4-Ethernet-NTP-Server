@@ -59,7 +59,6 @@ void ClockSource::applySettings()
         /* Restart the dwell, so time spent in another mode does not count. */
         m_quietSinceUs   = nowUs();
         m_healthySinceUs = 0;
-        m_settleUs       = 0;
         return;
     }
 
@@ -69,7 +68,6 @@ void ClockSource::applySettings()
     }
     m_quietSinceUs   = nowUs();
     m_healthySinceUs = 0;
-    m_settleUs       = 0;
 }
 
 uint32_t ClockSource::ageS() const
@@ -105,7 +103,6 @@ bool ClockSource::gpsSteers()
     /* Handing: steer until the upstream has synced, then stop at once, or the
      * next edge would measure the client's step as an error and undo it. */
     if (!upstreamLocked()) {
-        m_settleUs = 0;
         return true;
     }
     return false;
@@ -176,7 +173,6 @@ void ClockSource::setOwner(const ClockOwner owner)
     }
     m_owner.store(owner, std::memory_order_relaxed);
     m_sinceUs  = nowUs();
-    m_settleUs = 0;
 }
 
 void ClockSource::engage()

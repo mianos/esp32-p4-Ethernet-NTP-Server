@@ -83,7 +83,7 @@ void Settings::begin()
 void Settings::resetToDefaultsKeepingCalibration()
 {
     LockGuard lock(m_lock);
-    /* None of these six has an onChange callback (tz, timeSource and serveNtp
+    /* None of these seven has an onChange callback (tz, timeSource and serveNtp
      * are the only ones), so restoring them cannot fire anything twice. */
     const std::string timeMode  = m_gpsTimeMode;
     const std::string fixedPos  = m_gpsFixedPos;
@@ -174,7 +174,9 @@ bool Settings::validAddressing(const char *key, const std::string &value)
         return false;
     }
 
-    /* Only the address keys are checked here. */
+    /* The two dotted-quad keys are the last thing this function checks; the
+     * enumerated keys are validEnum()'s, and a key added to neither is stored
+     * verbatim. */
     if (std::strcmp(key, "ipGateway") != 0 && std::strcmp(key, "ipDns") != 0) {
         return true;
     }

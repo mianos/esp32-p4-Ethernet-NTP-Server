@@ -433,7 +433,7 @@ above:
 | the upstream | `ntpbox_upstream_locked`, `..._reachable`, `..._last_sync_seconds` |
 | hardware stamps | `ntpbox_phc_hardware`, `ntpbox_hw_rx_stamps_total`, `ntpbox_hw_tx_stamps_total`, `ntpbox_hw_tx_missing_total`, `ntpbox_hw_tx_errors_total` |
 | PTP | `ntpbox_ptp_info{mode=...}`, `ntpbox_ptp_frames_total`, `..._sync_sent_total`, `..._announce_sent_total`, `..._delay_resp_total`, `ntpbox_ptp_slave_offset_seconds`, `..._slave_measured_total` |
-| serving | `ntpbox_ntp_serving`, `..._stratum`, `..._leap`, `..._demoted`, `..._root_delay_seconds`, `..._root_dispersion_seconds`, `..._requests_total`, `..._answered_total`, `..._kod_total`, `..._dropped_total`, `..._clients`, `..._rate_per_minute`, `..._tx_lag_seconds`, `..._tx_scatter_seconds`, `..._tx_corrected_total`, `..._serve_bound_seconds`, `..._interleaved_*` |
+| serving | `ntpbox_ntp_serving`, `..._stratum`, `..._leap`, `..._demoted`, `..._root_delay_seconds`, `..._root_dispersion_seconds`, `..._requests_total`, `..._answered_total`, `..._kod_total`, `..._dropped_total`, `..._clients`, `..._rate_per_minute`, `..._tx_lag_seconds`, `..._tx_scatter_seconds`, `..._tx_corrected_total`, `..._serve_bound_seconds`, `..._malformed_total`, `..._limited_total`, `..._interleaved_*` |
 
 The families that only apply sometimes are absent rather than zero. So are the
 receiver's: the UART counters until MON-IO has answered, the C/N0 group until
@@ -959,8 +959,9 @@ packets a real client never sends: mode 4, mode 1, vn 2 and truncated requests
 that must get silence, the origin echo, IPv6, and a burst that trips the
 limiter.
 
-On `/healthz`, `ntp_requests` climbs by one per answered packet, not per KoD or
-drop. If it climbs and the client still fails, look at the client.
+On `/healthz`, `ntp_requests` climbs by one for every datagram that arrived:
+answered, KoD, dropped and mode 6 all count. `ntp_answered` is only the replies.
+If requests climbs and the client still fails, look at the client.
 
 With `timeSource=off`, `sntp` should say `Server not synchronized` while
 `/healthz` says `ntp_stratum: 16`.

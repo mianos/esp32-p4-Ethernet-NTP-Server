@@ -26,12 +26,12 @@ void GpsTime::requestSurvey(bool start, uint32_t durS, uint32_t accMm)
 {
     m_svinDurS  = durS;
     m_svinAccMm = accMm;
-    m_svinCmd   = start ? 1 : 2;
+    m_svinCmd   = start ? time_mode::kSurvey : time_mode::kStop;
 }
 
 void GpsTime::requestFixPosition()
 {
-    m_svinCmd = 3;
+    m_svinCmd = time_mode::kFixed;
 }
 
 void GpsTime::requestAntDelay()
@@ -94,8 +94,8 @@ void IRAM_ATTR GpsTime::recordEdge(const int64_t edgeNs, const int64_t edgePhcNs
     m_edgeSeq.fetch_add(1, std::memory_order_release);
 }
 
-/* The GPIO edge handler, in use while kCaptureEdge is off. The stamp is the
- * systimer read at 62.5 ns; pps_latency takes the interrupt wait back out. */
+/* The GPIO edge handler. The stamp is the systimer read at 62.5 ns; pps_latency
+ * takes the interrupt wait back out. */
 void IRAM_ATTR GpsTime::ppsIsr(void *arg)
 {
     auto *self = static_cast<GpsTime *>(arg);
@@ -122,39 +122,6 @@ void IRAM_ATTR GpsTime::ppsIsr(void *arg)
     self->recordEdge(edge.edgeNs, edgePhcNs != 0 ? edgePhcNs - edge.phcLateNs : 0);
 }
 
-/* The MCPWM capture handler (kCaptureEdge). The edge tick is latched by
- * hardware; the stamp is mono now, less the ticks since the edge as read from
- * the group's PWM timer. */
-bool IRAM_ATTR GpsTime::ppsCapIsr(mcpwm_cap_channel_handle_t,
-                                  const mcpwm_capture_event_data_t *edge, void *arg)
-{
-    auto         *self = static_cast<GpsTime *>(arg);
-    const int64_t atNs = mono::nowNs();
-
-    /* See ppsIsr. */
-    const int64_t edgePhcNs = ptp::hardware() ? ptp::nowNs() : 0;
-
-    /* A software catch re-enters this handler moments after the edge. */
-    if (self->m_lastEdgeUs >= 0 && atNs / 1000 - self->m_lastEdgeUs <
-                                      kSoftCatchWindowUs) {
-        return false;
-    }
-
-    int64_t edgeNs = atNs;
-    if (self->m_capNowValid && self->m_capHz != 0) {
-        /* Signed difference, so the counter may wrap. */
-        const uint32_t now =
-            mcpwm_ll_timer_get_count_value(MCPWM_LL_GET_HW(kCapGroup), kCapNowTimer);
-        const int32_t ticks = static_cast<int32_t>(now - edge->cap_value);
-        if (ticks >= 0 && ticks <= kMaxCatchTicks) {
-            edgeNs -= static_cast<int64_t>(ticks) * 1000000000LL / self->m_capHz;
-        }
-    }
-
-    self->recordEdge(edgeNs, edgePhcNs);
-    return false;
-}
-
 void GpsTime::taskEntry(void *arg)
 {
     static_cast<GpsTime *>(arg)->task();
@@ -177,20 +144,15 @@ esp_err_t GpsTime::beginEdge()
         return err;
     }
 
-    err = kCaptureEdge ? beginCapture() : ESP_ERR_NOT_SUPPORTED;
-    if (err != ESP_OK) {
-        if (kCaptureEdge) {
-            ESP_LOGW(TAG, "MCPWM capture unavailable (%s): falling back to an interrupt stamp",
-                     esp_err_to_name(err));
-        }
-        /* Without the probe the edge still works, uncorrected. */
-        const esp_err_t probe = pps_latency::begin(kPpsPin);
-        if (probe != ESP_OK) {
-            ESP_LOGW(TAG, "PPS latency probe unavailable: %s", esp_err_to_name(probe));
-        }
-        err = beginInterruptEdge();
+    /* The edge is stamped in the GPIO interrupt. An MCPWM capture path used to
+     * sit behind a kCaptureEdge constant that was always false, so half the
+     * file was compiled and unreachable. */
+    /* Without the probe the edge still works, uncorrected. */
+    const esp_err_t probe = pps_latency::begin(kPpsPin);
+    if (probe != ESP_OK) {
+        ESP_LOGW(TAG, "PPS latency probe unavailable: %s", esp_err_to_name(probe));
     }
-    return err;
+    return beginInterruptEdge();
 }
 
 /* An interrupt binds to the core that installs it. esp_ipc cannot do this (the
@@ -243,93 +205,6 @@ esp_err_t GpsTime::beginInterruptEdge()
                  static_cast<int>(xPortGetCoreID()));
     }
     return err;
-}
-
-/* MCPWM capture. CONFIG_MCPWM_ISR_CACHE_SAFE and CONFIG_MCPWM_CTRL_FUNC_IN_IRAM
- * (sdkconfig.defaults) keep it working with the flash cache off. */
-esp_err_t GpsTime::beginCapture()
-{
-    mcpwm_capture_timer_config_t timerConfig = {};
-    timerConfig.group_id                     = 0;
-    timerConfig.clk_src                      = MCPWM_CAPTURE_CLK_SRC_DEFAULT;
-    esp_err_t err                            = mcpwm_new_capture_timer(&timerConfig, &m_capTimer);
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    mcpwm_capture_channel_config_t channelConfig = {};
-    channelConfig.gpio_num                       = kPpsPin;
-    channelConfig.prescale                       = 1;
-    channelConfig.flags.pos_edge                 = 1;
-    channelConfig.flags.neg_edge                 = 0;
-
-    err = mcpwm_new_capture_channel(m_capTimer, &channelConfig, &m_capChannel);
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    mcpwm_capture_event_callbacks_t callbacks = {};
-    callbacks.on_cap                          = &GpsTime::ppsCapIsr;
-    err = mcpwm_capture_channel_register_event_callbacks(m_capChannel, &callbacks, this);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = mcpwm_capture_channel_enable(m_capChannel);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = mcpwm_capture_timer_enable(m_capTimer);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = mcpwm_capture_timer_start(m_capTimer);
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    /* The capture timer cannot be read, so a PWM timer in the same group is the
-     * "now" end, once checked to count at the same rate. */
-    mcpwm_ll_timer_set_count_mode(MCPWM_LL_GET_HW(kCapGroup), kCapNowTimer,
-                                  MCPWM_TIMER_COUNT_MODE_UP);
-    mcpwm_ll_timer_set_start_stop_command(MCPWM_LL_GET_HW(kCapGroup), kCapNowTimer,
-                                          MCPWM_TIMER_START_NO_STOP);
-
-    err = mcpwm_capture_timer_get_resolution(m_capTimer, &m_capHz);
-    if (err != ESP_OK || m_capHz == 0) {
-        ESP_LOGW(TAG, "capture resolution unknown: the stamp falls back to the interrupt time");
-        m_capHz = 0;
-    } else {
-        ESP_LOGI(TAG,
-                 "PPS edge: MCPWM capture at %lu Hz (%.1f ns a tick, latched at the edge, "
-                 "no ISR latency)",
-                 static_cast<unsigned long>(m_capHz), 1e9 / static_cast<double>(m_capHz));
-    }
-
-    /* Compare the two counters over 10 ms; on a mismatch only the interrupt
-     * time is used. */
-    uint32_t capFirst = 0, capLast = 0, nowFirst = 0, nowLast = 0;
-    bool     sampled = false;
-    if (mcpwm_capture_channel_trigger_soft_catch(m_capChannel) == ESP_OK &&
-        mcpwm_capture_get_latched_value(m_capChannel, &capFirst) == ESP_OK) {
-        nowFirst = mcpwm_ll_timer_get_count_value(MCPWM_LL_GET_HW(kCapGroup), kCapNowTimer);
-        vTaskDelay(pdMS_TO_TICKS(10));
-        if (mcpwm_capture_channel_trigger_soft_catch(m_capChannel) == ESP_OK &&
-            mcpwm_capture_get_latched_value(m_capChannel, &capLast) == ESP_OK) {
-            nowLast = mcpwm_ll_timer_get_count_value(MCPWM_LL_GET_HW(kCapGroup), kCapNowTimer);
-            sampled = true;
-        }
-    }
-    if (sampled) {
-        const int32_t capRate = static_cast<int32_t>(capLast - capFirst);
-        const int32_t nowRate = static_cast<int32_t>(nowLast - nowFirst);
-        if (capRate > 0 && nowRate > 0) {
-            const double ratio = static_cast<double>(nowRate) / static_cast<double>(capRate);
-            m_capNowValid      = ratio > 0.99 && ratio < 1.01;
-            ESP_LOGI(TAG, "capture counter vs group timer: %.4f%s", ratio,
-                     m_capNowValid ? "" : " -- sub-microsecond stamp disabled");
-        }
-    }
-    return ESP_OK;
 }
 
 esp_err_t GpsTime::begin()

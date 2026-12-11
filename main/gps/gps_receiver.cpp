@@ -250,32 +250,29 @@ int8_t GpsTime::sendTp5()
      * int32 there put the high half over rfGroupDelay, so 50000 ns stored
      * -15536 ns (a pulse moved the wrong way) and 100000 ns also set a group
      * delay of 1 ns. Clamped to what the field holds. */
-    const auto cableNs = static_cast<int16_t>(asked > 32767 ? 32767 : asked);
+    const auto cableNs = static_cast<int16_t>(clamp(static_cast<int64_t>(asked), 0, 32767));
     /* User delay, i4 ns at offset 24, kept apart from the cable delay. */
     long userAsked = 0;
     text::getList(Settings::instance().gpsUserDelayNs(), ',', userAsked);
     /* int32_t: putLe writes sizeof(value). */
-    const int32_t userNs = static_cast<int32_t>(userAsked > 10000000L    ? 10000000L
-                                                : userAsked < -10000000L ? -10000000L
-                                                                         : userAsked);
+    const int32_t userNs = static_cast<int32_t>(
+        clamp(static_cast<int64_t>(userAsked), -10000000LL, 10000000LL));
     text::putLe(tp5 + 24, userNs);
     text::putLe(tp5 + 4, cableNs);
-    /* Period in us, since isFreq (bit 3) is clear. */
-    const uint32_t kOneHzUs = m_periodUs;
-    /* Pulse width as a fraction of the *configured period* in 2^-32 units. It
+    /* Period in us, since isFreq (bit 4) is clear. */
+    const uint32_t tp5PeriodUs = m_periodUs != 0 ? m_periodUs : 1000000u;
+    /* Pulse width as a fraction of the configured period, in 2^-32 units. It
      * was divided by 1000, i.e. encoded the fraction of one second: with a
      * period of 2 s and a 100 ms pulse the receiver got 0.1 of 2 s (200 ms),
      * and with 10 s it got a 1 s pulse. */
-    const uint32_t periodUs = m_periodUs != 0 ? m_periodUs : 1000000u;
-    const uint64_t scaled   = (static_cast<uint64_t>(m_pulseMs) << 32) * 1000ull;
-    const uint32_t ratio    = m_pulseMs >= 1000 || scaled / periodUs > 0xFFFFFFFFull
-                                  ? 0xFFFFFFFFu
-                                  : static_cast<uint32_t>(scaled / periodUs);
-    const uint32_t kRatio10 = ratio;
-    text::putLe(tp5 + 8, kOneHzUs);
-    text::putLe(tp5 + 12, kOneHzUs);
-    text::putLe(tp5 + 16, kRatio10);
-    text::putLe(tp5 + 20, kRatio10);
+    const uint64_t scaled = (static_cast<uint64_t>(m_pulseMs) << 32) * 1000ull;
+    const uint32_t ratio  = m_pulseMs >= 1000 || scaled / tp5PeriodUs > 0xFFFFFFFFull
+                                ? 0xFFFFFFFFu
+                                : static_cast<uint32_t>(scaled / tp5PeriodUs);
+    text::putLe(tp5 + 8, tp5PeriodUs);
+    text::putLe(tp5 + 12, tp5PeriodUs);
+    text::putLe(tp5 + 16, ratio);
+    text::putLe(tp5 + 20, ratio);
     /* active, lockGnssFreq, lockedOtherSet, alignToTow, polarity rising.
      * gridUtcGnss (bits 7-10) left 0 selects UTC. */
     constexpr uint32_t kTp5Flags = (1u << 0) | (1u << 1) | (1u << 2) | (1u << 5) | (1u << 6);

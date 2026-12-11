@@ -81,7 +81,10 @@ void GpsTime::onFrame(const ubx::Frame &frame)
         if (frame.u8(0) == m_awaitCls && frame.u8(1) == m_awaitId && m_awaitResult == -1) {
             m_awaitResult = (id == 0x01) ? 1 : 0;
         }
-        if (!m_ackLogged && id == 0x01) {
+        /* Only an ACK for CFG-MSG says anything about the message set. This
+         * fired on the first ACK of any message, so it usually claimed success
+         * for a CFG-RATE or a poll sent before any CFG-MSG went out. */
+        if (!m_ackLogged && id == 0x01 && frame.u8(0) == 0x06 && frame.u8(1) == 0x01) {
             m_ackLogged = true;
             ESP_LOGI(TAG, "module accepted the 1 Hz message set");
         }
@@ -498,14 +501,13 @@ void GpsTime::onNavSvin(const ubx::Frame &f)
     portEXIT_CRITICAL(&m_mux);
 
     /* Announce the end; holding the position is left to the user. */
-    static bool wasActive = false;
-    if (wasActive && !m_svinActive && m_tmode == 1) {
+    if (m_svinWasActive && !m_svinActive && m_tmode == 1) {
         ESP_LOGW(TAG,
                  "survey-in finished after %u s at %u mm: "
                  "POST /gps/survey {\"action\":\"fix\"} to lock it",
                  static_cast<unsigned>(dur), static_cast<unsigned>(isqrt(var)));
     }
-    wasActive = m_svinActive;
+    m_svinWasActive = m_svinActive;
 }
 
 void GpsTime::onNavPvt(const ubx::Frame &f)

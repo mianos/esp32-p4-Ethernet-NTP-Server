@@ -247,8 +247,7 @@ void GpsTime::anchor(time_t second)
     }
 
     if (gapUs >= kLockWindowUs) {
-        /* Record what the holdover cost. */
-        const int64_t errorNs = static_cast<int64_t>(second) * 1000000000 - predictedNs;
+        /* Record what the holdover cost, from the error the gate already had. */
         portENTER_CRITICAL(&m_mux);
         m_lastHoldoverUs    = gapUs;
         m_lastHoldoverErrNs = errorNs;
@@ -402,9 +401,11 @@ size_t GpsTime::drainSamples(uint32_t since, Sample *out, size_t max, uint32_t &
 
 void GpsTime::resetRateWindow()
 {
-    m_rateCount = 0;
-    m_rateNext  = 0;
+    m_rateCount       = 0;
+    m_rateNext        = 0;
     m_lastRateOffsetSet = false;
+    /* The register keeps its trim across a refit, so the model does too. */
+    m_phcAppliedSet = false;
     /* fitRate() does not update this until it has kRateMinSamples. */
     portENTER_CRITICAL(&m_mux);
     m_rateSamples = 0;
@@ -508,21 +509,17 @@ void GpsTime::fitRate()
      * drop back to zero included, or the counter keeps the trim the loop has
      * already taken out of its model (phcslew::pushRateNow). */
     {
-        static int32_t lastApplied    = 0;
-        static bool    lastAppliedSet = false;
-        static int32_t lastSlew       = 0;
-        static int64_t lastUs         = 0;
-        const int64_t  nowUs          = esp_timer_get_time();
+        const int64_t nowUs = esp_timer_get_time();
         const int32_t  applied        = static_cast<int32_t>(-ppb) - m_phcSlewPpb;
-        const bool     slewMoved      = m_phcSlewPpb != lastSlew;
+        const bool     slewMoved      = m_phcSlewPpb != m_phcAppliedSlew;
         if (ptp::hardware() && m_rateSamples >= kRateMinSamples &&
-            phcslew::pushRateNow(applied, lastApplied, slewMoved, lastAppliedSet,
-                                 nowUs - lastUs)) {
+            phcslew::pushRateNow(applied, m_phcAppliedPpb, slewMoved, m_phcAppliedSet,
+                                 nowUs - m_phcAppliedUs)) {
             if (ptp::setRatePpb(applied) == ESP_OK) {
-                lastApplied    = applied;
-                lastAppliedSet = true;
-                lastSlew       = m_phcSlewPpb;
-                lastUs         = nowUs;
+                m_phcAppliedPpb  = applied;
+                m_phcAppliedSet  = true;
+                m_phcAppliedSlew = m_phcSlewPpb;
+                m_phcAppliedUs   = nowUs;
             }
         }
     }
