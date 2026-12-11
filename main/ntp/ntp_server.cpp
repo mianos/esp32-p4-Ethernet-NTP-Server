@@ -966,6 +966,24 @@ void NtpServer::serveLoop()
         const int len                            = recvfrom(sock, packet, sizeof(packet), 0,
                                                             reinterpret_cast<sockaddr *>(&from), &fromLen);
 
+        /* A v4 packet on this dual-stack socket comes back as an AF_INET
+         * sockaddr, and sendto() on an AF_INET6 socket rejects it with errno
+         * 118. The hardware-stamped replies hide it: they go out as raw frames.
+         * Mode 6 always uses sendto(), so `ntpq` over IPv4 got silence, and the
+         * software-stamp fallback would have lost every v4 reply the same way.
+         * Rewritten v4-mapped here, so one form reaches every send and key. */
+        if (len >= 0 && from.ss_family == AF_INET) {
+            const auto   *in4 = reinterpret_cast<const sockaddr_in *>(&from);
+            sockaddr_in6  v6  = {};
+            v6.sin6_family    = AF_INET6;
+            v6.sin6_port      = in4->sin_port;
+            v6.sin6_addr.s6_addr[10] = 0xFF;
+            v6.sin6_addr.s6_addr[11] = 0xFF;
+            std::memcpy(&v6.sin6_addr.s6_addr[12], &in4->sin_addr, 4);
+            std::memcpy(&from, &v6, sizeof(v6));
+            fromLen = sizeof(v6);
+        }
+
         /* The MAC's arrival stamp if there is one; otherwise the time is read
          * after recvfrom(), which includes the stack and scheduling delay. */
         uint8_t  peer[16] = {};
