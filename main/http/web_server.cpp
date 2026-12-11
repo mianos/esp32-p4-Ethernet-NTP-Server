@@ -24,6 +24,7 @@
 
 #include "clock/clock_source.h"
 #include "app/config_apply.h"
+#include "app/version.h"
 #include "app/logring.h"
 #include "http/auth.h"
 #include "net/eth_link.h"
@@ -1966,6 +1967,35 @@ esp_err_t NtpWebServer::firmware_post_handler(httpd_req_t *req)
     }
     if (err != ESP_OK) {
         return sendJsonError(req, 500, esp_err_to_name(err));
+    }
+
+    /* It is an app image for this chip. It may still be another project's, or
+     * an older build of this one: esp_image_verify checks chip id, checksum and
+     * segment lengths, and compares neither the project name nor the version.
+     * The bytes are already in the inactive slot, but otadata has not moved, so
+     * a refusal leaves the running image where it is. */
+    esp_app_desc_t incoming = {};
+    if (esp_ota_get_partition_description(target, &incoming) != ESP_OK) {
+        return sendJsonError(req, 400, "no app description in the uploaded image");
+    }
+    const esp_app_desc_t *running = esp_app_get_description();
+    if (running != nullptr &&
+        std::strcmp(incoming.project_name, running->project_name) != 0) {
+        ESP_LOGW(TAG, "OTA: refused '%s' %s; this is '%s' %s", incoming.project_name,
+                 incoming.version, running->project_name, running->version);
+        return sendJsonError(req, 400, "not this device's firmware");
+    }
+    /* An explicit downgrade is allowed, because a bad new image is exactly when
+     * the operator wants the old one back. */
+    char query[32] = {};
+    char forceValue[4] = {};
+    const bool force =
+        httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK &&
+        httpd_query_key_value(query, "force", forceValue, sizeof(forceValue)) == ESP_OK &&
+        std::strcmp(forceValue, "1") == 0;
+    if (!force && running != nullptr && appversion::older(incoming.version, running->version)) {
+        ESP_LOGW(TAG, "OTA: %s is older than the running %s", incoming.version, running->version);
+        return sendJsonError(req, 400, "older than the running image: add ?force=1");
     }
 
     err = esp_ota_set_boot_partition(target);

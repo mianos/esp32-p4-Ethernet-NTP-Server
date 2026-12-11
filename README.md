@@ -1205,6 +1205,11 @@ What checks it:
 first write. The whole thing is verified at the end: chip id, checksum, segment
 hashes. Both answer `400`, and a rejected body leaves the slot
 untouched. A `Content-Length` that does not fit is `413`.
+- **Identity.** The image's own description is read back after it verifies. A
+different `project_name` is refused with `400`, so another ESP32-P4 project's
+app cannot be installed here. A version older than the running one is also
+refused, because that is a silent downgrade with no way back except another
+upload; add `?force=1` when the old image is the one you want.
 - **Boot.** A new image is pending-verify, and is confirmed once it has been up
 and reachable (link and address) for two minutes. If it crashes first, the next
 reset returns to the previous slot. If it runs but stays unreachable for ten
