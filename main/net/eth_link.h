@@ -92,10 +92,9 @@ private:
     esp_netif_t   *m_netif = nullptr;
     /* Written by the event handlers, read by the status task. */
     std::atomic<bool> m_haveIp{false};
-    /* Set on the first address, cleared never. Read from the event task and
-     * from applySettings() (httpd, console), so it is atomic; the check is
-     * advisory because begin() is idempotent, and the loser of a race calling
-     * net_log::start() again is guarded there. */
+    /* Set on the first address, cleared never. Read and written under
+     * s_addrLock (see onAddressUp), which is what makes the check-and-start
+     * safe; the atomic only keeps the read cheap for anything that peeks. */
     std::atomic<bool> m_webStarted{false};
     /* Restart state; the rest is touched only by the holder of m_restarting. */
     std::atomic<bool> m_restarting{false};

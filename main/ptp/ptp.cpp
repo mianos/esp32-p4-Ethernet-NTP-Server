@@ -765,14 +765,15 @@ void noteTxResult(esp_err_t err)
  * ("insufficient TX buffer size", then no transmit). So the flag is cleared at
  * start and set only around frames whose stamp is wanted.
  *
- * The flag is one driver-global field, OR'd into the last descriptor of every
- * transmit by every sender, so s_txMux serialises this file's stamped sends and
- * nothing else: a PTP Announce through the plain path, or any lwIP frame
- * (HTTP, ARP, DHCP), that goes out inside the SET..CLEAR window is transmitted
- * stamped too and leaves a timestamp nobody consumes -- the same corruption
- * path. Closing that needs every sender of this MAC to share the lock, or the
- * bit left set permanently with the stamp always consumed; until then the
- * window is kept to one call and the plain path stays outside it. */
+ * The flag is one driver-global field (emac_esp_dma->tx_desc_flags), OR'd into
+ * the last descriptor of every transmit by every sender, and the driver reads a
+ * stamp back only when the caller passed a destination. s_txMux now covers
+ * every send from this file, so PTP's own frames never interleave with a
+ * window. A frame from lwIP (HTTP, ARP, DHCP) still can: its sender does not
+ * take this mutex, so it is transmitted stamped and leaves a timestamp nobody
+ * reads. The window is one call wide for that reason, and closing the rest
+ * would need lwIP's sender to share the lock or the bit left set for ever with
+ * every stamp consumed. */
 esp_err_t transmit(const void *frame, size_t len, int64_t *stampNs)
 {
     if (stampNs != nullptr) {
@@ -781,19 +782,24 @@ esp_err_t transmit(const void *frame, size_t len, int64_t *stampNs)
     if (s_eth == nullptr) {
         return ESP_ERR_INVALID_STATE;
     }
+    if (s_txMux == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* Every send from this file takes the mutex, stamped or not. Only the
+     * stamped ones need it for the flag, but a plain frame that goes out inside
+     * a stamped frame's set-and-clear window carries the bit too. */
+    if (xSemaphoreTake(s_txMux, pdMS_TO_TICKS(20)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
     if (!kTxStamp || stampNs == nullptr) {
         const esp_err_t plain = esp_eth_transmit_ctrl_vargs(s_eth, nullptr, 2, frame, len);
+        xSemaphoreGive(s_txMux);
         if (plain != ESP_OK && plain != ESP_ERR_INVALID_STATE) {
             noteTxResult(plain);
         }
         return plain;
     }
-    if (s_txMux == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (xSemaphoreTake(s_txMux, pdMS_TO_TICKS(20)) != pdTRUE) {
-        return ESP_ERR_TIMEOUT;
-    }
+
     uint32_t stampBit = EMAC_HAL_TDES0_TX_TS_ENABLE;
     esp_eth_ioctl(s_eth, static_cast<esp_eth_io_cmd_t>(ETH_MAC_ESP_CMD_SET_TDES0_CFG_BITS),
                   &stampBit);

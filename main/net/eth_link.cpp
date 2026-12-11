@@ -460,8 +460,11 @@ esp_err_t EthernetLink::restart(const char *why)
         err = esp_eth_start(m_eth);
     }
     if (err == ESP_OK) {
-        /* stop/start clears the 1588 block with the rest of the MAC. */
-        ptp::enable(true);
+        /* Not re-enabled: emac_hal_start() and emac_hal_stop() touch the MAC and
+         * DMA registers only, never the 1588 block, so the counter keeps both
+         * its value and the rate the servo pushed into it. Re-enabling here
+         * reset the block and lost that rate until the next fit, which is the
+         * opposite of what the comment on this branch used to claim. */
         ++m_restarts;
         /* Log what autonegotiation settled on. */
         logPhyStatus();
@@ -592,21 +595,30 @@ void EthernetLink::onAddressUp(const esp_netif_ip_info_t &ip_info)
     /* A lease may carry an option 42 NTP server. */
     NtpTime::instance().onGotIp();
 
-    /* HTTP on the first address; it listens on all addresses after that. */
-    if (!m_webStarted.load()) {
-        const esp_err_t err = NtpWebServer::instance().begin();
-        if (err == ESP_OK) {
-            m_webStarted.store(true);
-            ESP_LOGI(TAG, "http: http://" IPSTR "/healthz  http://" IPSTR "/config",
-                     IP2STR(&ip_info.ip), IP2STR(&ip_info.ip));
-        } else {
-            ESP_LOGE(TAG, "http server failed to start: %s", esp_err_to_name(err));
+    /* HTTP on the first address; it listens on all addresses after that.
+     *
+     * Under s_addrLock, because this runs from the event task and from
+     * applySettings() (httpd, console), and NtpWebServer::begin() is idempotent
+     * but not thread-safe: two of them starting httpd together is two
+     * httpd_start() calls on the same port. The mutex is the recursive one the
+     * address path already uses, so applySettings() calling in is fine. */
+    {
+        AddressLock lock;
+        if (!m_webStarted.load()) {
+            const esp_err_t err = NtpWebServer::instance().begin();
+            if (err == ESP_OK) {
+                m_webStarted.store(true);
+                ESP_LOGI(TAG, "http: http://" IPSTR "/healthz  http://" IPSTR "/config",
+                         IP2STR(&ip_info.ip), IP2STR(&ip_info.ip));
+            } else {
+                ESP_LOGE(TAG, "http server failed to start: %s", esp_err_to_name(err));
+            }
+            /* Neither depends on httpd: the UDP log sink is the only way to see
+             * a box whose httpd failed, and an image that is never confirmed
+             * never rolls back. */
+            net_log::start();
+            confirmRunningImage();
         }
-        /* Neither depends on httpd: the UDP log sink is the only way to see a
-         * box whose httpd failed, and an image that is never confirmed never
-         * rolls back. */
-        net_log::start();
-        confirmRunningImage();
     }
 
     /* PTP needs no address, but is started here with the other services. */
