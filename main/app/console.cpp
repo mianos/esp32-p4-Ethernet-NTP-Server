@@ -173,21 +173,32 @@ bool applyOne(const char *key, const std::string &value)
         return false;
     }
 
-    JsonWrapper doc;
-    doc.AddItem(key, value);
-    s_ctx.settings->applyJson(doc);
+    /* The same transaction POST /config takes: read back, apply, save, echo.
+     * Scoped, because afterChange() takes NtpTime's switch lock and the GPS task
+     * takes that before reading settings. */
+    {
+        Settings::Guard guard;
 
-    const std::string wanted =
-        std::strcmp(key, "hostname") == 0 ? value.substr(0, Settings::kMaxHostnameLen) : value;
-    std::string now;
-    s_ctx.settings->toJson().GetField(key, now);
-    if (now != wanted) {
-        std::printf("'%s' = '%s' unknown or rejected -- nothing changed\n", key, value.c_str());
-        return false;
+        JsonWrapper doc;
+        doc.AddItem(key, value);
+        if (!s_ctx.settings->applyJson(doc)) {
+            std::printf("'%s' = '%s' rejected -- nothing changed\n", key, value.c_str());
+            return false;
+        }
+
+        const std::string wanted =
+            std::strcmp(key, "hostname") == 0 ? value.substr(0, Settings::kMaxHostnameLen) : value;
+        std::string now;
+        s_ctx.settings->toJson().GetField(key, now);
+        if (now != wanted) {
+            std::printf("'%s' = '%s' unknown or rejected -- nothing changed\n", key, value.c_str());
+            return false;
+        }
+
+        s_ctx.settings->save();
+        s_ctx.settings->log();
     }
 
-    s_ctx.settings->save();
-    s_ctx.settings->log();
     config_apply::afterChange(host,
                               std::strcmp(key, "logHost") == 0 || std::strcmp(key, "logPort") == 0);
     return true;

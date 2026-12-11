@@ -824,19 +824,33 @@ esp_err_t NtpWebServer::config_post_handler(httpd_req_t *req)
 
     const std::string caller = callerAddress(req);
 
-    Settings         &settings        = Settings::instance();
-    const std::string hostname_before = settings.hostname();
+    Settings &settings = Settings::instance();
 
-    /* Only write NVS when something changed. */
-    const std::string before = settings.toJson().ToString();
-    settings.applyJson(doc);
+    /* Read, apply and save as one transaction, so a concurrent POST cannot
+     * install a stale snapshot last. Scoped: afterChange() takes NtpTime's
+     * switch lock, which the GPS task holds while it reads settings, so holding
+     * this one across it would invert the order and can deadlock. */
+    std::string hostname_before;
+    bool        logChanged = false;
+    {
+        Settings::Guard guard;
 
-    /* Here rather than in an onChange hook, which also runs at boot before lwIP. */
-    const bool logChanged = doc.ContainsField("logHost") || doc.ContainsField("logPort");
-    if (settings.toJson().ToString() != before) {
-        settings.save();
+        hostname_before = settings.hostname();
+
+        /* Only write NVS when something changed. */
+        const std::string before = settings.toJson().ToString();
+        if (!settings.applyJson(doc)) {
+            /* Nothing was applied; the reason is in the log line. */
+            return sendJsonError(req, 400, "a value was rejected; nothing changed");
+        }
+
+        /* Here rather than in an onChange hook, which also runs at boot before lwIP. */
+        logChanged = doc.ContainsField("logHost") || doc.ContainsField("logPort");
+        if (settings.toJson().ToString() != before) {
+            settings.save();
+        }
+        settings.log();
     }
-    settings.log();
 
     /* Shared with the console, so changes apply now and in the same order. */
     config_apply::afterChange(hostname_before, logChanged);
@@ -849,14 +863,18 @@ esp_err_t NtpWebServer::config_reset_post_handler(httpd_req_t *req)
 {
     const std::string caller = callerAddress(req);
 
-    Settings         &settings        = Settings::instance();
-    const std::string hostname_before = settings.hostname();
-    /* The network and serving configuration goes back to defaults; the survey,
-     * the delays and the receiver's other measurements stay, since they cannot be
-     * recovered without going back to site. */
-    settings.resetToDefaultsKeepingCalibration(); /* fires the tz change callback */
-    settings.save();
-    settings.log();
+    Settings   &settings = Settings::instance();
+    std::string hostname_before;
+    {
+        Settings::Guard guard;
+        hostname_before = settings.hostname();
+        /* The network and serving configuration goes back to defaults; the survey,
+         * the delays and the receiver's other measurements stay, since they cannot
+         * be recovered without going back to site. */
+        settings.resetToDefaultsKeepingCalibration(); /* fires the tz change callback */
+        settings.save();
+        settings.log();
+    }
     config_apply::afterChange(hostname_before, true);
     ESP_LOGW(TAG, "POST /config/reset from %s: back to compiled-in defaults", caller.c_str());
 

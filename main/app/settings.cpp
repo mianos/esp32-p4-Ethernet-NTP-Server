@@ -82,6 +82,7 @@ void Settings::begin()
 
 void Settings::resetToDefaultsKeepingCalibration()
 {
+    LockGuard lock(m_lock);
     /* None of these six has an onChange callback (tz, timeSource and serveNtp
      * are the only ones), so restoring them cannot fire anything twice. */
     const std::string timeMode  = m_gpsTimeMode;
@@ -134,6 +135,7 @@ const char *Settings::timeSourceName(TimeSource source)
 
 void Settings::applyTimezone() const
 {
+    LockGuard lock(m_lock);
     setenv("TZ", m_tz.c_str(), 1);
     tzset();
 }
@@ -144,7 +146,7 @@ bool Settings::validAddressing(const char *key, const std::string &value)
         if (value == "dhcp" || value == "static") {
             return true;
         }
-        ESP_LOGW(TAG, "ipMode '%s' ignored: expected dhcp or static", value.c_str());
+        ESP_LOGW(TAG, "ipMode '%s' rejected: expected dhcp or static", value.c_str());
         return false;
     }
     if (std::strcmp(key, "ipAddress") == 0) {
@@ -153,14 +155,14 @@ bool Settings::validAddressing(const char *key, const std::string &value)
         if (value.empty() || net_addr::parseCidr(value, addr, prefix)) {
             return true;
         }
-        ESP_LOGW(TAG, "ipAddress '%s' ignored: expected a.b.c.d/len with len 1..30", value.c_str());
+        ESP_LOGW(TAG, "ipAddress '%s' rejected: expected a.b.c.d/len with len 1..30", value.c_str());
         return false;
     }
     if (std::strcmp(key, "gpsTimeMode") == 0) {
         if (value == "moving" || value == "fixed" || value == "survey") {
             return true;
         }
-        ESP_LOGW(TAG, "gpsTimeMode '%s' ignored: expected moving, fixed or survey", value.c_str());
+        ESP_LOGW(TAG, "gpsTimeMode '%s' rejected: expected moving, fixed or survey", value.c_str());
         return false;
     }
     if (std::strcmp(key, "gpsBaud") == 0) {
@@ -168,7 +170,7 @@ bool Settings::validAddressing(const char *key, const std::string &value)
             value.find_first_not_of("0123456789") == std::string::npos) {
             return true;
         }
-        ESP_LOGW(TAG, "gpsBaud '%s' ignored: expected a number", value.c_str());
+        ESP_LOGW(TAG, "gpsBaud '%s' rejected: expected a number", value.c_str());
         return false;
     }
 
@@ -180,13 +182,47 @@ bool Settings::validAddressing(const char *key, const std::string &value)
     if (value.empty() || net_addr::parseQuad(value, addr)) {
         return true;
     }
-    ESP_LOGW(TAG, "%s '%s' ignored: expected a dotted quad", key, value.c_str());
+    ESP_LOGW(TAG, "%s '%s' rejected: expected a dotted quad", key, value.c_str());
     return false;
 }
 
-void Settings::applyJson(const JsonWrapper &doc)
+/* The enumerated keys. Without this a typo is stored verbatim, parsed as the
+ * "off" branch, and the box silently stops doing its job while the request
+ * returns 200: {"serveNtp":"true"} stops the responder, {"ptpMode":"Master"}
+ * stops the PTP task, {"timeSource":"GPS"} stops the clock being disciplined. */
+bool Settings::validEnum(const char *key, const std::string &value)
 {
-    /* Cap values so an oversized body cannot fill NVS. */
+    if (std::strcmp(key, "serveNtp") == 0) {
+        if (value == "on" || value == "off") {
+            return true;
+        }
+        ESP_LOGW(TAG, "serveNtp '%s' rejected: expected on or off", value.c_str());
+        return false;
+    }
+    if (std::strcmp(key, "ptpMode") == 0) {
+        if (value == "off" || value == "master" || value == "slave") {
+            return true;
+        }
+        ESP_LOGW(TAG, "ptpMode '%s' rejected: expected off, master or slave", value.c_str());
+        return false;
+    }
+    if (std::strcmp(key, "timeSource") == 0) {
+        if (value == "off" || value == "dhcp" || value == "static" || value == "gps" ||
+            value == "auto") {
+            return true;
+        }
+        ESP_LOGW(TAG, "timeSource '%s' rejected: expected off, dhcp, static, gps or auto",
+                 value.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool Settings::applyJson(const JsonWrapper &doc)
+{
+    /* Cap values so an oversized body cannot fill NVS, and validate every
+     * provided key before applying any of it: a rejected value leaves the whole
+     * config as it was, so a typo cannot half-apply a request. */
     JsonWrapper capped;
     for (const char *key : kKeys) {
         std::string value;
@@ -203,11 +239,12 @@ void Settings::applyJson(const JsonWrapper &doc)
             value.resize(limit);
         }
         /* Validated before it reaches NVS. Empty clears a gateway or resolver. */
-        if (!validAddressing(key, value)) {
-            continue;
+        if (!validAddressing(key, value) || !validEnum(key, value)) {
+            return false;
         }
         capped.AddItem(key, value);
     }
 
     loadFromJson(capped);
+    return true;
 }

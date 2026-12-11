@@ -11,11 +11,39 @@
 #include "JsonWrapper.h"
 #include "SettingsBase.h"
 #include "app/text.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 class Settings : public SettingsBase {
 public:
     /* Longest string setting; POST /config truncates longer values. */
     static constexpr size_t kMaxValueLen = 63;
+
+    /* Serialises a whole read-modify-write against the settings: the POST
+     * /config handlers, their reset, and the console's `config set`. Take one
+     * before reading `before`, applying, saving and reading back, or two
+     * concurrent writers interleave and the older one wins. Recursive, so the
+     * getters and applyJson() inside may take the same lock again. */
+    class Guard {
+    public:
+        Guard() : m_sem(Settings::instance().m_lock)
+        {
+            if (m_sem != nullptr) {
+                xSemaphoreTakeRecursive(m_sem, portMAX_DELAY);
+            }
+        }
+        ~Guard()
+        {
+            if (m_sem != nullptr) {
+                xSemaphoreGiveRecursive(m_sem);
+            }
+        }
+        Guard(const Guard &)            = delete;
+        Guard &operator=(const Guard &) = delete;
+
+    private:
+        SemaphoreHandle_t m_sem;
+    };
 
     /* esp_netif_set_hostname() refuses more than ESP_NETIF_HOSTNAME_MAX_SIZE, and
      * a hostname it refuses at boot cannot be fixed over the network. */
@@ -37,38 +65,66 @@ public:
     /* Load NVS over the defaults. Call before the netif exists (hostname). */
     void begin();
 
+    /* Every string is copied out under the lock. They are written by POST
+     * /config, by the console and by the GPS task (its baud and its survey),
+     * and read from the NTP, HTTP, GPS and event tasks; a `const std::string &`
+     * getter let the reader hold the member while another task reassigned or
+     * freed it. */
+
     /* Also DHCP option 12. */
-    const std::string &hostname() const { return m_hostname; }
+    std::string hostname() const
+    {
+        LockGuard lock(m_lock);
+        return m_hostname;
+    }
 
     /* POSIX TZ, for logs and HTTP only; NTP serves UTC. */
-    const std::string &tz() const { return m_tz; }
+    std::string tz() const
+    {
+        LockGuard lock(m_lock);
+        return m_tz;
+    }
 
     /* The stored text; anything unrecognised maps to Off. */
-    const std::string &timeSourceText() const { return m_timeSource; }
+    std::string timeSourceText() const
+    {
+        LockGuard lock(m_lock);
+        return m_timeSource;
+    }
 
-    /* Parsed into an atomic, since the responder reads it on every reply while
-     * POST /config rewrites the string on another task. */
+    /* Kept parsed in an atomic as well, so the responder's per-reply read does
+     * not take the lock. */
     TimeSource timeSource() const { return m_timeSourceEnum.load(std::memory_order_relaxed); }
     static const char *timeSourceName(TimeSource source);
 
     /* For "static"; empty when unset. A hostname needs DNS. An IPv6 literal
      * cannot sync: lwIP's SNTP client resolves A records only. */
-    const std::string &ntpServer() const { return m_ntpServer; }
+    std::string ntpServer() const
+    {
+        LockGuard lock(m_lock);
+        return m_ntpServer;
+    }
 
     /* Serve udp/123. An unlocked device answers stratum 16, leap 3. */
     bool serveNtp() const { return m_serveNtpOn.load(std::memory_order_relaxed); }
 
     /* PTP mode (off, master, slave), domain and priority1. */
-    const std::string &ptpMode() const { return m_ptpMode; }
+    std::string ptpMode() const
+    {
+        LockGuard lock(m_lock);
+        return m_ptpMode;
+    }
     /* Clamped rather than truncated, so "300" does not become 44, and text
      * that is not a number at all is the default rather than a wrap. */
     uint8_t ptpDomain() const
     {
+        LockGuard          lock(m_lock);
         const auto stored = text::toNumber<unsigned>(m_ptpDomain);
         return static_cast<uint8_t>(stored ? std::min(*stored, 127u) : 0u);
     }
     uint8_t ptpPriority1() const
     {
+        LockGuard          lock(m_lock);
         const auto stored = text::toNumber<unsigned>(m_ptpPriority1);
         return static_cast<uint8_t>(stored ? std::min(*stored, 255u) : 0u);
     }
@@ -76,43 +132,137 @@ public:
     /* The receiver's time mode, which it does not keep across a power cut:
      * "moving", "fixed" or "survey"; the held position as "x,y,z,acc[,validated]";
      * the survey as "hours,acc_mm". */
-    const std::string &gpsTimeMode() const { return m_gpsTimeMode; }
-    const std::string &gpsFixedPos() const { return m_gpsFixedPos; }
-    const std::string &gpsSurvey() const { return m_gpsSurvey; }
+    std::string gpsTimeMode() const
+    {
+        LockGuard lock(m_lock);
+        return m_gpsTimeMode;
+    }
+    std::string gpsFixedPos() const
+    {
+        LockGuard lock(m_lock);
+        return m_gpsFixedPos;
+    }
+    std::string gpsSurvey() const
+    {
+        LockGuard lock(m_lock);
+        return m_gpsSurvey;
+    }
     /* Antenna cable delay in ns (about 5 ns per metre of coax). */
-    const std::string &antDelayNs() const { return m_antDelayNs; }
-    void               setAntDelayNs(const std::string &v) { m_antDelayNs = v; }
+    std::string antDelayNs() const
+    {
+        LockGuard lock(m_lock);
+        return m_antDelayNs;
+    }
+    void setAntDelayNs(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_antDelayNs = v;
+    }
     /* User delay in ns: a measured pulse offset to correct. */
-    const std::string &gpsUserDelayNs() const { return m_gpsUserDelayNs; }
-    void               setGpsUserDelayNs(const std::string &v) { m_gpsUserDelayNs = v; }
+    std::string gpsUserDelayNs() const
+    {
+        LockGuard lock(m_lock);
+        return m_gpsUserDelayNs;
+    }
+    void setGpsUserDelayNs(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_gpsUserDelayNs = v;
+    }
     /* Log copy target: dotted-quad host and port; empty host is off. */
-    const std::string &logHost() const { return m_logHost; }
-    const std::string &logPort() const { return m_logPort; }
+    std::string logHost() const
+    {
+        LockGuard lock(m_lock);
+        return m_logHost;
+    }
+    std::string logPort() const
+    {
+        LockGuard lock(m_lock);
+        return m_logPort;
+    }
     /* Kept by a config reset; it describes the device, not the config. */
-    const std::string &boots() const { return m_boots; }
+    std::string boots() const
+    {
+        LockGuard lock(m_lock);
+        return m_boots;
+    }
 
     /* Last working UART rate, so a boot starts there. Written by GpsTime. */
-    const std::string &gpsBaud() const { return m_gpsBaud; }
-    void               setGpsBaud(const std::string &v) { m_gpsBaud = v; }
+    std::string gpsBaud() const
+    {
+        LockGuard lock(m_lock);
+        return m_gpsBaud;
+    }
+    void setGpsBaud(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_gpsBaud = v;
+    }
 
     /* Addressing: ipMode "dhcp" or "static", the address as "a.b.c.d/len".
      * Checked when written (settings.cpp) and again when applied (eth_link.cpp,
      * which falls back to DHCP). */
-    const std::string &ipMode() const { return m_ipMode; }
-    const std::string &ipAddress() const { return m_ipAddress; }
-    const std::string &ipGateway() const { return m_ipGateway; }
-    const std::string &ipDns() const { return m_ipDns; }
-    void               setIpMode(const std::string &v) { m_ipMode = v; }
-    void               setIpAddress(const std::string &v) { m_ipAddress = v; }
-    void               setIpGateway(const std::string &v) { m_ipGateway = v; }
-    void               setIpDns(const std::string &v) { m_ipDns = v; }
-    void               setGpsTimeMode(const std::string &v) { m_gpsTimeMode = v; }
-    void               setGpsFixedPos(const std::string &v) { m_gpsFixedPos = v; }
-    void               setGpsSurvey(const std::string &v) { m_gpsSurvey = v; }
+    std::string ipMode() const
+    {
+        LockGuard lock(m_lock);
+        return m_ipMode;
+    }
+    std::string ipAddress() const
+    {
+        LockGuard lock(m_lock);
+        return m_ipAddress;
+    }
+    std::string ipGateway() const
+    {
+        LockGuard lock(m_lock);
+        return m_ipGateway;
+    }
+    std::string ipDns() const
+    {
+        LockGuard lock(m_lock);
+        return m_ipDns;
+    }
+    void setIpMode(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_ipMode = v;
+    }
+    void setIpAddress(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_ipAddress = v;
+    }
+    void setIpGateway(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_ipGateway = v;
+    }
+    void setIpDns(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_ipDns = v;
+    }
+    void setGpsTimeMode(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_gpsTimeMode = v;
+    }
+    void setGpsFixedPos(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_gpsFixedPos = v;
+    }
+    void setGpsSurvey(const std::string &v)
+    {
+        LockGuard lock(m_lock);
+        m_gpsSurvey = v;
+    }
 
     /* Apply the registered keys present in `doc`, truncating long values;
-     * unknown keys and wrong types are ignored. onChange fires for real changes. */
-    void applyJson(const JsonWrapper &doc);
+     * unknown keys and wrong types are ignored. onChange fires for real changes.
+     * False, with nothing applied, when a value is rejected: the request is
+     * all-or-nothing so a typo cannot half-apply a config. */
+    bool applyJson(const JsonWrapper &doc);
 
     /* Back to the compiled-in defaults, keeping what was measured on this unit
      * rather than configured on it: the receiver's time mode, held position and
@@ -121,13 +271,77 @@ public:
      * recoverable without going back to site. The boot count survives too. */
     void resetToDefaultsKeepingCalibration();
 
+    /* The SettingsBase calls, each taken under the lock and hidden so that
+     * `settings.save()` and friends reach these rather than the base's
+     * unlocked ones. Members are walked by the base, which is why the lock has
+     * to be taken out here rather than inside it. */
+    void load()
+    {
+        LockGuard lock(m_lock);
+        SettingsBase::load();
+    }
+    void loadFromJson(const JsonWrapper &doc)
+    {
+        LockGuard lock(m_lock);
+        SettingsBase::loadFromJson(doc);
+    }
+    JsonWrapper toJson() const
+    {
+        LockGuard lock(m_lock);
+        return SettingsBase::toJson();
+    }
+    void save() const
+    {
+        LockGuard lock(m_lock);
+        SettingsBase::save();
+    }
+    void resetToDefaults()
+    {
+        LockGuard lock(m_lock);
+        SettingsBase::resetToDefaults();
+    }
+    void log() const
+    {
+        LockGuard lock(m_lock);
+        SettingsBase::log();
+    }
+
 private:
     static constexpr const char *TAG = "settings";
 
     Settings(NvsStorageManager &nvs);
 
+    /* FreeRTOS's recursive mutex: applyJson() -> onChange -> a getter takes the
+     * same lock again, and Guard nests inside the POST handlers. */
+    class LockGuard {
+    public:
+        explicit LockGuard(SemaphoreHandle_t sem) : m_sem(sem)
+        {
+            if (m_sem != nullptr) {
+                xSemaphoreTakeRecursive(m_sem, portMAX_DELAY);
+            }
+        }
+        ~LockGuard()
+        {
+            if (m_sem != nullptr) {
+                xSemaphoreGiveRecursive(m_sem);
+            }
+        }
+        LockGuard(const LockGuard &)            = delete;
+        LockGuard &operator=(const LockGuard &) = delete;
+
+    private:
+        SemaphoreHandle_t m_sem;
+    };
+
+    mutable SemaphoreHandle_t m_lock = xSemaphoreCreateRecursiveMutex();
+
     /* Validation for the addressing keys; false keeps the stored value. */
     static bool validAddressing(const char *key, const std::string &value);
+
+    /* Validation for the enumerated keys, so a typo is refused instead of
+     * being stored and parsed as "off". */
+    static bool validEnum(const char *key, const std::string &value);
 
     /* setenv()/tzset(); an invalid string leaves localtime() on UTC. */
     void applyTimezone() const;
