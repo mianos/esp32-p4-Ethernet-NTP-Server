@@ -8,9 +8,9 @@ NTPv3/v4 on UDP/123 over IPv4 and IPv6, and PTP over Ethernet.
 
 It has the same HTTP endpoints as the other
 [mianesp](https://github.com/mianos/mianesp) devices: `/healthz`, `/config`, OTA.
-It also has `/metrics` for Prometheus, `/logs` for the last few hundred lines of
-its own log, and a serial console on the flashing cable, so it can be configured
-with no working network.
+It also has `/metrics` for Prometheus and `/logs` for the last few hundred lines
+of its own log. There is a serial console on the flashing cable, so it can be
+configured with no working network.
 
 Target board: **Waveshare ESP32-P4-ETH** (ESP32-P4NRW32, 32 MB flash, IP101GRI
 10/100 PHY, RJ45). The P4 has an Ethernet MAC and no PHY, so the board's IP101
@@ -65,9 +65,8 @@ and `kPpsPin` at the top of `main/gps/gps_internal.h`:
 The UART says which second it is. The PPS says when that second started.
 Neither alone is a clock. A NAV-PVT frame arrives tens of milliseconds after the
 second starts, and the pulse has no date in it. They are paired, so a frame within
-900 ms of an unpaired edge becomes an anchor. Every timestamp served is that
-anchor plus the time elapsed on the 1588 counter, not the system clock, so an
-`adjtime()` in flight never reaches a reply.
+900 ms of an unpaired edge becomes an anchor. Every timestamp served is that anchor plus the time elapsed on the 1588 counter.
+The system clock is not used, so an `adjtime()` in flight never reaches a reply.
 
 The module's timepulse is asserted at every boot: 1 Hz, `alignToTow`, rising
 edge, UTC grid, 100 ms wide. A change made in `u-center` is undone at the next boot.
@@ -100,8 +99,8 @@ fresh `sdkconfig`, so after pulling a change like that, `rm sdkconfig` or run
 
 `partitions.csv` is IDF's `partitions_two_ota_large.csv` (`nvs`, `otadata`,
 `phy_init`, two 1700 K app slots) with a 128 K `coredump` partition appended.
-Offsets are left to the generator, so every partition a flashed box already has
-stays where it is and settings survive an OTA onto this table. That includes the
+The generator sets the offsets, so every partition a flashed box already has
+stays where it is. Settings therefore survive an OTA onto this table. That includes the
 `auth` namespace, since it lives inside `nvs`.
 
 USB is needed for the first flash and for recovery. After that, updates go over
@@ -117,21 +116,30 @@ keeps it.
 ./test/run.sh
 ```
 
-`leap_test.cpp` covers the leap path: the UBX-NAV-TIMELS payload and its two
-independent valid bits, RFC 5905's last-minute window, what a reply says when the
-source is unlocked or the answer is a kiss-o'-death, the octet that carries the
-indicator, and the TAI-UTC offset PTP announces. 2026 has no leap pending, so
-the steady state is the case that runs for years and the rest would otherwise
-never run.
+`leap_test.cpp` covers the leap path:
+
+- the UBX-NAV-TIMELS payload and its two independent valid bits
+- RFC 5905's last-minute window
+- what a reply says when the source is unlocked, or when the answer is a
+  kiss-o'-death
+- the octet that carries the indicator
+- the TAI-UTC offset PTP announces
+
+2026 has no leap pending. The steady state is the case that runs for years, and
+the rest would otherwise never run.
 
 `phcslew_test.cpp` runs the loop that walks the 1588 counter's phase onto the
-PPS edge. It checks that a 10 µs phase, and the ~29 µs the counter starts with,
-settles inside the deadband without overshooting. It checks that a drifting
-crystal parks the phase where the bias equals the drift rather than oscillating,
-and that the rate excursion stays inside the 20 ppm cap a PTP slave can follow.
-It also covers the low-pass the bias reads through: a steady scatter comes out
-damped sevenfold, a bias fed back into it is not trailed, and against a plant
-built from this board's wander and scatter the filtered loop holds half the
+PPS edge.
+
+It checks that a 10 µs phase, and the ~29 µs the counter starts with, settles
+inside the deadband without overshooting. It checks that a drifting crystal
+parks the phase where the bias equals the drift, rather than oscillating. It
+checks that the rate excursion stays inside the 20 ppm cap a PTP slave can
+follow.
+
+It also covers the low-pass the bias reads through. A steady scatter comes out
+damped sevenfold, and a bias fed back into it is not trailed. Against a plant
+built from this board's wander and scatter, the filtered loop holds half the
 phase the raw one did.
 
 `edge_policy_test.cpp` states what each edge gate does. A gap of 900 ms to 1.1 s
@@ -148,15 +156,15 @@ phase and one outside it is not. The two seconds of held facts and the
 three-edge vote are the numbers quoted below.
 
 `floor_persist_test.cpp` states when a measured PPS floor may replace the one in
-NVS: thirty edges, three of them agreeing within 200 ns, a 50 ns improvement,
-and ten minutes since the last write. The numbers are this board's, from the
+NVS. The gates are thirty edges, three of them within 200 ns, a 50 ns
+improvement, and ten minutes since the last write. The numbers are this board's, from the
 reboot that measured a floor 400 ns worse and overwrote a better one inside the
 same second.
 
 `time_mode_test.cpp` states what `CFG-TMODE2` sends. A survey-in sends its
 eight hours at offset 20 and no position. A fixed mode sends ECEF centimetres at
-4. The mm² variance goes out as its square root in mm, which is the trap that
-once put a 2.6 m position into the receiver as 6.7 km. The record in NVS is used
+4. The mm² variance goes out as its square root in mm. That conversion once put a
+2.6 m position into the receiver as 6.7 km. The record in NVS is used
 when the mean is gone. `fix` with neither sends mode 0 rather than a hold of
 (0,0,0).
 
@@ -192,12 +200,13 @@ The clock is set before the network is up, and the responder answers before the
 lease arrives. It answers stratum 16 for the first seventy seconds.
 
 Two things have to be true before that answer can be stratum 1, and they arrive
-in that order. The crystal's rate is not known until sixty anchors have been
-fitted, and until it is the counter is unsteered: 30 ppm off on this board, so a
-stratum-1 answer would be 30 ppm out. The fit finishes at 67.7 s here. The counter
-is stepped onto the edge a second later, because the phase the unsteered minute
-walked has to come off, and for one more edge the reading on record is the one
-taken before the step. The claim comes at 70.7 s. No stratum-1 second in the
+in that order.
+
+The crystal's rate is not known until sixty anchors have been fitted. Until it
+is, the counter is unsteered: 30 ppm off on this board. A stratum-1 answer would
+be that far out. The fit finishes at 67.7 s here. The counter is stepped onto the edge a second later, because the phase the
+unsteered minute walked has to come off. For one more edge, the reading on
+record is the one taken before the step. The claim comes at 70.7 s. No stratum-1 second in the
 first three minutes after it had the counter more than 330 ns from its edge. A
 client polling early gets LI 3 and stratum 16 and discards the answer, which is
 the purpose of the gate.
@@ -231,9 +240,9 @@ The console covers what the HTTP API does, for when the network is the fault.
 Settings go through the same validation as `POST /config`, and actions use the
 same functions as the HTTP handlers.
 
-The console is unauthenticated. The cable is the credential. `config` prints the
-whole blob and there are no secrets in it: the [API token](#the-token) lives in
-its own NVS namespace and is only ever reported as its length.
+The console is unauthenticated. The cable is the credential. `config` prints the whole blob, and there are no secrets in it. The
+[API token](#the-token) lives in its own NVS namespace and is only ever reported
+as its length.
 
 **Addressing**
 
@@ -295,9 +304,9 @@ its own NVS namespace and is only ever reported as its length.
 | `log_level <level> [tag]` | log level, all tags or one. `log_level debug tx_lag` (or `ntp_server`, `ptp`, `gps_time`) shows the periodic diagnostics |
 | `nvs_namespace`, `nvs_list`, `nvs_get`, `nvs_set`, `nvs_erase`, `nvs_erase_namespace` | read and write the NVS partition directly |
 
-Two things are not on the console, deliberately: firmware upload, because an
-upload needs the network it is delivered over and a serial reflash is the
-fallback, and static IPv6, which is SLAAC only.
+Two things are deliberately missing from the console. Firmware upload is one: an
+upload needs the network it is delivered over, and a serial reflash is the
+fallback. Static IPv6 is the other, because it is SLAAC only.
 
 `config reset` keeps the calibration because that is the part a reset cannot
 rediscover from the network. A box reset in the field comes back serving, on the
@@ -379,9 +388,9 @@ wrong methods get the same JSON shape.
 | POST | `/coredump` | `{"action":"erase"}`, drop the stored dump |
 
 Reads are open. A monitor should not need a secret to say a box is healthy, and
-no read asks for one. Writes are open until a token is set, and then need it on
-every request: `POST /config`, `/gps/*`, `/firmware`, `/coredump` and a change
-to the token itself. `GET /logs` and `GET /coredump` are the exception among
+no read asks for one. Writes are open until a token is set. After that, every write needs it:
+`POST /config`, `/gps/*`, `/firmware`, `/coredump`, and a change to the token
+itself. `GET /logs` and `GET /coredump` are the exception among
 reads, because the log says what is installed and where, and the dump contains
 RAM. Those two want the token too.
 
@@ -390,8 +399,8 @@ RAM. Those two want the token too.
 `ptp_last_peer`, plus `ptp_offset_ns` and `ptp_slave_measured` as a slave.
 
 It also reports the clock source, the responder's live claim, the receiver's fix
-and the servo, and the hardware stamp path: `phc` (the 1588 counter is running),
-`hw_rx_stamps`, `hw_tx_stamps` and `hw_tx_missing`. A zero that is not moving is
+and the servo. The hardware stamp path has its own group: `phc` (the 1588
+counter is running), `hw_rx_stamps`, `hw_tx_stamps` and `hw_tx_missing`. A zero that is not moving is
 the answer.
 
 Some fields appear only when they apply, because a healthy box has nothing to say
@@ -404,8 +413,8 @@ scraper wants.
 ### `/metrics`
 
 Prometheus text: one `# TYPE` line per family, then the sample, prefixed
-`ntpbox_`. Values are in base units (seconds, bytes, parts per billion), so a
-duration is a float with nine significant digits and a count stays an integer.
+`ntpbox_`. Values are in base units: seconds, bytes, parts per billion. A duration is a
+float with nine significant digits. A count stays an integer.
 `2^24` reads as a count, not as `1.6777216e+07`. Counters are `_total` and only
 climb. Gauges are the state at this scrape.
 
@@ -437,11 +446,15 @@ above:
 | serving | `ntpbox_ntp_serving`, `..._stratum`, `..._leap`, `..._demoted`, `..._root_delay_seconds`, `..._root_dispersion_seconds`, `..._requests_total`, `..._answered_total`, `..._kod_total`, `..._dropped_total`, `..._clients`, `..._rate_per_minute`, `..._tx_lag_seconds`, `..._tx_scatter_seconds`, `..._tx_corrected_total`, `..._serve_bound_seconds`, `..._malformed_total`, `..._limited_total`, `..._interleaved_*` |
 
 The families that only apply sometimes are absent rather than zero. So are the
-receiver's: the UART counters until MON-IO has answered, the C/N0 group until
-satellites are being used, the DOP group until NAV-DOP has arrived, the accuracy
-pair until NAV-CLOCK has, the jamming group until MON-HW has answered (which
-does not need a fix), the bridge counters until a u-center session has opened,
-and the survey group until a survey is running.
+receiver's. Each waits for the message that carries it:
+
+- the UART counters, until MON-IO has answered
+- the C/N0 group, until satellites are being used
+- the DOP group, until NAV-DOP has arrived
+- the accuracy pair, until NAV-CLOCK has
+- the jamming group, until MON-HW has answered (which does not need a fix)
+- the bridge counters, until a u-center session has opened
+- the survey group, until a survey is running
 
 An absent family means not applicable now. `ntpbox_gps_locked`,
 `ntpbox_ntp_serving` and `ntpbox_link_up` are the flags that say whether the rest
@@ -449,21 +462,27 @@ of the group means anything. `ntpbox_info`, `ntpbox_time_owner_info`,
 `ntpbox_ptp_info` and `ntpbox_gps_time_mode_info` report the version, slot,
 reset reason, clock owner, PTP mode and time mode as labels.
 
-Three are worth an alert on a time server. `ntpbox_gps_locked` falling and
-`ntpbox_clock_phase_error_seconds` rising past a microsecond both mean the clock
-is no longer being steered. `ntpbox_time_fallback_total` climbing means it
+Three metrics are worth an alert on a time server:
+
+- `ntpbox_gps_locked` falling.
+- `ntpbox_clock_phase_error_seconds` rising past a microsecond.
+- `ntpbox_time_fallback_total` climbing.
+
+The first two mean the clock is no longer being steered. The third means it
 already is not.
 
-Four more say why it stopped, or that something else will break first.
-`ntpbox_ota_confirmed` going to 0 means this image rolls back at the next reset.
-`ntpbox_api_refused_total` climbing while `ntpbox_api_requests_total` barely
-moves means somebody is guessing at the token. `ntpbox_log_dropped_bytes_total`
-climbing means the RAM log has lost its history, which is what a crash note
-needs. `ntpbox_gps_jamming_index` rising while `ntpbox_gps_agc_count` falls is an
-interferer, not weather.
+Four more say why it stopped, or that something else will break first:
 
-`ntpbox_gps_locked` is 0 for the first ~70 s of every boot, until a rate is
-fitted and the counter it leaves behind is stepped onto the edge. An alert on it
+- `ntpbox_ota_confirmed` going to 0: this image rolls back at the next reset.
+- `ntpbox_api_refused_total` climbing while `ntpbox_api_requests_total` barely
+  moves: somebody is guessing at the token.
+- `ntpbox_log_dropped_bytes_total` climbing: the RAM log has lost its history,
+  which is what a crash note needs.
+- `ntpbox_gps_jamming_index` rising while `ntpbox_gps_agc_count` falls: an
+  interferer, not weather.
+
+`ntpbox_gps_locked` is 0 for the first ~70 s of every boot. It comes up once a
+rate is fitted and the counter is stepped onto the edge. An alert on it
 wants a `for:` longer than that.
 
 ### The token
@@ -480,27 +499,26 @@ $ curl -s -X POST http://<box>/config/reset
 ```
 
 Either `X-Auth-Token: <token>` or `Authorization: Bearer <token>`. The compare is
-constant-time, and 401 carries `WWW-Authenticate: Bearer`. Refusals are logged
-once every twenty, so an attacker cannot use the log as a lever, and counted:
-`ntpbox_api_refused_total` against `ntpbox_api_requests_total` is the same fact
-without needing the token to read it.
+constant-time, and 401 carries `WWW-Authenticate: Bearer`. Refusals are logged once every twenty, so an attacker cannot use the log as a
+lever. They are also counted: `ntpbox_api_refused_total` against
+`ntpbox_api_requests_total` is the same fact, without needing the token to read
+it.
 
 The bootstrap is deliberate. While no token is set, `POST /auth` needs none,
 because that is how the first one gets there. Once one exists, setting,
 replacing or clearing it needs the current token, so no network path can drop it
-without presenting it. It lives in its own NVS namespace, so `GET /config` never
-prints it, `config reset` never clears it, and `token clear` on the console is
-the way back in when it is lost.
+without presenting it. It lives in its own NVS namespace. `GET /config` never prints it, and
+`config reset` never clears it. When it is lost, `token clear` on the console is
+the way back in.
 
 The token is a plain string in NVS. Anyone with console access has it.
 
 ### The log, in RAM
 
 The firmware's own log is mirrored into an 8 KB ring in internal RAM by the
-`esp_log` hook, so the lines that explain a fault survive the network going away
-with them. A UDP sink needs the network that just failed. `GET /logs` and `logs`
-on the console serve the same tail, oldest line first, behind a first line
-saying how many bytes have been dropped since boot. A full ring costs one old
+`esp_log` hook. The lines that explain a fault survive the network going away
+with them. A UDP sink needs the network that just failed. `GET /logs` and `logs` on the console serve the same tail, oldest line first.
+The first line says how many bytes have been dropped since boot. A full ring costs one old
 line per new one, and 256-byte lines mean about a hundred of them. That first
 line is `ntpbox_log_dropped_bytes_total` on `/metrics`, which needs no token, so
 a monitor can watch the history disappear without being allowed to read it.
@@ -511,7 +529,7 @@ prompt has nothing new to show.
 
 ### `/coredump`
 
-A panic on a mast leaves no UART to read, so `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`
+A panic on a mast leaves no UART to read. `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`
 writes the failing task's stack to a 128 KB partition at the end of the table.
 `GET /coredump` says afterwards what it was:
 
@@ -524,9 +542,9 @@ There is no download. A dump is only readable against the ELF for that exact
 build, which means the cable anyway. `POST /coredump` with `{"action":"erase"}`
 clears it.
 
-The partition is appended to IDF's `partitions_two_ota_large.csv` with the
-offsets left to the generator, so the layout a field unit already has is
-unchanged and an OTA can move a box onto the new table without touching NVS.
+The partition is appended to IDF's `partitions_two_ota_large.csv`, with the
+offsets left to the generator. The layout a field unit already has is unchanged,
+so an OTA can move a box onto the new table without touching NVS.
 
 ## GPS reference
 
@@ -547,9 +565,9 @@ the host moves.
 If a whole pass hears nothing, a reset is sent at every rate, at most once a
 minute, and the scan resumes at 9600.
 
-Only the receiver's IO section is saved to its flash, so a new rate survives a
-power cut without pinning the message rates and the constellation mask to that
-boot. The module does not resume its periodic output until it is power-cycled,
+Only the receiver's IO section is saved to its flash. A new rate therefore
+survives a power cut, without pinning the message rates and the constellation
+mask to that boot. The module does not resume its periodic output until it is power-cycled,
 so the old rate is written back if frames stop. It never ACKs `CFG-PRT`, so
 silence means carry on and only a NAK stops the move.
 
@@ -587,21 +605,28 @@ $ curl -s -X POST -d '{"action":"fix"}' http://<box>/gps/survey
 ```
 
 The defaults are 24 hours and a 30 m limit. The receiver ends a survey only when
-the minimum duration and the mean variance limit are both met, and the limit is
-compared with the site's scatter, so a limit below it never finishes. Pick it
-from `gps_svin_acc_mm` while the survey runs. 30 m works here. 3 m never did.
+both the minimum duration and the mean variance limit are met. The limit is
+compared with the site's scatter, so a limit below it never finishes.
+
+Pick the limit from `gps_svin_acc_mm` while the survey runs. 30 m works here.
+3 m never did.
 
 A finished survey is logged with its accuracy, not held automatically. Changing
 the mode mid-survey does not restart it. `stop` then `start` does.
 
 `fix` locks what it has: the survey's mean while that is still in RAM, otherwise
-the record in NVS, so it also works after a reboot and after `stop`. An older
-record stored the survey variance where the accuracy goes. That is converted on
-the way in and rewritten in mm. `stop` leaves the record alone, so the position
-outlives a move back to a moving position and `fix` can restore it. With
-neither, `fix` asks for mode 0: the receiver keeps solving a moving position and
-nothing is recorded as held, so `hold_wanted` in `/gps/info` stays off and the
-log says the time mode was cleared rather than claiming a lock at 0 0 0.
+the record in NVS. It therefore works after a reboot and after `stop`.
+
+An older record stored the survey variance where the accuracy goes. That is
+converted on the way in and rewritten in mm.
+
+`stop` leaves the record alone, so the position outlives a move back to a moving
+position, and `fix` can restore it.
+
+With neither, `fix` asks for mode 0. The receiver keeps solving a moving
+position and nothing is recorded as held. `hold_wanted` in `/gps/info` stays off,
+and the log says the time mode was cleared rather than claiming a lock at
+0 0 0.
 
 The mode and position are re-sent from NVS at boot. `CFG-TMODE2` restarts the
 pulse generator, so it is not sent until there is a fix, satellites and a live
@@ -680,14 +705,26 @@ before the ten-minute window ends. That figure is worked out from the code, not
 measured.
 
 The lock is `lock_gate.h`. Its hard gates ask whether there is anything to
-serve: an anchor, a NAV-PVT date and time, a fix of 2 or above (5, time only,
-passes, because it is the steady state with a held position), an anchor inside
-the window, a rate fitted since boot, and the served counter inside the 100 µs
-band. They decide at once.
+serve at all:
 
-Its soft gates ask whether this edge's reading can be believed: refused,
-critically jammed, the system clock's lag past what its rate error explains, or
-the 20 µs residual band. They are voted over three edges.
+- an anchor
+- a NAV-PVT date and time
+- a fix of 2 or above. A fix of 5, time only, passes, because that is the steady
+  state once the position is held.
+- an anchor inside the window
+- a rate fitted since boot
+- the served counter inside the 100 µs band
+
+They decide at once.
+
+Its soft gates ask whether this edge's reading can be believed:
+
+- refused
+- critically jammed
+- the system clock's lag past what its rate error explains
+- a residual outside the 20 µs band
+
+They are voted over three edges.
 
 The hard gates read NAV-PVT facts held for two seconds rather than as each epoch
 arrives. One epoch of bad facts cost the lock for 1.08 s. Two seconds at the
@@ -700,28 +737,28 @@ count. A gap or a reference step restarts the fit window, and the counter keeps
 the trim the servo last gave it. Reading the live count would cost the lock for
 a minute after every three-second gap. The latch costs the boot once.
 
-The counter gate is hard for a different reason. A voted gate only demotes, so a
-box that has never been in lock claims after two bad votes, and the boot has
-exactly those two edges between the fit and the step. It is also a measurement of
+The counter gate is hard for a different reason. A voted gate only demotes, so a box that has never been in lock would claim
+after two bad votes. The boot has exactly those two edges between the fit and
+the step. It is also a measurement of
 the clock the replies carry rather than a judgement about one edge. It reads
 `m_phcPhaseNs`, and only while that reading is current: a counter read inside
 the lock window, with PTP steering the counter. Before PTP steers, served time
 is `esp_timer` and the phase says nothing about a reply.
 
-The offset gate reads the system clock, not the counter, and that clock has no
-rate control. `adjtime()` moves `CLOCK_REALTIME` and leaves its rate alone, so
-between corrections it falls behind by the rate error that built up in the
-interval. That is 30 µs on this board, measured as +30.19 µs of lag against a
-fitted −30.176 ppm. The gate allows exactly that much (`slew_lag_ns` in
-`/gps/info`, counted from the last correction) and votes on the rest, which is a
-clock no longer being corrected. Still handed a slew every second, it keeps
-falling behind at the same 30 µs, so a band of 500 µs above the expected lag
-catches it in under twenty seconds.
+The offset gate reads the system clock, not the counter. That clock has no rate
+control: `adjtime()` moves `CLOCK_REALTIME` and leaves its rate alone. Between
+corrections it falls behind by the rate error that built up in the interval.
+
+On this board that is 30 µs, measured as +30.19 µs of lag against a fitted
+−30.176 ppm. The gate allows exactly that much (`slew_lag_ns` in `/gps/info`,
+counted from the last correction) and votes on the rest.
+
+The rest is a clock no longer being corrected. Still handed a slew every second, it keeps falling behind at the same 30 µs. A
+band of 500 µs above the expected lag catches it in under twenty seconds.
 
 It did not, once. A boot lost the lock for 1.04 s to a 100 µs band that allowed
-for none of the sawtooth. The log named the offset gate, and the counter's own
-gate is hard and would have been named first, so the counter was inside its
-100 µs band throughout.
+for none of the sawtooth. The log named the offset gate. The counter's own gate is hard and would have
+been named first, so the counter was inside its 100 µs band throughout.
 
 The first anchor after a gap logs the gap and the error. `/healthz` keeps
 `gps_last_holdover_s` and `gps_last_holdover_error_us`.
@@ -747,104 +784,114 @@ behind, so `ntpbox_clock_rate_ppb` is the measurement the servo cancels.
 
 What it leaves is the fit's residual, which shows up as the phase holding still
 (tens of ns, not tens of ppm). A rate left uncorrected would walk the phase
-30 µs a second. The mono counter is the systimer `esp_timer` is built on, read at
-its own 16 MHz (62.5 ns) rather than in `esp_timer`'s whole microseconds: the
-same epoch and the same crystal, seen a step finer.
+30 µs a second. The mono counter is the systimer that `esp_timer` is built on. It is read at its
+own 16 MHz (62.5 ns), not in `esp_timer`'s whole microseconds. Same epoch, same
+crystal, a step finer.
 
 The rate is pushed into the 1588 counter (`esp_eth_mac_adj_ptp_time()`), so the
 counter that served time and PTP stamps come from runs at GPS rate. A holdover
 error is then the fit's residual rather than rate times gap: 2 µs across 151 s,
 not 4.5 ms.
 
-The counter's phase against the PPS edge is walked out with a rate bias of up to
-20 ppm on top of the fitted rate (`phc_slew_ppb`, `phc_phase_ns`), so its second
-boundary moves onto the edge smoothly instead of jumping. A step of up to 10 µs
-every hour or two was a discontinuity in served time and in every stamp PTP
-carries, and it left the ~20 µs read-to-set gap behind as a landing error to be
-learned. Only a phase beyond 1 ms is stepped now (`phc_steps`), since slewing
-that takes minutes. `CLOCK_REALTIME`, used for logs and HTTP, is slewed with
+The counter's phase against the PPS edge is walked out with a rate bias, not a
+step. The bias is up to 20 ppm on top of the fitted rate (`phc_slew_ppb`,
+`phc_phase_ns`), so the second boundary moves onto the edge smoothly.
+
+Stepping was worse. A step of up to 10 µs every hour or two showed up as a
+discontinuity in served time and in every stamp PTP carries. It also left the
+~20 µs read-to-set gap behind as a landing error to be learned.
+
+Only a phase beyond 1 ms is stepped now (`phc_steps`), because slewing that far
+takes minutes. `CLOCK_REALTIME`, used for logs and HTTP, is slewed with
 `adjtime()`.
 
-That phase is measured, not modelled: one MDIO transaction into the counter,
-whose late trim moves in 25 ns steps and whose reading scatters by tens of ns
-edge to edge, more than the tie the loop is holding. The bias is therefore taken
-from a one-quarter-weight low-pass (`phc_phase_filt_ns`), with the loop's own
-slew subtracted from the signal before the reading is averaged. The filter then
-damps the read's scatter without trailing the walk-out it is itself causing,
-which lets the deadband be 50 ns rather than 200. Against a plant built
-to the same wander and scatter the box shows, that halves the phase's rms and
-its worst case, and halves the rate it moves to do it.
+The phase is measured, not modelled. Reading it takes one MDIO transaction into
+the counter. The counter's late trim moves in 25 ns steps, and its reading
+scatters by tens of ns edge to edge. That scatter is more than the tie the loop
+is holding.
+
+So the bias comes from a one-quarter-weight low-pass (`phc_phase_filt_ns`), and
+the loop's own slew is subtracted from the signal before the reading is
+averaged. The filter damps the read's scatter without trailing the walk-out it
+is itself causing. That lets the deadband be 50 ns rather than 200.
+
+Against a plant built to the same wander and scatter this box shows, the
+filtered loop halves the phase's rms and its worst case. It also halves the rate
+it moves to do it.
 
 Whichever way the bias is decided, it reaches the counter's rate register on the
-edge it is decided. The fitted rate is only pushed when it moves by 500 ppb or
-every 30 s, because an MDIO write an edge is not worth a ppb and a MAC restart
-loses the register. A change in the slew is pushed at once, including the change
-back to zero. That last case turned out to be the cause of a sawtooth in
-`phc_phase_ns`: a register still holding a 10 ppb trim the loop believed it had
-removed walks the phase out at 10 ns/s until the next crossing. Seven of the
-nine stretches spent inside the deadband were walking that way, at 2.5 to
-25 ns/s against a trim of 10 to 12 ppb. The rest had the register refreshed by
-the heartbeat partway through.
+edge it is decided. The fitted rate is pushed only when it moves by 500 ppb, or
+every 30 s. An MDIO write an edge is not worth a ppb, and a MAC restart loses
+the register.
 
-What a client sees: chrony on another host on the LAN, interleaved
-(`xleave`) against this box at a 64 s poll, reports `Offset -5ns` over 453 s of
-samples. The ~2 µs of scatter beneath that figure is the client's, not the
-server's. 0.044 ppm of its own skew across one poll interval is 2.8 µs, which is
-what the per-exchange standard deviation shows.
+A change in the slew is pushed at once, including the change back to zero. That
+last case turned out to be the cause of a sawtooth in `phc_phase_ns`. A register
+still holding a 10 ppb trim the loop believed it had removed walks the phase out
+at 10 ns/s until the next crossing.
 
-One number describes the tie, and it appears under three names. `tie_rms_ns`,
-`tp_jitter_ns` and each sample's `jitterNs` are the same quantity: the RMS
-residual of the five-minute rate fit, published once as a float and twice
-clamped to 20 µs for the narrower fields. `tie_max_ns` is the worst residual of
+Seven of the nine stretches spent inside the deadband were walking that way, at
+2.5 to 25 ns/s against a trim of 10 to 12 ppb. The rest had the register
+refreshed by the heartbeat partway through.
+
+What a client sees: chrony on another host on the LAN, interleaved (`xleave`),
+polling this box at 64 s. It reports `Offset -5ns` over 453 s of samples.
+
+The ~2 µs of scatter beneath that figure is the client's, not the server's.
+0.044 ppm of its own skew across one poll interval is 2.8 µs, which is what the
+per-exchange standard deviation shows.
+
+One number describes the tie, and it appears under three names. `tie_rms_ns`, `tp_jitter_ns` and each sample's `jitterNs` are one quantity: the
+RMS residual of the five-minute rate fit. It is published once as a float, and
+twice clamped to 20 µs for the narrower fields. `tie_max_ns` is the worst residual of
 that same fit. Reading them as three independent measurements, or comparing a
 live value against an older sample, is how they come to look as if they
 disagree.
 
-It is a window figure, not a per-edge one, and it moves with temperature. Across
-five minutes a few ppb of the crystal's own wander is a few hundred ns of sag,
-which counts as much as the stamping does. Over an hour on this board it read
+It is a window figure, not a per-edge one, and it moves with temperature. Across five minutes, a few ppb of the crystal's own wander is a few hundred ns
+of sag. That counts as much as the stamping does. Over an hour on this board it read
 25 ns with the receiver quiet and 890 ns while the receiver was re-settling after
-a reboot. The copies in the ring are snapshots of the fit as it stood when each
-sample was pushed, so they trace that figure's history rather than the spread of
-individual edges.
+a reboot. The copies in the ring are snapshots of the fit as it stood when each sample was
+pushed. They trace that figure's history, not the spread of individual edges.
 
 ### Accuracy, and the parts that are not
 
 - The edge is stamped in the interrupt handler, with the variable part of the
   interrupt latency measured and removed (below). The stamp is the systimer's
-  count, 62.5 ns, not `esp_timer`'s microseconds. Reading the same counter a
-  step finer took the fit residual from about 293 ns rms and 568 ns max, which
-  is what uniform truncation to a microsecond predicts, to 48–72 ns rms and
-  139–176 ns max over four windows (2026-11-23).
-- That interrupt has core 1 to itself. Every task, and so every other driver
-  interrupt, is on core 0, so a masked stretch in the network stack or the heap
-  cannot hold the edge off. IDF's tick, idle task and flash-write parking still
+  count, 62.5 ns, not `esp_timer`'s microseconds. Reading the same counter a step finer took the fit residual from about 293 ns
+rms to 48–72 ns rms. The worst case went from 568 ns to 139–176 ns. Both over
+four windows (2026-11-23). The first pair is what uniform truncation to a microsecond
+predicts.
+- That interrupt has core 1 to itself. Every task, and so every other driver interrupt, is on core 0. A masked stretch
+in the network stack or the heap therefore cannot hold the edge off. IDF's tick, idle task and flash-write parking still
   run on core 1. `tasks` and `intr` on the console show who is where.
 - A GPTimer capture, latched by the edge through the ETM, is read beside each
   clock read in the handler. The fixed path to the systimer stamp
   (`pps_stamp_floor_ns`, about 2.7 µs) is absorbed by the fit. The excess over it
   is subtracted from the stamps, and an edge whose clock read was itself stalled
   is dropped (`pps_latency_dropped`).
-- Those floors are the fixed path, so a boot saves them in NVS (namespace `pps`)
-  and the next one starts from them instead of relearning: `pps_floor_seeded`,
-  `pps_floor_writes`, `pps_floor_stored_*` (what NVS holds as far as this boot
-  knows), `pps_floor_seed_*` (what it was seeded with) and `pps_floor_seen_*`
-  (what this boot reaches on its own).
-- A floor is saved only once a few edges have come within 200 ns of it and it
-  beats what NVS holds by 50 ns, at most once every ten minutes, so one lucky
-  capture cannot become the floor every later boot is seeded with. A boot whose
-  best stays 2 µs above the seed warns that it may be stale rather than
-  adjusting silently.
+- Those floors are the fixed path, so a boot saves them in NVS (namespace `pps`).
+The next boot starts from them instead of relearning. The counters are
+`pps_floor_seeded`, `pps_floor_writes`, and four groups:
+
+  - `pps_floor_stored_*`: what NVS holds, as far as this boot knows
+  - `pps_floor_seed_*`: what it was seeded with
+  - `pps_floor_seen_*`: what this boot reaches on its own
+- A floor is saved only when three things hold. A few edges must have come within
+200 ns of it. It must beat what NVS holds by 50 ns. Ten minutes must have passed
+since the last write. One lucky capture therefore cannot become the floor every
+  later boot is seeded with. A boot whose best stays 2 µs above the seed warns
+  that it may be stale, rather than adjusting silently.
 - The 1588 counter is reached over MDIO. `pps_phc_floor_ns` is about 4.6 µs and
   the read about 0.9 µs, so the whole handler floors at `pps_latency_min_ns`,
   about 7.4 µs. Late edges, 4–7 µs over the floor, came within 0.2–1.2 µs of
   the fit with this, against 3–10 µs without it.
 - Between edges the anchor is extended on the rate-steered 1588 counter.
 - The arrival stamp is hardware. The EMAC's 1588 counter stamps the frame as the
-  DMA receives it, so neither the scheduler nor the stack is in it. Served time
-  runs on the same counter offset by the anchor (`utc − anchorPhc`), so a
-  hardware stamp does need that one conversion, and `NtpServer::serveLoop()`
-  makes it per packet from the anchor rather than by reading two clocks.
+  DMA receives it, so neither the scheduler nor the stack is in it.
+
+  Served time runs on the same counter, offset by the anchor (`utc − anchorPhc`).
+  A hardware stamp therefore does need that one conversion. `NtpServer::serveLoop()`
+  makes it per packet, from the anchor, rather than by reading two clocks.
 - The transmit stamp in the packet is still software. It has to be written
   before the frame leaves, and this unit cannot insert a timestamp into a frame
   it is sending (one-step). The measured transmit stamp is kept and used, and that
@@ -853,16 +900,23 @@ individual edges.
   the GPS-UTC offset, and an announced leap sets LI in the last minute before it.
   The indicator is gated on the change type and the countdown, because the module
   reports a non-zero countdown even with nothing announced. Unlocked, LI is 3.
-- Root delay is 0, a local reference. Root dispersion is about 22 µs at the
-  edge: 15 µs from the serving path (what our own stamping path is worth before
-  a client has measured the route, and a client that sees a worse one raises it
-  by half its range), 5 µs for the pulse's offset while TIM-TP is silent in fixed
-  mode, the 2 µs interrupt-latency allowance, half the receiver's quantisation
-  error, a microsecond of wander for a one-second-old edge, and the fit jitter.
+- Root delay is 0, because the reference is local. Root dispersion is about
+  22 µs at the edge. It adds up from:
+
+  - 15 µs for the serving path: what our own stamping is worth before a client
+    has measured the route. A client that sees a worse path raises this by half
+    its range.
+  - 5 µs for the pulse's offset while TIM-TP is silent in fixed mode.
+  - 2 µs of interrupt-latency allowance.
+  - Half the receiver's quantisation error.
+  - 1 µs of wander for a one-second-old edge.
+  - The fit jitter.
+
   It grows 1 µs per second of holdover, so the 400 µs demotion lands about six
-  minutes in. `/healthz` reports it before 16.16 rounding. It is a bound, not an
-  accuracy. `docs/metrology-plan.md` says what would have to be measured to call
-  it a budget.
+  minutes in. `/healthz` reports it before 16.16 rounding.
+
+  It is a bound, not an accuracy. `docs/metrology-plan.md` says what would have
+  to be measured before it could be called a budget.
 
 ## Serving NTP
 
@@ -885,8 +939,8 @@ reference, and under-claiming is the safe error.
 On the wire:
 
 - **Answers mode 3 only, version 3 or 4, and replies in the request's version.**
-  A mode 4 packet (another server), mode 1, version 2, or anything under 48
-  bytes gets silence.
+Everything else gets silence: a mode 4 packet (another server), mode 1,
+version 2, or anything under 48 bytes.
 - **Always 48 bytes out, never more than came in.** No MAC, no extension fields
   echoed.
 - **Replies go out as raw frames**, built here, so the transmit stamp comes from
@@ -896,11 +950,10 @@ On the wire:
 - **Origin timestamp is the client's transmit field byte for byte**, including
   an all-zero one.
 - **Precision −20**, about 1 µs.
-- **refid** is the upstream's IPv4 address at stratum 3, or a stable FNV-1a of
-  the name when the upstream is a hostname (lwIP does not expose the resolved
-  bytes for RFC 5905's MD5). At stratum 1 it is `"GPS\0"`.
-- **Rate limit**: a 16-packet burst per source address (a few `sntp` runs), then
-  one request per 2 s, then one `RATE` kiss-o'-death per second, then silence.
+- **refid** is the upstream's IPv4 address at stratum 3. When the upstream is a hostname, it is a stable FNV-1a of the name. lwIP does
+not expose the resolved bytes that RFC 5905's MD5 would need. At stratum 1 it is `"GPS\0"`.
+- **Rate limit**: a 16-packet burst per source address (a few `sntp` runs). Then
+one request per 2 s. Then one `RATE` kiss-o'-death per second. Then silence.
   Eight addresses are remembered.
 - **Log**: one line at start-up and one for the first request. The per-minute
   counts are at debug level.
@@ -911,11 +964,11 @@ Not included: NTS, and broadcast or multicast.
 
 An interleaved request carries the previous reply's receive timestamp as its
 origin, and the reply carries that exchange's transmit timestamp as the MAC
-measured it. Use it. A basic reply's transmit field is written before the frame
-leaves, and on a test client that showed as an 85 µs bias that `xleave` removed.
+measured it. Use it. A basic reply's transmit field is written before the frame leaves. On a test
+client that showed as an 85 µs bias, which `xleave` removed.
 
-Replies that fall back to `sendto()` (no hardware transmit stamp) have their
-transmit stamp moved later by `ntp_tx_lag_us`, the median duration of a
+Replies that fall back to `sendto()` have no hardware transmit stamp. Their
+transmit stamp is moved later by `ntp_tx_lag_us`: the median duration of a
 `sendto()` to the device's own address, probed every 5 s. It is a lower bound,
 since the driver and wire come after the call. `ntp_tx_corrected` counts the
 replies it was added to, and is 0 while every frame gets a hardware stamp, which
@@ -955,10 +1008,10 @@ $ chronyd -Q 'server <box> iburst'    # as root
 `xleave`, leaves `prefer` off so a bad answer can be outvoted, and keeps
 internet sources below it.
 
-`tools/ntp_test.py <ip> [ipv6]` answers what is actually on the wire, including
-packets a real client never sends: mode 4, mode 1, vn 2 and truncated requests
-that must get silence, the origin echo, IPv6, and a burst that trips the
-limiter.
+`tools/ntp_test.py <ip> [ipv6]` reports what is actually on the wire. It also
+sends packets a real client never sends: mode 4, mode 1, vn 2 and truncated
+requests that must get silence. It checks the origin echo, IPv6, and a burst that
+trips the limiter.
 
 On `/healthz`, `ntp_requests` climbs by one for every datagram that arrived:
 answered, KoD, dropped and mode 6 all count. `ntp_answered` is only the replies.
@@ -1012,14 +1065,14 @@ no takeover, no unicast negotiation, no authentication. Delay_Resp is sent to th
 requester's MAC rather than multicast. A slave reports and does not steer
 `CLOCK_REALTIME`. The receiver still owns the clock.
 
-The PHC starts from the system clock, is rate-steered by the servo, and has its
-phase walked onto the PPS edge with a rate bias (`phc_phase_ns`,
-`phc_phase_filt_ns`, `phc_slew_ppb`), stepped only past 1 ms (`phc_steps`).
+The PHC starts from the system clock and is rate-steered by the servo. Its phase
+is walked onto the PPS edge with a rate bias (`phc_phase_ns`,
+`phc_phase_filt_ns`, `phc_slew_ppb`). Only a phase past 1 ms is stepped
+(`phc_steps`).
 
 **Only frames whose stamp is used ask for a transmit stamp**: the Sync, a slave's
-Delay_Req, and NTP replies to clients that may be interleaved. The driver
-otherwise sets the descriptor's timestamp bit on every frame, and a stamp written
-back into a descriptor the next frame already owns corrupted the ring. The bit is
+Delay_Req, and NTP replies to clients that may be interleaved. The driver otherwise sets the descriptor's timestamp bit on every frame. A stamp
+written back into a descriptor the next frame already owns corrupted the ring. The bit is
 cleared at start-up and set around those frames under a mutex. A stamp more than
 a second from the counter is refused. A Sync without one still gets a Follow_Up,
 built from the counter read just before sending.
@@ -1100,9 +1153,9 @@ $ ping6 -c 3 -I en0 fe80::200:5eff:fe00:5301
 `curl` needs `-g`, because brackets are glob characters, and the zone spelled
 `%25`. The link-local works only from its own segment.
 
-Not included, deliberately: DHCPv6, because SLAAC covers a board that wants one
-routable address, and an IPv6 upstream for the clock, because lwIP's SNTP client
-resolves A records only and option 42 is an IPv4 list. `dhcp` and `static` stay
+Two things are deliberately not included. DHCPv6, because SLAAC covers a board
+that wants one routable address. An IPv6 upstream for the clock, because lwIP's
+SNTP client resolves A records only, and option 42 is an IPv4 list. `dhcp` and `static` stay
 on IPv4. `ntpServer` stores an IPv6 literal but logs that it cannot sync from it.
 The responder has no such limit and answers IPv6 clients.
 
@@ -1129,8 +1182,8 @@ write means the image is still `PENDING_VERIFY`.
 What checks it:
 
 - **Payload.** A body whose magic byte is not an app image is rejected by the
-  first write, and the whole thing is verified at the end: chip id, checksum,
-  segment hashes. Both answer `400`, and a rejected body leaves the slot
+first write. The whole thing is verified at the end: chip id, checksum, segment
+hashes. Both answer `400`, and a rejected body leaves the slot
   untouched. A `Content-Length` that does not fit is `413`.
 - **Boot.** A new image is pending-verify, and is confirmed once it has been up
   and reachable (link and address) for two minutes. If it crashes first, the next
@@ -1183,9 +1236,8 @@ the box. See `viewer/README.md`.
   holdover window ending. If `gps_pps_suppressed_s` is present someone armed
   `/gps/pps`, and zero stands the edges back up.
 - **`rate_n` climbs but `rate_ppm` stays 0.** The fit needs 60 anchors, so that
-  is a boot under a minute old. If `rate_n` sits still, no anchors are being
-  paired: the PPS interrupt or the UBX frames are missing, and the holdover will
-  stay at three seconds.
+  is a boot under a minute old. If `rate_n` sits still, no anchors are being paired. The PPS interrupt or the
+UBX frames are missing, and the holdover will stay at three seconds.
 - **Zero satellites with a fix, `agc` pegged, `cn0_max` 0.** An open or unpowered
   feed, not a configuration fault. Check `V_ANT` on pin 1 and the connector.
 - **`RATE` kiss-o'-death replies.** The client is asking faster than one per 2 s
@@ -1280,17 +1332,17 @@ notes, the board's vendor page, a chrony client example, the metrology plan and
 ## Open items
 
 - The fixed part of the PPS interrupt latency, about 5.8 µs, is not calibrated
-  out. The fit absorbs it, so it does not move the served time, but it is a link
-  in the chain with no value of its own.
+  out. The fit absorbs it, so it does not move the served time. It is still a link in
+the chain with no value of its own.
 - Nothing independent measures the output yet. Every stability figure here is
   either the servo's own residual or an NTP client's offset, so the uncertainties
   are bounds rather than a budget. `docs/metrology-plan.md` is the plan for a
   second receiver into a time-interval counter and a published TDEV curve.
 - LI has only ever been 0 here. The next leap second is the test.
 
-`docs/metrology-plan.md` has the acceptance plan, the ladder each claim has to
-clear, and what an uncertainty budget would need to contain before the
-dispersion figures above could be called one.
+`docs/metrology-plan.md` has the acceptance plan and the ladder each claim has
+to clear. It also says what an uncertainty budget would need to contain before
+the dispersion figures above could be called one.
 
 ## Licence
 

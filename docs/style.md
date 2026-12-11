@@ -1,43 +1,66 @@
 # Documentation style
 
-How the docs in this repo are written. It is short on purpose: most of what
-makes technical prose hard to read is a small number of habits.
+How the docs in this repo are written. The rules are not ours. They are the
+measurable ones from two published guides, and `tools/doc_check.py` enforces
+them.
 
-## Voice
+## The references
 
-Say what the thing does, what it costs, and what breaks. Use plain sentences.
-One idea per sentence. If a sentence needs a comma and a dash to survive, it is
-two sentences.
+- [Google developer documentation style guide](https://developers.google.com/style/highlights).
+  The highlights page: second person, active voice, conditions before
+  instructions, sentence case headings, numbered lists for sequences, bulleted
+  lists for most other lists, serial commas.
+- [Paragraph structure](https://developers.google.com/style/paragraph-structure).
+  One idea per paragraph. Put the important thing first. The guide says a
+  paragraph over 5 or 6 sentences is usually carrying too much.
+- [Sentence structure](https://developers.google.com/style/sentence-structure).
+  Mention the condition before the instruction, so a reader can skip it.
+- [ASD-STE100 Simplified Technical English](https://www.asd-ste100.org), issue 5.
+  The numbers: 20 words maximum in a procedural sentence, 25 in a descriptive
+  one, one instruction per sentence, one meaning per word.
 
-Write for someone who has the board in front of them and is looking for the
-answer to one question. They are not reading it for pleasure.
+## The limits
 
-## Rules
+| Rule | Limit | Where it comes from |
+|---|---|---|
+| Sentence length | 25 words, aim for 15 | ASD-STE100 |
+| Instruction length | 20 words | ASD-STE100 |
+| Paragraph | one idea, 6 sentences at most | Google |
+| Em-dashes | none | house rule, from having overused them |
+| Semicolons | none | Google, and the same reason |
+| Headings | sentence case | Google |
 
-1. **No em-dashes.** A full stop, or a comma, or a colon. If none of those
-   works, the sentence is wrong.
-2. **No semicolons.** Split it.
-3. **One paragraph, one point.** Four lines is the limit. A fifth line means a
-   second paragraph.
-4. **No rhetorical closers.** "Which is the point", "that is what makes it a
+## Checker
+
+```console
+$ ./tools/doc_check.py            # report per file
+$ ./tools/doc_check.py --strict   # exit 1 if anything is over a limit
+```
+
+It reads `README.md` and `docs/*.md`. Code fences and table rows are skipped,
+and each list item and heading counts as its own unit. It reports long
+sentences, long paragraphs, em-dashes and semicolons.
+
+## Rules that need a reader, not a script
+
+1. **Write the sentence you mean.** The failure this repo kept producing was a
+   verb doing no work: "it carries the HTTP surface", "the PPS line gives the
+   top of the second". If a verb could be replaced by *has* or *is*, write *has*
+   or *is*.
+2. **Name the thing that acts.** Not "the gate decides" but "the lock gate
+   returns stratum 16".
+3. **No rhetorical closers.** "Which is the point", "that is what makes it a
    clock", "and two of them were bugs first" all go. End on the fact.
-5. **Name the thing that acts.** Not "the gate decides" or "the box wants" but
-   "the lock gate returns stratum 16", "the servo fits the rate".
-6. **Numbers carry units and a source.** `30 ppm`, measured on this board.
-   `400 µs`, from the code rather than measured. If the source is not known,
-   say so.
-7. **Present tense for what it does.** Past tense only for something that
-   happened once.
-8. **Tables and code blocks over prose** for anything with more than three
-   items, more than three steps, or exact syntax.
-9. **Link, do not repeat.** A fact belongs in one section. Other sections link
-   to it.
-10. **Say what breaks.** A section that only says what works has not said
-    enough.
+4. **Numbers carry units and a source.** 30 ppm, measured on this board. 400 µs,
+   from the code rather than measured. If the source is unknown, say so.
+5. **Say what breaks.** A section that only says what works has not said enough.
+6. **Tables over prose** for anything with more than three items or exact
+   syntax. A colon followed by four clauses is a list that has not been written
+   as one.
 
 ## Page template
 
-For a README, in this order. Skip a section rather than invent content for it.
+In this order. Skip a section rather than invent content for it.
 
     # name
     One paragraph: what it is, what it is made of, what it serves.
@@ -72,12 +95,9 @@ For a README, in this order. Skip a section rather than invent content for it.
     ## Layout
     Where the code is.
 
-For a single feature, the same shape smaller: what it does, how to check it,
-the knobs, the limits, the failure modes.
-
 ## Before committing a doc change
 
-- Read it aloud. If a sentence has no place to pause, split it.
-- Search for `—`, `;`, `which is`, `that is what`, `just`, `simply`, `note that`.
-  Each one is either removable or a sign the sentence is doing two jobs.
-- Check every number still has its unit and its source.
+- `./tools/doc_check.py` and fix what it reports.
+- Read it out loud. If a sentence has no place to pause, split it.
+- Search for `—`, `;`, `carries`, `gives`, `is what`, `which is what`. Each is
+  either removable or a sign the sentence is doing two jobs.
