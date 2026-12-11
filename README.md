@@ -857,51 +857,57 @@ pushed. They trace that figure's history, not the spread of individual edges.
 
 - The edge is stamped in the interrupt handler, with the variable part of the
   interrupt latency measured and removed (below). The stamp is the systimer's
-  count, 62.5 ns, not `esp_timer`'s microseconds. Reading the same counter a step finer took the fit residual from about 293 ns
-rms to 48–72 ns rms. The worst case went from 568 ns to 139–176 ns. Both over
-four windows (2026-11-23). The first pair is what uniform truncation to a microsecond
-predicts.
-- That interrupt has core 1 to itself. Every task, and so every other driver interrupt, is on core 0. A masked stretch
-in the network stack or the heap therefore cannot hold the edge off. IDF's tick, idle task and flash-write parking still
-  run on core 1. `tasks` and `intr` on the console show who is where.
+  count, 62.5 ns, not `esp_timer`'s microseconds.
+
+  Reading the same counter a step finer took the fit residual from about 293 ns
+  rms to 48-72 ns rms. The worst case went from 568 ns to 139-176 ns. Both over
+  four windows (2026-11-23). The first pair is what uniform truncation to a
+  microsecond predicts.
+- That interrupt has core 1 to itself. Every task, and so every other driver
+  interrupt, is on core 0. A masked stretch in the network stack or the heap
+  therefore cannot hold the edge off. IDF's tick, idle task and flash-write
+  parking still run on core 1. `tasks` and `intr` on the console show who is
+  where.
 - A GPTimer capture, latched by the edge through the ETM, is read beside each
   clock read in the handler. The fixed path to the systimer stamp
   (`pps_stamp_floor_ns`, about 2.7 µs) is absorbed by the fit. The excess over it
   is subtracted from the stamps, and an edge whose clock read was itself stalled
   is dropped (`pps_latency_dropped`).
-- Those floors are the fixed path, so a boot saves them in NVS (namespace `pps`).
-The next boot starts from them instead of relearning. The counters are
-`pps_floor_seeded`, `pps_floor_writes`, and four groups:
+- The floors measure the fixed part of the path. The firmware saves them to
+  NVS (namespace `pps`), and the next boot starts from them instead of
+  relearning. The counters are `pps_floor_seeded`, `pps_floor_writes`, and
+  three groups:
 
   - `pps_floor_stored_*`: what NVS holds, as far as this boot knows
   - `pps_floor_seed_*`: what it was seeded with
   - `pps_floor_seen_*`: what this boot reaches on its own
 - A floor is saved only when three things hold. A few edges must have come within
-200 ns of it. It must beat what NVS holds by 50 ns. Ten minutes must have passed
-since the last write. One lucky capture therefore cannot become the floor every
-  later boot is seeded with. A boot whose best stays 2 µs above the seed warns
-  that it may be stale, rather than adjusting silently.
+  200 ns of it. It must beat what NVS holds by 50 ns. Ten minutes must have
+  passed since the last write. One lucky capture therefore cannot become the
+  floor every later boot is seeded with. A boot whose best stays 2 µs above the
+  seed warns that it may be stale, rather than adjusting silently.
 - The 1588 counter is reached over MDIO. `pps_phc_floor_ns` is about 4.6 µs and
   the read about 0.9 µs, so the whole handler floors at `pps_latency_min_ns`,
-  about 7.4 µs. Late edges, 4–7 µs over the floor, came within 0.2–1.2 µs of
-  the fit with this, against 3–10 µs without it.
+  about 7.4 µs. Late edges, 4–7 µs over the floor, came within 0.2–1.2 µs of the
+  fit with this, against 3–10 µs without it.
 - Between edges the anchor is extended on the rate-steered 1588 counter.
 - The arrival stamp is hardware. The EMAC's 1588 counter stamps the frame as the
   DMA receives it, so neither the scheduler nor the stack is in it.
 
   Served time runs on the same counter, offset by the anchor (`utc − anchorPhc`).
-  A hardware stamp therefore does need that one conversion. `NtpServer::serveLoop()`
-  makes it per packet, from the anchor, rather than by reading two clocks.
+  A hardware stamp therefore does need that one conversion.
+  `NtpServer::serveLoop()` makes it per packet, from the anchor, rather than by
+  reading two clocks.
 - The transmit stamp in the packet is still software. It has to be written
   before the frame leaves, and this unit cannot insert a timestamp into a frame
-  it is sending (one-step). The measured transmit stamp is kept and used, and that
-  is what an interleaved client gets back.
+  it is sending (one-step). The measured transmit stamp is kept and used, and
+  that is what an interleaved client gets back.
 - Leap seconds come from the receiver, not from a constant. `NAV-TIMELS` carries
   the GPS-UTC offset, and an announced leap sets LI in the last minute before it.
   The indicator is gated on the change type and the countdown, because the module
   reports a non-zero countdown even with nothing announced. Unlocked, LI is 3.
-- Root delay is 0, because the reference is local. Root dispersion is about
-  22 µs at the edge. It adds up from:
+- Root delay is 0, because the reference is local. Root dispersion is about 22 µs
+  at the edge. It adds up from:
 
   - 15 µs for the serving path: what our own stamping is worth before a client
     has measured the route. A client that sees a worse path raises this by half
