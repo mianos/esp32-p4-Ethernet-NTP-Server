@@ -246,7 +246,11 @@ int8_t GpsTime::sendTp5()
      * it. */
     unsigned long asked = 0;
     text::getList(Settings::instance().antDelayNs(), ',', asked);
-    const auto cableNs = static_cast<int32_t>(asked > 200000 ? 200000 : asked);
+    /* antCableDelay is I2 at offset 4 and rfGroupDelay is I2 at 6: writing an
+     * int32 there put the high half over rfGroupDelay, so 50000 ns stored
+     * -15536 ns (a pulse moved the wrong way) and 100000 ns also set a group
+     * delay of 1 ns. Clamped to what the field holds. */
+    const auto cableNs = static_cast<int16_t>(asked > 32767 ? 32767 : asked);
     /* User delay, i4 ns at offset 24, kept apart from the cable delay. */
     long userAsked = 0;
     text::getList(Settings::instance().gpsUserDelayNs(), ',', userAsked);
@@ -258,10 +262,15 @@ int8_t GpsTime::sendTp5()
     text::putLe(tp5 + 4, cableNs);
     /* Period in us, since isFreq (bit 3) is clear. */
     const uint32_t kOneHzUs = m_periodUs;
-    /* Pulse width as a fraction of the period in 2^-32 units; 100 ms default. */
-    const uint32_t ratio =
-        m_pulseMs >= 1000 ? 4294967295u
-                          : static_cast<uint32_t>((static_cast<uint64_t>(m_pulseMs) << 32) / 1000);
+    /* Pulse width as a fraction of the *configured period* in 2^-32 units. It
+     * was divided by 1000, i.e. encoded the fraction of one second: with a
+     * period of 2 s and a 100 ms pulse the receiver got 0.1 of 2 s (200 ms),
+     * and with 10 s it got a 1 s pulse. */
+    const uint32_t periodUs = m_periodUs != 0 ? m_periodUs : 1000000u;
+    const uint64_t scaled   = (static_cast<uint64_t>(m_pulseMs) << 32) * 1000ull;
+    const uint32_t ratio    = m_pulseMs >= 1000 || scaled / periodUs > 0xFFFFFFFFull
+                                  ? 0xFFFFFFFFu
+                                  : static_cast<uint32_t>(scaled / periodUs);
     const uint32_t kRatio10 = ratio;
     text::putLe(tp5 + 8, kOneHzUs);
     text::putLe(tp5 + 12, kOneHzUs);
@@ -568,9 +577,11 @@ void GpsTime::adoptFixedPosition(long long x, long long y, long long z, unsigned
     for (int i = 0; i < 3; ++i) {
         m_fixedMean[i] = static_cast<int32_t>(i == 0 ? x : i == 1 ? y : z);
     }
-    /* Older records stored the variance (mm^2); no valid accuracy exceeds
-     * 60 m, so larger values are converted. */
-    m_fixedAcc      = acc > 60000 ? isqrt(static_cast<uint32_t>(std::min(acc, 0xFFFFFFFFul))) : acc;
+    /* Already an accuracy in mm: fixpos::parse() converts a legacy variance,
+     * and this was converting its answer a second time. A 4e9 mm^2 record
+     * became 251 mm instead of 63 m, so the hold sent to CFG-TMODE2 claimed a
+     * position ~250x better than the survey did. */
+    m_fixedAcc      = acc;
     m_fixedValid    = true;
     m_holdWanted    = true;
     m_holdValidated = validated;

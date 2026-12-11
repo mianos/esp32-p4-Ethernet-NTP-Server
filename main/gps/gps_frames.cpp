@@ -171,12 +171,13 @@ void GpsTime::onMonIo(const ubx::Frame &f)
 void GpsTime::onMonRxbuf(const ubx::Frame &f)
 {
     constexpr std::size_t kPort = 1;
-    if (f.len < 12 + 2 * kPort + 2) {
+    /* pending u2[6] (0..11), usage u1[6] (12..17), peakUsage u1[6] (18..23). */
+    if (f.len < 18 + 6) {
         return;
     }
     portENTER_CRITICAL(&m_mux);
     m_rbufPending = f.u2(2 * kPort);
-    m_rbufPeak    = f.u8(12 + kPort);
+    m_rbufPeak    = f.u8(18 + kPort);
     portEXIT_CRITICAL(&m_mux);
 }
 
@@ -185,12 +186,13 @@ void GpsTime::onMonRxbuf(const ubx::Frame &f)
 void GpsTime::onMonTxbuf(const ubx::Frame &f)
 {
     constexpr std::size_t kPort = 1;
-    if (f.len < 12 + 2 * kPort + 3) {
+    /* Same layout, and errors is a single octet at 26. */
+    if (f.len < 27) {
         return;
     }
     portENTER_CRITICAL(&m_mux);
     m_tbufPending = f.u2(2 * kPort);
-    m_tbufPeak    = f.u8(12 + kPort);
+    m_tbufPeak    = f.u8(18 + kPort);
     m_tbufErrors  = f.u8(26);
     portEXIT_CRITICAL(&m_mux);
 }
@@ -558,14 +560,20 @@ void GpsTime::onCfgTp5(const ubx::Frame &f)
     const int16_t  cable = static_cast<int16_t>(f.u2(4));
     const int32_t  user  = f.i4(24);
     const uint32_t flags = f.u4(28);
-    if (cable == m_tp5CableNs && user == m_tp5UserNs && flags == m_tp5Flags) {
+    const uint32_t period = f.u4(8);
+    const uint32_t ratio  = f.u4(16);
+    /* Period and ratio are part of the state: leaving them out of this test
+     * kept a period-only change (POST /gps/bench) invisible, so /healthz
+     * reported the old period for the rest of the boot. */
+    if (cable == m_tp5CableNs && user == m_tp5UserNs && flags == m_tp5Flags &&
+        period == m_tp5Period && ratio == m_tp5Ratio) {
         return;
     }
     m_tp5CableNs = cable;
     m_tp5UserNs  = user;
     m_tp5Flags   = flags;
-    m_tp5Period  = f.u4(8);
-    m_tp5Ratio   = f.u4(16);
+    m_tp5Period  = period;
+    m_tp5Ratio   = ratio;
     ESP_LOGW(TAG, "CFG-TP5 reads back: cable %d ns, user delay %ld ns, flags 0x%08lx",
              static_cast<int>(cable), static_cast<long>(user), static_cast<unsigned long>(flags));
 }

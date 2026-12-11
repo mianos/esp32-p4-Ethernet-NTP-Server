@@ -249,9 +249,11 @@ void GpsTime::applyBiasRequest()
         const bool on    = m_biasReq == 1;
         const bool wasOn = m_antBiasOn;
         m_biasReq        = -1;
-        /* Supply control bit on or off; short/open detection and
-         * power-down-on-short stay set either way. */
-        const uint8_t cfg[4] = {static_cast<uint8_t>(on ? 0x0F : 0x0E), 0, 0, 0};
+        /* Supply control bit on or off, with the same word configureModule()
+         * sends: bit 2 (OCD) is the one this receiver NAKs the whole message
+         * for, so setting it here meant the request was always refused and the
+         * module never changed -- only the local GPIO did. */
+        const uint8_t cfg[4] = {static_cast<uint8_t>(on ? 0x0B : 0x0A), 0x00, 20, 27};
         const int8_t  br     = sendAndWait(0x06, 0x13, cfg, sizeof(cfg));
         /* The pin does the switching. */
         m_antLatched   = false;
