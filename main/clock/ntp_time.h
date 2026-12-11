@@ -87,6 +87,9 @@ private:
 
     esp_err_t start(Settings::TimeSource source, const std::string &server);
     void      stop();
+    /* stop() without the lock: applySettings() already holds it, and the
+     * mutex is not recursive. */
+    void stopLocked();
 
     /* The server and mechanism a fallback would use. */
     Settings::TimeSource fallbackSource(std::string &server) const;
@@ -112,8 +115,9 @@ private:
     std::atomic<Settings::TimeSource> m_source{Settings::TimeSource::Off};
     std::atomic<bool>                 m_running{false};
     mutable SemaphoreHandle_t m_serverLock = xSemaphoreCreateMutex();
-    /* Serialises start() and stop(), called from the HTTP and GPS tasks;
-     * esp_netif_sntp_init() fails over a running client. */
+    /* Serialises start(), stop() and onGotIp(), which run on the HTTP, GPS and
+     * event tasks; esp_netif_sntp_init() fails over a running client and
+     * esp_netif_sntp_deinit() frees one another task may be about to start. */
     mutable SemaphoreHandle_t m_switchLock = xSemaphoreCreateMutex();
     std::string               m_server; /* guarded by m_serverLock */
     char                      m_lwipServer[kMaxServerName] = {};

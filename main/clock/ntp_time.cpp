@@ -70,23 +70,28 @@ namespace {
 /* RAII around a FreeRTOS mutex; std::mutex pulls in std::system_error (5 KB). */
 class MutexLock {
 public:
-    explicit MutexLock(SemaphoreHandle_t sem) : m_sem(sem)
+    /* `wait` bounds how long the caller will block; held() says whether the
+     * lock was taken, so a caller that can do without it may carry on. */
+    explicit MutexLock(SemaphoreHandle_t sem, TickType_t wait = portMAX_DELAY) : m_sem(sem)
     {
         if (m_sem != nullptr) {
-            xSemaphoreTake(m_sem, portMAX_DELAY);
+            m_held = xSemaphoreTake(m_sem, wait) == pdTRUE;
         }
     }
     ~MutexLock()
     {
-        if (m_sem != nullptr) {
+        if (m_sem != nullptr && m_held) {
             xSemaphoreGive(m_sem);
         }
     }
     MutexLock(const MutexLock &)            = delete;
     MutexLock &operator=(const MutexLock &) = delete;
 
+    bool held() const { return m_sem == nullptr || m_held; }
+
 private:
     SemaphoreHandle_t m_sem;
+    bool              m_held = false;
 };
 }  // namespace
 
@@ -178,7 +183,7 @@ esp_err_t NtpTime::applySettings()
         return ESP_OK;
     }
 
-    stop();
+    stopLocked();
     return start(wanted, server);
 }
 
@@ -304,6 +309,12 @@ esp_err_t NtpTime::start(Settings::TimeSource source, const std::string &server)
 
 void NtpTime::stop()
 {
+    MutexLock lock(m_switchLock);
+    stopLocked();
+}
+
+void NtpTime::stopLocked()
+{
     if (m_running.load(std::memory_order_relaxed)) {
         esp_netif_sntp_deinit();
         m_running.store(false, std::memory_order_relaxed);
@@ -316,6 +327,16 @@ void NtpTime::stop()
 
 void NtpTime::onGotIp()
 {
+    /* The same lock start() and stop() take, so a lease landing during a
+     * timeSource change cannot start a client that stop() is deinitialising.
+     * Bounded: syncNow() holds this across a poll wait, and the event task must
+     * not stall behind it -- the next renewal restarts the poll. */
+    MutexLock lock(m_switchLock, pdMS_TO_TICKS(500));
+    if (!lock.held()) {
+        ESP_LOGW(TAG, "lease seen while a time-source switch is running: not restarting");
+        return;
+    }
+
     /* Read the leased server now, while lwIP's table is current, even if no
      * client is running yet. */
     const Settings::TimeSource wanted = Settings::instance().timeSource();
