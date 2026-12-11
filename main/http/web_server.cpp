@@ -301,7 +301,7 @@ esp_err_t NtpWebServer::auth_post_handler(httpd_req_t *req)
         return sendJsonError(req, 400, "token must be 1..64 printable characters without spaces");
     }
     if (!auth.set(token)) {
-        return sendJsonError(req, 500, "could not store the token in NVS");
+        return sendJsonError(req, 500, "could not store the token to NVS");
     }
 
     ESP_LOGW(TAG, "POST /auth from %s: token %s (%u characters)", callerAddress(req).c_str(),
