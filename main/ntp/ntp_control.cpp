@@ -150,7 +150,7 @@ void stamp(Writer &w, const char *name, time_t when)
     if (when == 0) {
         return;
     }
-    /* PRIx32 rather than %x: uint32_t is `unsigned long` here, and %x takes
+    /* PRIx32 rather than %x: uint32_t is `unsigned long` here, and %x expects
      * an `unsigned int`, which only looked right because they are both 32
      * bits. */
     w.pair(name, "0x%08" PRIx32 ".%08" PRIx32, static_cast<uint32_t>(when) + kNtpUnixDelta,
@@ -363,7 +363,7 @@ size_t buildControlReply(uint8_t *out, size_t cap, const uint8_t *req, size_t le
     }
 
     /* The association gets the peer status word and the system the system
-     * word; ntpq takes the selection character from the peer word. */
+     * word; ntpq reads the selection character from the peer word. */
     const uint8_t peerFlags =
         facts.locked ? static_cast<uint8_t>(kPstConfig | kPstReach | kSelSysPeer) : kPstConfig;
     const uint16_t peerStatus = static_cast<uint16_t>(static_cast<uint16_t>(peerFlags) << 8);

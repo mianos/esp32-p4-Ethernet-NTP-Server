@@ -41,7 +41,7 @@ inline bool parse(std::string_view text, Hold &out)
     long long     z   = 0;
     unsigned long acc = 0;
     unsigned long val = 0;
-    /* x,y,z,acc[,validated]; the four-field form is unvalidated. getList takes
+    /* x,y,z,acc[,validated]; the four-field form is unvalidated. getList reads
      * exactly the fields it is given, so six are refused by both calls. */
     const bool five = text::getList(text, ',', x, y, z, acc, val);
     if (!five && !text::getList(text, ',', x, y, z, acc)) {

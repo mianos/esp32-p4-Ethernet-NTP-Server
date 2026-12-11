@@ -158,8 +158,8 @@ void GpsTime::applyBaudRequest(const int64_t nowUs)
             m_baudRevertAtUs    = esp_timer_get_time() + 4 * kFrameSilenceUs;
             m_baudRevertPending = true;
             uart_wait_tx_done(kUart, pdMS_TO_TICKS(50));
-            /* This module does not ACK CFG-PRT even when it takes, so only a
-             * NAK stops the change. */
+            /* This module does not ACK CFG-PRT even when it accepts the
+             * change, so only a NAK stops it. */
             const int8_t prt = sendCfgPrt(want);
             if (prt == 0) {
                 ESP_LOGW(TAG, "CFG-PRT rejected: rate unchanged");

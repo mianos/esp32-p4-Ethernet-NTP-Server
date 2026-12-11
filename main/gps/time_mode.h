@@ -17,7 +17,7 @@
  * The offsets are the message's: mode, then the ECEF position at 4 in
  * centimetres, the accuracy at 16, and the survey's limits at 20 (minimum
  * duration, s) and 24 (accuracy limit). The flags stay zero: ECEF, not LLA.
- * The trailing reserved bytes are not sent; the receiver takes the shorter
+ * The trailing reserved bytes are not sent; the receiver accepts the shorter
  * frame.
  *
  * Both accuracy figures go out as the plain millimetre number, as they always

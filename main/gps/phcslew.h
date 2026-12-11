@@ -47,7 +47,7 @@ constexpr int32_t kSlewSeconds = 5;
 /* Caps the rate excursion while a large phase is walked out. */
 constexpr int32_t kMaxBiasPpb = 20000; /* 20 ppm */
 
-/* Fraction of each new reading that Filter takes: a quarter, which damps an
+/* The weight Filter gives each new reading: a quarter, which damps an
  * alternating scatter sevenfold. */
 constexpr int kFilterShift = 2;
 

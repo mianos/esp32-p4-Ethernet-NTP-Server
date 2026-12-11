@@ -626,7 +626,7 @@ esp_err_t NtpServer::begin()
     }
 
 #if CONFIG_LWIP_IPV6
-    /* One AF_INET6 socket with v6only off takes IPv4 as v4-mapped addresses. */
+    /* One AF_INET6 socket with v6only off accepts IPv4 as v4-mapped addresses. */
     const int family = AF_INET6;
 #else
     const int family = AF_INET;

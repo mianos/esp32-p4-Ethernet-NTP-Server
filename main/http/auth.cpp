@@ -145,8 +145,8 @@ void ApiAuth::begin()
     nvs_handle_t handle = 0;
     esp_err_t    err    = nvs_open(kNvsNamespace, NVS_READONLY, &handle);
     if (err == ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "no API token: writes and GET /logs, /coredump take any caller; "
-                      "set one with `token set <value>` or POST /auth");
+        ESP_LOGW(TAG, "no API token: any caller can write, and can read the log and "
+                      "the last panic. Set one with `token set <value>` or POST /auth");
         return;
     }
     if (err != ESP_OK) {
@@ -166,8 +166,8 @@ void ApiAuth::begin()
     nvs_close(handle);
 
     if (m_token.empty()) {
-        ESP_LOGW(TAG, "no API token: writes and GET /logs, /coredump take any caller; "
-                      "set one with `token set <value>` or POST /auth");
+        ESP_LOGW(TAG, "no API token: any caller can write, and can read the log and "
+                      "the last panic. Set one with `token set <value>` or POST /auth");
     } else {
         ESP_LOGI(TAG, "API token set (%u characters): writes need X-Auth-Token",
                  static_cast<unsigned>(m_token.size()));

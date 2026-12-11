@@ -305,7 +305,7 @@ same antenna position, without anyone driving out to survey it again.
 
 ## Configuration
 
-`/config` takes and returns a flat JSON object. Values are strings. Unknown keys
+`/config` accepts and returns a flat JSON object. Values are strings. Unknown keys
 are ignored, so an older or newer client will not break it. Everything is stored
 in NVS and survives a reboot.
 

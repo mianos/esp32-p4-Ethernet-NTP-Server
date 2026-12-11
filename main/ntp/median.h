@@ -23,7 +23,7 @@ inline void sort(int64_t *v, std::size_t n)
     }
 }
 
-/* The median of an already-sorted array. `upper` takes the later element of an
+/* The median of an already-sorted array. `upper` selects the later element of an
  * even count and `lower` the earlier one; a caller that cares must say which. */
 inline int64_t middle(const int64_t *sorted, std::size_t n, bool upper)
 {

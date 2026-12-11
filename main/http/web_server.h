@@ -54,6 +54,9 @@ private:
      * stranger. Reads of state are Open. */
     enum class Access {
         Open,
+        /* Needs the token once one is set. /auth is the only route: it is how
+         * the first token gets set, so it cannot demand one. */
+        TokenOptional,
         Token,
     };
 

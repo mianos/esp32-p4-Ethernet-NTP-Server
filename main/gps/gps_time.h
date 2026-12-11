@@ -270,7 +270,7 @@ public:
         double svinAccMm  = 0;
         double svinVarMm2 = 0;
         double svinObs    = 0;
-        /* Survey mean in ECEF cm, the unit CFG-TMODE2 takes; "action":"fix"
+        /* Survey mean in ECEF cm, the unit CFG-TMODE2 expects; "action":"fix"
          * stores exactly this. */
         int32_t svinMeanCm[3] = {};
         /* The survey's requested duration and accuracy limit. */
@@ -602,7 +602,7 @@ private:
 
     /* How far the system clock is expected to have drifted since its last
      * correction, now. Nothing rate-corrects CLOCK_REALTIME, so this is the
-     * rate error that has built up; steer() takes it at each reading, beside
+     * rate error that has built up; steer() records it at each reading, beside
      * m_offsetNs, and the offset gate judges that reading against it. */
     int64_t slewLagNs() const;
     void slew(int64_t offsetNs);
@@ -635,7 +635,7 @@ private:
     }
 
     /* Guards the edge and anchor. A spinlock rather than atomic<int64_t>, which
-     * on RV32 goes through libatomic. The PPS interrupt takes this one, so a
+     * on RV32 goes through libatomic. The PPS interrupt acquires this one, so a
      * section holds stores and nothing else: no calls, no formatting. */
     mutable portMUX_TYPE m_mux = portMUX_INITIALIZER_UNLOCKED;
     /* The last edge, for the holdover and the dispersion growth. */

@@ -173,9 +173,9 @@ bool applyOne(const char *key, const std::string &value)
         return false;
     }
 
-    /* The same transaction POST /config takes: read back, apply, save, echo.
-     * Scoped, because afterChange() takes NtpTime's switch lock and the GPS task
-     * takes that before reading settings. */
+    /* The same steps as POST /config: read back, apply, save, echo. Scoped,
+     * because afterChange() acquires NtpTime's switch lock, and the GPS task
+     * holds that before it reads settings. */
     {
         Settings::Guard guard;
 
@@ -602,7 +602,7 @@ int cmdGps(void *, int argc, char **argv)
         }
         char      *end  = nullptr;
         const long mask = std::strtol(argv[2], &end, 16);
-        /* The same 7-bit mask HTTP takes. */
+        /* The same 7-bit mask HTTP uses. */
         if (end == argv[2] || *end != '\0' || mask <= 0 || mask > 0x7F) {
             std::printf("'%s' is not a hex mask, 1..7f\n", argv[2]);
             return 1;
@@ -668,7 +668,7 @@ esp_err_t console::start()
     s_ctx.link     = &EthernetLink::instance();
 
     esp_console_repl_config_t repl = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
-    repl.prompt                    = "ntp>";
+    repl.prompt                    = kPrompt;
     repl.max_cmdline_length        = 512;
     repl.task_stack_size = 6144;
     repl.task_core_id    = cores::kWork;
@@ -690,7 +690,7 @@ esp_err_t console::start()
     add("log", "UDP log sink", "[<ip> <port>]", cmdLog);
     add("status", "One screen: link, addressing, fix, serving", "", cmdStatus);
     add("logs", "Print the tail of the log kept in RAM", "[bytes]", cmdLogs);
-    add("token", "Show, set or clear the API token writes and /logs need", "[set <value> | clear]",
+    add("token", "Show, set or clear the API token that writes and the log need", "[set <value> | clear]",
         cmdToken);
     add("intr", "Which interrupt is on which core", "", cmdIntr);
     add("eth", "Link state, or restart the MAC", "[restart]", cmdEth);

@@ -193,7 +193,7 @@ void NtpWebServer::register_routes()
         {"/metrics",      HTTP_GET,  metrics_get_handler, Access::Open},
         {"/logs",         HTTP_GET,  logs_get_handler,    Access::Token},
         {"/auth",         HTTP_GET,  auth_get_handler,    Access::Open},
-        {"/auth",         HTTP_POST, auth_post_handler,   Access::Open},
+        {"/auth",         HTTP_POST, auth_post_handler,   Access::TokenOptional},
         {"/coredump",     HTTP_GET,  coredump_get_handler, Access::Token},
         {"/coredump",     HTTP_POST, coredump_post_handler, Access::Token},
         {"/config",       HTTP_GET,  config_get_handler,  Access::Open},
@@ -244,7 +244,9 @@ esp_err_t NtpWebServer::dispatch(httpd_req_t *req)
 
     /* From the static table at register_routes(); it cannot be null. */
     const Route *route = static_cast<const Route *>(req->user_ctx);
-    if (route->access == Access::Token && !authorized(req)) {
+    /* One check for every route. authorized() passes while no token is set, so
+     * `TokenOptional` is open until one exists and then needs it like the rest. */
+    if (route->access != Access::Open && !authorized(req)) {
         return ESP_FAIL; /* the 401 has been sent */
     }
     return route->handler(req);
@@ -284,14 +286,9 @@ esp_err_t NtpWebServer::auth_get_handler(httpd_req_t *req)
 esp_err_t NtpWebServer::auth_post_handler(httpd_req_t *req)
 {
     ApiAuth &auth = ApiAuth::instance();
-    /* While no token is set, this is the only way to set the first one, so it
-     * cannot itself demand the token; after that, changing or clearing it does.
-     * Both cases therefore end up requiring the current token, except the very
-     * first call from a trusted LAN. */
-    if (auth.required() && !authorized(req)) {
-        return ESP_FAIL;
-    }
-
+    /* The policy is the route table's: Access::TokenOptional means open while no
+     * token is set, so this handler can set the first one, and requiring the
+     * current token afterwards, so no network path can clear it without it. */
     JsonWrapper doc;
     if (!readJsonBodyTimed(req, doc)) {
         return ESP_FAIL;
@@ -557,9 +554,9 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
         json.AddItem("ntp_kod", static_cast<double>(counters.kod));
         json.AddItem("ntp_dropped", static_cast<double>(counters.dropped));
         json.AddItem("ntp_rate_per_min", counters.perMinute);
-        /* The software transmit lag, and how many replies it was added to. Only a
-         * reply sent through sendto() without a hardware stamp takes it, so the
-         * count stays 0 while every frame is stamped in hardware. */
+        /* The software transmit lag, and how many replies were sent with it
+         * added. Only a reply that goes out through sendto() without a hardware
+         * stamp gets it, so the count stays 0 while every frame is stamped. */
         json.AddItem("ntp_tx_lag_us", server.txLagUs());
         json.AddItem("ntp_tx_corrected", static_cast<double>(server.txCorrected()));
         json.AddItem("ntp_tx_scatter_us", server.txScatterUs());
@@ -1036,7 +1033,7 @@ esp_err_t NtpWebServer::gps_samples_get_handler(httpd_req_t *req)
     body += "]}";
 
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "cache-control", "no-store");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, body.c_str(), body.size());
 }
 
@@ -1470,7 +1467,7 @@ esp_err_t NtpWebServer::gps_info_get_handler(httpd_req_t *req)
         return sendJsonError(req, 500, "out of memory");
     }
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "cache-control", "no-store");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     const esp_err_t err = httpd_resp_send(req, text, HTTPD_RESP_USE_STRLEN);
     free(text);
     return err;
