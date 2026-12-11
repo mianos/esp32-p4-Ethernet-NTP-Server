@@ -89,7 +89,9 @@ private:
     esp_netif_t   *m_netif = nullptr;
     /* Written by the event handlers, read by the status task. */
     std::atomic<bool> m_haveIp{false};
-    /* Only ever touched from the event task, so a plain bool is enough. */
+    /* Not event-task-only, whatever this used to say: onAddressUp() runs it
+     * from applySettings() too (httpd, console), so the read-and-set below can
+     * be entered twice. */
     bool m_webStarted = false;
     /* Restart state; the rest is touched only by the holder of m_restarting. */
     std::atomic<bool> m_restarting{false};

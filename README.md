@@ -822,8 +822,9 @@ individual edges.
 - Between edges the anchor is extended on the rate-steered 1588 counter.
 - The arrival stamp is hardware. The EMAC's 1588 counter stamps the frame as the
   DMA receives it, so neither the scheduler nor the stack is in it, and the reply
-  carries that instant. The served time is computed from the same counter, so the
-  two need no conversion.
+  carries that instant. The served time runs on the same counter but offset from
+  it by the anchor (`utc − anchorPhc`), so a hardware stamp does need that one
+  conversion; `NtpServer::serveLoop()` derives it per packet.
 - The transmit stamp *in the packet* is still software: it has to be written
   before the frame leaves, and this unit cannot insert a timestamp into a frame it
   is sending (one-step). The *measured* transmit stamp is kept and used, which is

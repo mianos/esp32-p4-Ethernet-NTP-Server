@@ -40,7 +40,9 @@ struct Verdict {
     bool spaced  = false; /* the next second, after a regular or a resumed gap */
     bool outlier = false; /* far from the fit: not anchored */
     bool trusted = false; /* anchored, fitted and steered */
-    bool spike   = false; /* counted, still trusted: one pulse, not a step */
+    /* Over kSpikeNs, so also over kOutlierNs: a spike is never trusted, it is
+     * only counted separately from an ordinary outlier. */
+    bool spike   = false;
 };
 
 /* The instant an edge is measured against: the anchor plus the elapsed time,

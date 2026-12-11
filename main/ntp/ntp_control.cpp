@@ -157,8 +157,12 @@ void stamp(Writer &w, const char *name, time_t when)
            static_cast<uint32_t>(0));
 }
 
-/* Every name the writers can emit. Anything else gets "unknown variable",
- * which makes ntpq retry one name at a time rather than give up. */
+/* Every name the writers can emit. Anything else gets "unknown variable", and
+ * ntpq does NOT retry one at a time: an error status ends its request, so a
+ * name missing here is missing from what the query prints. ntpq's `sysinfo`
+ * asks for bcastdelay and the bootstrap exchange for a handful of others, so
+ * the list has to cover what each command requests, not what this file happens
+ * to have a value for. */
 constexpr const char *kSystemNames[] = {
     "version",      "processor",     "system",        "peermode",    "peeradr",    "stratum",
     "refid",        "leap",          "precision",     "rootdelay",   "rootdisp",   "rootdist",
