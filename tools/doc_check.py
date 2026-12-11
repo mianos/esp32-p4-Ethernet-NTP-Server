@@ -79,7 +79,9 @@ def check(path):
     problems = []
 
     for block in blocks(lines):
-        text = re.sub(r"^\s*([-*]|\d+\.)\s+", "", block).strip()
+        # Bold markers glue a lead-in like "**Payload.** A body..." into one
+        # sentence, because the full stop is followed by "**" rather than a space.
+        text = re.sub(r"^\s*([-*]|\d+\.)\s+", "", block).replace("**", "").strip()
         if not text:
             continue
         for s in sentences(text):
@@ -90,7 +92,8 @@ def check(path):
         if not block.lstrip().startswith("#") and n > MAX_PARA:
             problems.append((n, "para(>6)", text.replace("\n", " ")[:100]))
 
-    text = "\n".join(lines)
+    # A character inside `code` is a literal, not prose.
+    text = re.sub(r"`[^`\n]*`", "", "\n".join(lines))
     for ch, name in (("\u2014", "em-dash"), (";", "semicolon")):
         for m in re.finditer(re.escape(ch), text):
             line = text[:m.start()].count("\n") + 1

@@ -66,6 +66,20 @@ void testOrdering()
     EXPECT("nothing running is not older", 0, appversion::older("v1.0.0", ""));
 }
 
+/* The upload path refuses an image whose project name is not this one. */
+void testProject()
+{
+    EXPECT("same name", 1, appversion::sameProject("esp32p4_ntp", "esp32p4_ntp"));
+    EXPECT("another project", 0, appversion::sameProject("bedroom_panel", "esp32p4_ntp"));
+    EXPECT("a prefix is not the same name", 0, appversion::sameProject("esp32p4", "esp32p4_ntp"));
+    EXPECT("a longer name is not the same", 0,
+           appversion::sameProject("esp32p4_ntp2", "esp32p4_ntp"));
+    EXPECT("case differs", 0, appversion::sameProject("ESP32P4_NTP", "esp32p4_ntp"));
+    EXPECT("an unnamed image is refused", 0, appversion::sameProject("", "esp32p4_ntp"));
+    EXPECT("a null name is refused", 0, appversion::sameProject(nullptr, "esp32p4_ntp"));
+    EXPECT("nothing running allows the upload", 1, appversion::sameProject("anything", nullptr));
+}
+
 }  // namespace
 
 int main()
@@ -73,6 +87,7 @@ int main()
     testFields();
     testUnparseable();
     testOrdering();
+    testProject();
 
     std::printf("%d checks, %d failed\n", gChecks, gFailed);
     return gFailed == 0 ? 0 : 1;

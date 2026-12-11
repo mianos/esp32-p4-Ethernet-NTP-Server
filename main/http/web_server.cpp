@@ -1979,8 +1979,8 @@ esp_err_t NtpWebServer::firmware_post_handler(httpd_req_t *req)
         return sendJsonError(req, 400, "no app description in the uploaded image");
     }
     const esp_app_desc_t *running = esp_app_get_description();
-    if (running != nullptr &&
-        std::strcmp(incoming.project_name, running->project_name) != 0) {
+    if (!appversion::sameProject(incoming.project_name,
+                                 running != nullptr ? running->project_name : nullptr)) {
         ESP_LOGW(TAG, "OTA: refused '%s' %s; this is '%s' %s", incoming.project_name,
                  incoming.version, running->project_name, running->version);
         return sendJsonError(req, 400, "not this device's firmware");

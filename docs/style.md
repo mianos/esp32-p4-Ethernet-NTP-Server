@@ -44,9 +44,9 @@ sentences, long paragraphs, em-dashes and semicolons.
 ## Rules that need a reader, not a script
 
 1. **Write the sentence you mean.** The failure this repo kept producing was a
-   verb doing no work: "it carries the HTTP surface", "the PPS line gives the
-   top of the second". If a verb could be replaced by *has* or *is*, write *has*
-   or *is*.
+   verb doing no work: "it carries the HTTP surface". If a verb could be
+   replaced by *has* or *is*, use one of those. "The PPS line gives the top of
+   the second" was the same fault with *gives*.
 2. **Name the thing that acts.** Not "the gate decides" but "the lock gate
    returns stratum 16".
 3. **No rhetorical closers.** "Which is the point", "that is what makes it a

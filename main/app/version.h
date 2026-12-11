@@ -88,4 +88,26 @@ inline bool older(const char *a, const char *b)
     return pa.count < pb.count;
 }
 
+/* True when an uploaded image belongs to this project.
+ *
+ * `running` may be null on a build without a description, in which case there is
+ * nothing to compare against and the upload is allowed; an incoming image with
+ * no name is refused, because an empty name matches nothing. */
+inline bool sameProject(const char *incoming, const char *running)
+{
+    if (running == nullptr) {
+        return true;
+    }
+    if (incoming == nullptr || incoming[0] == '\0') {
+        return false;
+    }
+    const char *a = incoming;
+    const char *b = running;
+    while (*a != '\0' && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
 }  // namespace appversion
