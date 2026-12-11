@@ -703,47 +703,77 @@ int64_t GpsTime::slewLagNs() const
     return ppb * sinceUs / 1000000; /* ppb is ns a second */
 }
 
-bool GpsTime::now(struct timespec &ts) const
+/* A counter stamp may sit this far either side of the anchor before it is taken
+ * for a stale counter or a step rather than an arrival. */
+constexpr int64_t kCounterWindowNs = 2000000000LL;
+
+/* Once the counter is steered its elapsed time is already rate corrected;
+ * before that, correct it here (ns, so / 1e9). */
+int64_t GpsTime::projectNs(int64_t utcNs, int64_t elapsedNs, int32_t ratePpb)
+{
+    return ptp::steered() ? utcNs + elapsedNs
+                          : utcNs + elapsedNs - elapsedNs * ratePpb / 1000000000;
+}
+
+bool GpsTime::timestampAt(int64_t counterNs, struct timespec &ts) const
 {
     int64_t utcNs     = 0;
-    int64_t monoUs    = 0;
     int64_t anchorPhc = 0;
     int32_t ratePpb   = 0;
 
     portENTER_CRITICAL(&m_mux);
     const bool valid = m_anchorValid;
     utcNs            = m_anchorUtcNs;
-    monoUs           = m_anchorMonoUs;
     anchorPhc        = m_anchorPhcNs;
+    ratePpb          = m_ratePpb;
+    portEXIT_CRITICAL(&m_mux);
+
+    if (!valid || anchorPhc == 0) {
+        return false;
+    }
+
+    const int64_t elapsedNs = counterNs - anchorPhc;
+    if (elapsedNs < 0 || elapsedNs >= kCounterWindowNs) {
+        return false;
+    }
+
+    const int64_t totalNs = projectNs(utcNs, elapsedNs, ratePpb);
+    ts.tv_sec             = static_cast<time_t>(totalNs / 1000000000);
+    ts.tv_nsec            = static_cast<long>(totalNs % 1000000000);
+    return true;
+}
+
+bool GpsTime::now(struct timespec &ts) const
+{
+    /* Served from the 1588 counter, the base hardware receive stamps use: the
+     * same projection timestampAt() applies to a stamp the MAC took, with the
+     * counter read for this instant. With no PHC anchor (boot, or just after a
+     * step) esp_timer is the only clock. */
+    if (ptp::hardware()) {
+        const int64_t counter = ptp::nowNs();
+        if (timestampAt(counter, ts)) {
+            static bool told = false;
+            if (!told) {
+                told = true;
+                ESP_LOGD(TAG, "phc anchor: counter %lld ns", static_cast<long long>(counter));
+            }
+            return true;
+        }
+    }
+
+    int64_t utcNs   = 0;
+    int64_t monoUs  = 0;
+    int32_t ratePpb = 0;
+
+    portENTER_CRITICAL(&m_mux);
+    const bool valid = m_anchorValid;
+    utcNs            = m_anchorUtcNs;
+    monoUs           = m_anchorMonoUs;
     ratePpb          = m_ratePpb;
     portEXIT_CRITICAL(&m_mux);
 
     if (!valid) {
         return false;
-    }
-
-    /* Served from the 1588 counter, the base hardware receive stamps use. With
-     * no PHC anchor (boot, or just after a step) esp_timer is used. */
-    if (ptp::hardware() && anchorPhc != 0) {
-        const int64_t now       = ptp::nowNs();
-        const int64_t elapsedNs = now - anchorPhc;
-        if (elapsedNs >= 0 && elapsedNs < 2000000000LL) {
-            static bool told = false;
-            if (!told) {
-                told = true;
-                ESP_LOGD(TAG, "phc anchor: phc elapsed %lld ns, mono elapsed %lld ns",
-                         static_cast<long long>(elapsedNs),
-                         static_cast<long long>(esp_timer_get_time() * 1000 - monoUs * 1000));
-            }
-            /* Once the counter is steered its elapsed time is already rate
-             * corrected; before that, correct it here (ns, so / 1e9). */
-            const int64_t totalNs =
-                ptp::steered() ? utcNs + elapsedNs
-                               : utcNs + elapsedNs - elapsedNs * ratePpb / 1000000000;
-            ts.tv_sec             = static_cast<time_t>(totalNs / 1000000000);
-            ts.tv_nsec            = static_cast<long>(totalNs % 1000000000);
-            return true;
-        }
     }
 
     /* Anchor plus esp_timer elapsed, less the rate error (positive ppb runs

@@ -489,6 +489,9 @@ public:
         clock_gettime(CLOCK_REALTIME, &ts);
     }
 
+    /* No counter here: the system clock is already the served time. */
+    bool fromCounter(int64_t, struct timespec &) const override { return false; }
+
     std::string describe() const override
     {
         const std::optional<std::string> name = NtpTime::instance().upstreamName();
@@ -557,6 +560,11 @@ public:
     TimeReference reference() const override { return active().reference(); }
 
     void now(struct timespec &ts) const override { active().now(ts); }
+
+    bool fromCounter(int64_t counterNs, struct timespec &ts) const override
+    {
+        return active().fromCounter(counterNs, ts);
+    }
 
     std::string describe() const override { return active().describe(); }
 
@@ -998,17 +1006,12 @@ void NtpServer::serveLoop()
         }
 
         struct timespec received = {};
-        /* Convert the counter stamp to served time by reading both now. */
-        int64_t toServed = 0;
-        if (hardware) {
-            struct timespec servedNow = {};
-            m_ref->now(servedNow);
-            toServed = static_cast<int64_t>(servedNow.tv_sec) * 1000000000LL + servedNow.tv_nsec -
-                       ptp::nowNs();
-            const int64_t t2 = hwRx.ns + toServed;
-            received.tv_sec  = static_cast<time_t>(t2 / 1000000000);
-            received.tv_nsec = static_cast<long>(t2 % 1000000000);
-        } else {
+        /* The MAC's stamp is counter time, and the reference maps that to served
+         * time off the anchor it already holds. Deriving the offset per packet
+         * instead -- read the served clock, then read the counter again and
+         * subtract -- costs the interval between those two reads, and puts it
+         * into every T2, early by it and always in the same direction. */
+        if (!(hardware && m_ref->fromCounter(hwRx.ns, received))) {
             m_ref->now(received);
         }
 
@@ -1148,14 +1151,19 @@ void NtpServer::serveLoop()
                         ++winKod;
                         m_kod.store(kodSent, std::memory_order_relaxed);
                     } else {
+                        /* The measured transmit stamp is counter time too, and
+                         * is mapped the same way -- it is taken after the
+                         * send, so converting it with an offset sampled before
+                         * the frame was built moved it by the build. */
+                        bool haveMeasured = false;
                         if (measuredTx != 0) {
-                            const int64_t   servedTx = measuredTx + toServed;
                             struct timespec measured = {};
-                            measured.tv_sec          = static_cast<time_t>(servedTx / 1000000000);
-                            measured.tv_nsec         = static_cast<long>(servedTx % 1000000000);
-                            writeTimestamp(measuredStamp, measured);
+                            if (m_ref->fromCounter(measuredTx, measured)) {
+                                writeTimestamp(measuredStamp, measured);
+                                haveMeasured = true;
+                            }
                         }
-                        pairs.save(from, receiveStamp, measuredTx != 0 ? measuredStamp : liveStamp,
+                        pairs.save(from, receiveStamp, haveMeasured ? measuredStamp : liveStamp,
                                    nowMs);
                         TxLag::instance().recordReply(replyCost);
                         ++answered;

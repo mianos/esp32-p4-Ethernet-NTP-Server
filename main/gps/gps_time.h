@@ -403,6 +403,13 @@ public:
      * off). False before the first paired edge. */
     bool now(struct timespec &ts) const;
 
+    /* The served instant for a stamp read from the 1588 counter, e.g. one the
+     * MAC took as a frame arrived. The anchor maps the counter to served time
+     * with no second clock read, so the answer does not carry the read gap that
+     * deriving an offset per packet would. False when there is no counter
+     * anchor, or the stamp falls outside the window the anchor is trusted for. */
+    bool timestampAt(int64_t counterNs, struct timespec &ts) const;
+
     /* A frame the u-center bridge read while it held the port, dispatched the
      * way a directly-fed one is. Public because the bridge's listener is the
      * only caller: without this the receiver's NAV-PVT and NAV-TIMELS never
@@ -613,6 +620,11 @@ private:
     /* Measure the system clock against the anchor, and slew or step it when
      * ClockSource says this reference owns it. */
     void steer();
+
+    /* The anchor projected forward by `elapsedNs`, rate-corrected unless the
+     * counter is already steered. Shared by now() and timestampAt() so a stamp
+     * and the current instant are converted by one expression. */
+    static int64_t projectNs(int64_t utcNs, int64_t elapsedNs, int32_t ratePpb);
 
     /* Guards the edge and anchor. A spinlock rather than atomic<int64_t>, which
      * on RV32 goes through libatomic. The PPS interrupt takes this one, so a

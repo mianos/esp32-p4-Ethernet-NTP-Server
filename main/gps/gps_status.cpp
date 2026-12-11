@@ -724,6 +724,13 @@ public:
         }
     }
 
+    bool fromCounter(int64_t counterNs, struct timespec &ts) const override
+    {
+        /* Straight off the anchor: no second clock read between the stamp and
+         * the conversion, which is what makes the reply's T2 unbiased. */
+        return GpsTime::instance().timestampAt(counterNs, ts);
+    }
+
     std::string describe() const override { return GpsTime::instance().describe(); }
 };
 
