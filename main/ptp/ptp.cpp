@@ -770,7 +770,16 @@ void noteTxResult(esp_err_t err)
 /* The driver sets the transmit-stamp descriptor flag for every frame, and a
  * stamp written back into a descriptor already reused corrupted the ring
  * ("insufficient TX buffer size", then no transmit). So the flag is cleared at
- * start and set only around frames whose stamp is wanted, under a mutex. */
+ * start and set only around frames whose stamp is wanted.
+ *
+ * The flag is one driver-global field, OR'd into the last descriptor of every
+ * transmit by every sender, so s_txMux serialises this file's stamped sends and
+ * nothing else: a PTP Announce through the plain path, or any lwIP frame
+ * (HTTP, ARP, DHCP), that goes out inside the SET..CLEAR window is transmitted
+ * stamped too and leaves a timestamp nobody consumes -- the same corruption
+ * path. Closing that needs every sender of this MAC to share the lock, or the
+ * bit left set permanently with the stamp always consumed; until then the
+ * window is kept to one call and the plain path stays outside it. */
 esp_err_t transmit(const void *frame, size_t len, int64_t *stampNs)
 {
     if (stampNs != nullptr) {
@@ -826,7 +835,9 @@ esp_err_t transmit(const void *frame, size_t len, int64_t *stampNs)
     ++s_stats.txStamps;
     s_stats.lastNs = got;
     if (stampNs != nullptr) {
-        *stampNs = s_stats.lastNs;
+        /* The local copy: s_stats.lastNs is shared with the RX path and can be
+         * overwritten between the store above and this load. */
+        *stampNs = got;
     }
     return ESP_OK;
 }
@@ -989,7 +1000,10 @@ bool takeRx(const uint8_t *addr, size_t addrLen, uint16_t port, Rx *out)
     int64_t       age   = 0;
     /* No logging under the lock: the log hook sends over lwIP. */
     portENTER_CRITICAL(&s_mux);
-    /* Oldest match first, so queued requests from one sender keep their order. */
+    /* Oldest match first, so queued requests from one sender keep their order.
+     * The age is checked after that choice, not during: an expired oldest entry
+     * discarded inside the loop would hand this request the *newer* one's
+     * arrival time, which is the order this is here to keep. */
     RxStamp *best = nullptr;
     for (size_t i = 0; i < kRing; ++i) {
         RxStamp &slot = s_ring[i];
@@ -997,13 +1011,17 @@ bool takeRx(const uint8_t *addr, size_t addrLen, uint16_t port, Rx *out)
             std::memcmp(slot.addr, addr, addrLen) != 0) {
             continue;
         }
-        age = now - slot.ns;
-        if (age < 0 || age > kStampAgeNs) {
-            slot.used = false;
-            continue;
-        }
         if (best == nullptr || slot.ns < best->ns) {
             best = &slot;
+        }
+    }
+    if (best != nullptr) {
+        age = now - best->ns;
+        if (age < 0 || age > kStampAgeNs) {
+            /* Too old to be this request's: drop it and let the caller fall back
+             * to software time rather than take a younger stamp. */
+            best->used = false;
+            best       = nullptr;
         }
     }
     if (best != nullptr) {
