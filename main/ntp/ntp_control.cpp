@@ -366,7 +366,8 @@ size_t buildControlReply(uint8_t *out, size_t cap, const uint8_t *req, size_t le
     const uint16_t peerStatus = static_cast<uint16_t>(static_cast<uint16_t>(peerFlags) << 8);
     const uint16_t sysStatus  = static_cast<uint16_t>(((facts.locked ? facts.leap : 3u) << 14) |
                                                       ((facts.upstream ? kSrcNtp : kSrcPps) << 8) |
-                                                      (facts.locked ? 0u : kEvNoSysPeer));
+                                                      (facts.locked ? 0u
+                                                                    : ((1u << 4) | kEvNoSysPeer)));
 
     uint16_t status = 0;
     if (error == 0) {

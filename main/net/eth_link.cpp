@@ -598,13 +598,16 @@ void EthernetLink::onAddressUp(const esp_netif_ip_info_t &ip_info)
         const esp_err_t err = NtpWebServer::instance().begin();
         if (err == ESP_OK) {
             m_webStarted = true;
-            net_log::start();
             ESP_LOGI(TAG, "http: http://" IPSTR "/healthz  http://" IPSTR "/config",
                      IP2STR(&ip_info.ip), IP2STR(&ip_info.ip));
-            confirmRunningImage();
         } else {
             ESP_LOGE(TAG, "http server failed to start: %s", esp_err_to_name(err));
         }
+        /* Neither depends on httpd: the UDP log sink is the only way to see a
+         * box whose httpd failed, and an image that is never confirmed never
+         * rolls back. */
+        net_log::start();
+        confirmRunningImage();
     }
 
     /* PTP needs no address, but is started here with the other services. */

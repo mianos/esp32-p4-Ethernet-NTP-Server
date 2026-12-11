@@ -229,7 +229,9 @@ void NtpWebServer::register_routes()
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "register %s %s: %s", route.method == HTTP_POST ? "POST" : "GET",
                      route.uri, esp_err_to_name(err));
-            return;
+            /* Keep going: the table ends with /firmware, so stopping here used
+             * to cost OTA first while /healthz still answered. */
+            continue;
         }
     }
 }
