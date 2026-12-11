@@ -355,7 +355,7 @@ public:
 
     /* One epoch of the clock, for a client to drain by sequence.
      *
-     * A row carries the receiver's own second and a sequence number, so a
+     * A row has the receiver's own second and a sequence number, so a
      * client can tell a gap from a quiet second. seq advances on every epoch
      * including a holdover: contiguity is over epochs, not over good
      * measurements. kind says which this is. */

@@ -99,7 +99,7 @@ constexpr size_t   kAddressKeySize = 16;
 
 enum class Action { Answer, Kod, Drop };
 
-/* FNV-1a. One copy: this and the client counter both used to carry their own,
+/* FNV-1a. One copy: this and the client counter both used to have their own,
  * with the offset basis and prime spelled twice. */
 uint32_t fnv1a(const void *data, std::size_t n)
 {

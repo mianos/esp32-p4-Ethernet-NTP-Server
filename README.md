@@ -1,15 +1,16 @@
 # esp32p4-ntp
 
-A stratum-1 NTP and PTP server on an ESP32-P4. A u-blox LEA-M8T on UART1 gives
-the date and time. Its PPS line gives the top of the second. Between edges the
-time comes from the EMAC's IEEE 1588 counter, steered by a frequency servo, and
-the counter stamps packets in hardware. The board serves NTPv3/v4 on UDP/123
-over IPv4 and IPv6, and PTP over Ethernet.
+A stratum-1 NTP and PTP server on an ESP32-P4. A u-blox LEA-M8T on UART1 supplies
+the date and time, and its PPS output marks the start of each second. Between
+pulses the time comes from the EMAC's IEEE 1588 counter, which a frequency servo
+holds on rate. That counter also timestamps packets in hardware. The board serves
+NTPv3/v4 on UDP/123 over IPv4 and IPv6, and PTP over Ethernet.
 
-It also carries the HTTP surface the other [mianesp](https://github.com/mianos/mianesp)
-devices share: `/healthz`, `/config`, OTA. Plus `/metrics` for Prometheus,
-`/logs` for the last few hundred lines of its own log, and a serial console on
-the flashing cable, so a box with no working network is still configurable.
+It has the same HTTP endpoints as the other
+[mianesp](https://github.com/mianos/mianesp) devices: `/healthz`, `/config`, OTA.
+It also has `/metrics` for Prometheus, `/logs` for the last few hundred lines of
+its own log, and a serial console on the flashing cable, so it can be configured
+with no working network.
 
 Target board: **Waveshare ESP32-P4-ETH** (ESP32-P4NRW32, 32 MB flash, IP101GRI
 10/100 PHY, RJ45). The P4 has an Ethernet MAC and no PHY, so the board's IP101
@@ -55,21 +56,21 @@ thing to change.
 The receiver goes on UART1 and one interrupt pin. These are `kTxPin`, `kRxPin`
 and `kPpsPin` at the top of `main/gps/gps_internal.h`:
 
-| Module pin | GPIO | Direction | Carries |
+| Module pin | GPIO | Direction | Signal |
 |---|---|---|---|
 | TX  | 16 | into the P4  | `NAV-PVT` and `NAV-TIMELS` once a second: UTC date and time, fix, satellites, leap offset |
 | RX  | 15 | out of the P4 | configuration frames at boot |
-| PPS | 14 | into the P4, rising edge | the top of the second |
+| PPS | 14 | into the P4, rising edge | the start of each second |
 
 The UART says which second it is. The PPS says when that second started.
-Neither alone is a clock: a NAV-PVT frame lands tens of milliseconds after the
-boundary, and the edge carries no date. They are paired, so a frame within
+Neither alone is a clock. A NAV-PVT frame arrives tens of milliseconds after the
+second starts, and the pulse has no date in it. They are paired, so a frame within
 900 ms of an unpaired edge becomes an anchor. Every timestamp served is that
 anchor plus the time elapsed on the 1588 counter, not the system clock, so an
 `adjtime()` in flight never reaches a reply.
 
 The module's timepulse is asserted at every boot: 1 Hz, `alignToTow`, rising
-edge, UTC grid, 100 ms wide. A pulse changed in `u-center` is put back.
+edge, UTC grid, 100 ms wide. A change made in `u-center` is undone at the next boot.
 `/healthz` reports a refusal as `gps_tp5_rejected`.
 
 ## Build and flash
@@ -92,7 +93,7 @@ with read access to `mianos/mianesp`. They land in `managed_components/`, which
 is git-ignored and cached after the first build. `espressif/cjson` comes from
 the component registry and needs network once.
 
-`sdkconfig.defaults` holds the required options: lwIP SNTP and DHCP option 42,
+`sdkconfig.defaults` sets the required options: lwIP SNTP and DHCP option 42,
 IPv6 and SLAAC, the local partition table, core dumps to flash. It only seeds a
 fresh `sdkconfig`, so after pulling a change like that, `rm sdkconfig` or run
 `idf.py menuconfig` before building.
@@ -108,7 +109,7 @@ the network. See [Updating over the network](#updating-over-the-network).
 
 ### Host tests
 
-`test/` holds the tests that need no board. They put `main/` on the include path
+`test/` has the tests that need no board. They put `main/` on the include path
 and call the firmware's own functions, so a rule is tested where the firmware
 keeps it.
 
@@ -125,7 +126,7 @@ never run.
 
 `phcslew_test.cpp` runs the loop that walks the 1588 counter's phase onto the
 PPS edge. It checks that a 10 µs phase, and the ~29 µs the counter starts with,
-lands inside the deadband without overshooting. It checks that a drifting
+settles inside the deadband without overshooting. It checks that a drifting
 crystal parks the phase where the bias equals the drift rather than oscillating,
 and that the rate excursion stays inside the 20 ppm cap a PTP slave can follow.
 It also covers the low-pass the bias reads through: a steady scatter comes out
@@ -152,7 +153,7 @@ and ten minutes since the last write. The numbers are this board's, from the
 reboot that measured a floor 400 ns worse and overwrote a better one inside the
 same second.
 
-`time_mode_test.cpp` states what `CFG-TMODE2` carries. A survey-in sends its
+`time_mode_test.cpp` states what `CFG-TMODE2` sends. A survey-in sends its
 eight hours at offset 20 and no position. A fixed mode sends ECEF centimetres at
 4. The mm² variance goes out as its square root in mm, which is the trap that
 once put a 2.6 m position into the receiver as 6.7 km. The record in NVS is used
@@ -193,7 +194,7 @@ lease arrives. It answers stratum 16 for the first seventy seconds.
 Two things have to be true before that answer can be stratum 1, and they arrive
 in that order. The crystal's rate is not known until sixty anchors have been
 fitted, and until it is the counter is unsteered: 30 ppm off on this board, so a
-stratum-1 answer would be 30 ppm out. The fit lands at 67.7 s here. The counter
+stratum-1 answer would be 30 ppm out. The fit finishes at 67.7 s here. The counter
 is stepped onto the edge a second later, because the phase the unsteered minute
 walked has to come off, and for one more edge the reading on record is the one
 taken before the step. The claim comes at 70.7 s. No stratum-1 second in the
@@ -216,7 +217,7 @@ There is no RTC, so until something sets it the clock reads 1970 plus uptime.
 
 The console streams the log by default: every line, no prompt, and commands
 still run. `console on` is the debug state, with a prompt and the log silenced.
-`console off` puts it back. Commands work in both. Nothing is persisted, so a
+`console off` restores it. Commands work in both. Nothing is persisted, so a
 reboot comes back logging.
 
 Raw, without `idf.py`. The reader expects CR:
@@ -317,7 +318,7 @@ in NVS and survives a reboot.
 | `ntpServer` | *(empty)* | Upstream host or address for `static`, and preferred over option 42 under `auto`. A hostname is resolved through the lease's DNS. An IPv6 literal is stored but cannot sync. |
 | `ptpMode` | `off` | `off`, `master` or `slave` ([PTP](#ptp)). |
 | `ptpDomain` | `0` | PTP domain, 0..127. |
-| `ptpPriority1` | `128` | priority1 the Announce carries, 0..255. |
+| `ptpPriority1` | `128` | priority1 in the Announce, 0..255. |
 | `serveNtp` | `on` | `off` stops the responder within a second, `on` restarts it, no reboot. Serving an unlocked clock is safe: it answers stratum 16 with LI 3. |
 | `ipMode` | `dhcp` | `static` programs the three keys below instead of taking a lease. |
 | `ipAddress` | *(empty)* | `a.b.c.d/len`, len 1..30. Programmed only in `static` mode. |
@@ -378,7 +379,7 @@ wrong methods get the same JSON shape.
 | POST | `/coredump` | `{"action":"erase"}`, drop the stored dump |
 
 Reads are open. A monitor should not need a secret to say a box is healthy, and
-no read carries one. Writes are open until a token is set, and then need it on
+no read asks for one. Writes are open until a token is set, and then need it on
 every request: `POST /config`, `/gps/*`, `/firmware`, `/coredump` and a change
 to the token itself. `GET /logs` and `GET /coredump` are the exception among
 reads, because the log says what is installed and where, and the dump contains
@@ -397,7 +398,7 @@ Some fields appear only when they apply, because a healthy box has nothing to sa
 about them: `gps_tp5_rejected`, `gps_ant_cfg_rejected`, `gps_ant_short`,
 `gps_ant_latched`, `gps_pps_suppressed_s`. Address fields are omitted until each
 address exists. `ip` is the board's, not the caller's, so the same JSON comes
-back over either family. `/metrics` carries the same state in the shape a
+back over either family. `/metrics` reports the same state in the shape a
 scraper wants.
 
 ### `/metrics`
@@ -445,7 +446,7 @@ and the survey group until a survey is running.
 An absent family means not applicable now. `ntpbox_gps_locked`,
 `ntpbox_ntp_serving` and `ntpbox_link_up` are the flags that say whether the rest
 of the group means anything. `ntpbox_info`, `ntpbox_time_owner_info`,
-`ntpbox_ptp_info` and `ntpbox_gps_time_mode_info` carry the version, slot,
+`ntpbox_ptp_info` and `ntpbox_gps_time_mode_info` report the version, slot,
 reset reason, clock owner, PTP mode and time mode as labels.
 
 Three are worth an alert on a time server. `ntpbox_gps_locked` falling and
@@ -511,7 +512,7 @@ prompt has nothing new to show.
 ### `/coredump`
 
 A panic on a mast leaves no UART to read, so `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`
-puts the failing task's stack in a 128 KB partition at the end of the table.
+writes the failing task's stack to a 128 KB partition at the end of the table.
 `GET /coredump` says afterwards what it was:
 
 ```console
@@ -617,7 +618,7 @@ With the bias on, `agc` falls from about 5300 to the low hundreds and `cn0_max`
 goes from 0 to 42–44. Compare antennas by C/N0, not satellite count.
 
 Turning the bias off and on again does not bring the sky back by itself. The
-receiver sits at zero satellites until it re-initialises its front end, so
+receiver stays at zero satellites until it re-initialises its front end, so
 `/gps/ant` queues a reset on the off-to-on edge.
 
 The RF connector is SMB. An SMA adapter on it is a snap-fit with real loss and
@@ -770,7 +771,7 @@ edge to edge, more than the tie the loop is holding. The bias is therefore taken
 from a one-quarter-weight low-pass (`phc_phase_filt_ns`), with the loop's own
 slew subtracted from the signal before the reading is averaged. The filter then
 damps the read's scatter without trailing the walk-out it is itself causing,
-which is what lets the deadband be 50 ns rather than 200. Against a plant built
+which lets the deadband be 50 ns rather than 200. Against a plant built
 to the same wander and scatter the box shows, that halves the phase's rms and
 its worst case, and halves the rate it moves to do it.
 
@@ -778,14 +779,14 @@ Whichever way the bias is decided, it reaches the counter's rate register on the
 edge it is decided. The fitted rate is only pushed when it moves by 500 ppb or
 every 30 s, because an MDIO write an edge is not worth a ppb and a MAC restart
 loses the register. A change in the slew is pushed at once, including the change
-back to zero. Dropping that last case is what a sawtooth in `phc_phase_ns` turned
-out to be: a register still holding a 10 ppb trim the loop believed it had
+back to zero. That last case turned out to be the cause of a sawtooth in
+`phc_phase_ns`: a register still holding a 10 ppb trim the loop believed it had
 removed walks the phase out at 10 ns/s until the next crossing. Seven of the
 nine stretches spent inside the deadband were walking that way, at 2.5 to
 25 ns/s against a trim of 10 to 12 ppb. The rest had the register refreshed by
 the heartbeat partway through.
 
-What that comes to at a client: chrony on another host on the LAN, interleaved
+What a client sees: chrony on another host on the LAN, interleaved
 (`xleave`) against this box at a 64 s poll, reports `Offset -5ns` over 453 s of
 samples. The ~2 µs of scatter beneath that figure is the client's, not the
 server's. 0.044 ppm of its own skew across one poll interval is 2.8 µs, which is
@@ -829,14 +830,14 @@ individual edges.
   `pps_floor_writes`, `pps_floor_stored_*` (what NVS holds as far as this boot
   knows), `pps_floor_seed_*` (what it was seeded with) and `pps_floor_seen_*`
   (what this boot reaches on its own).
-- A floor is saved only once a few edges have landed within 200 ns of it and it
+- A floor is saved only once a few edges have come within 200 ns of it and it
   beats what NVS holds by 50 ns, at most once every ten minutes, so one lucky
   capture cannot become the floor every later boot is seeded with. A boot whose
   best stays 2 µs above the seed warns that it may be stale rather than
   adjusting silently.
 - The 1588 counter is reached over MDIO. `pps_phc_floor_ns` is about 4.6 µs and
   the read about 0.9 µs, so the whole handler floors at `pps_latency_min_ns`,
-  about 7.4 µs. Late edges, 4–7 µs over the floor, landed within 0.2–1.2 µs of
+  about 7.4 µs. Late edges, 4–7 µs over the floor, came within 0.2–1.2 µs of
   the fit with this, against 3–10 µs without it.
 - Between edges the anchor is extended on the rate-steered 1588 counter.
 - The arrival stamp is hardware. The EMAC's 1588 counter stamps the frame as the
@@ -846,8 +847,8 @@ individual edges.
   makes it per packet from the anchor rather than by reading two clocks.
 - The transmit stamp in the packet is still software. It has to be written
   before the frame leaves, and this unit cannot insert a timestamp into a frame
-  it is sending (one-step). The measured transmit stamp is kept and used, which
-  is what an interleaved client is answered with.
+  it is sending (one-step). The measured transmit stamp is kept and used, and that
+  is what an interleaved client gets back.
 - Leap seconds come from the receiver, not from a constant. `NAV-TIMELS` carries
   the GPS-UTC offset, and an announced leap sets LI in the last minute before it.
   The indicator is gated on the change type and the countdown, because the module
@@ -859,7 +860,7 @@ individual edges.
   mode, the 2 µs interrupt-latency allowance, half the receiver's quantisation
   error, a microsecond of wander for a one-second-old edge, and the fit jitter.
   It grows 1 µs per second of holdover, so the 400 µs demotion lands about six
-  minutes in. `/healthz` carries it before 16.16 rounding. It is a bound, not an
+  minutes in. `/healthz` reports it before 16.16 rounding. It is a bound, not an
   accuracy. `docs/metrology-plan.md` says what would have to be measured to call
   it a budget.
 
@@ -977,7 +978,7 @@ master and reports the offset. Off by default.
 | `"ptpMode":"master"` | announce, Sync every second, answer Delay_Req |
 | `"ptpMode":"slave"` | follow one master, send Delay_Req, report the offset |
 | `"ptpDomain":0..127` | domain, default 0 |
-| `"ptpPriority1":0..255` | the priority1 an Announce carries, default 128 |
+| `"ptpPriority1":0..255` | the priority1 in an Announce, default 128 |
 
 The console has `ptp [off|master|slave]` and prints the counters with no
 argument.
@@ -1137,10 +1138,9 @@ What checks it:
   minutes, it rolls itself back. While an image is unconfirmed the endpoint
   answers `409`.
 - **Trust.** The token, when one is set. `POST /firmware` is a write like any
-  other, so a box with a token refuses an upload that does not carry it. Without
-  one, anything on the LAN can install firmware. What the token does not give is
-  a signature. An upload that carries it is trusted as far as the image verifies,
-  and no further.
+  other, so a box with a token refuses an upload that does not present it. Without
+  one, anything on the LAN can install firmware. A token is not a signature. An upload
+  with the token is trusted as far as the image verifies, and no further.
 
 `"ota": false` at `GET /firmware` means the flashed partition table has no second
 slot. `POST /firmware` then answers `500` and updating needs the cable.
@@ -1232,7 +1232,7 @@ the box. See `viewer/README.md`.
 | `gps_poll.cpp` | the task loop's steps, one function each, in the order `task()` calls them |
 | `time_mode.h` | which CFG-TMODE2 the survey command sends: the mode, the position, the limits |
 | `pps_latency.{cpp,h}` | how long the edge waited for its interrupt, captured in hardware |
-| `floor_persist.h` | when a measured floor may replace the one NVS holds |
+| `floor_persist.h` | when a measured floor may replace the one in NVS |
 | `fixpos.h` | the position hold as NVS keeps it: the record in, the position and accuracy out |
 | `isqrt.h` | integer square root, for the mm² variances a receiver reports |
 | `gps_receiver.cpp` | configuring the module: the burst, the baud scan, time mode and position hold, send-and-wait |
