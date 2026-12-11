@@ -167,6 +167,12 @@ void GpsTime::reassertFix()
 
 void GpsTime::advanceBaud()
 {
+    /* A bridge client owns the port: retuning it and sending our configuration
+     * into the client's stream is what used to end a u-center session after a
+     * few seconds. */
+    if (m_bridgeActive) {
+        return;
+    }
     constexpr int kCount = static_cast<int>(sizeof(kBauds) / sizeof(kBauds[0]));
 
     /* Passes are counted, not inferred from the index, so a pass starting
@@ -277,6 +283,10 @@ int8_t GpsTime::sendTp5()
 
 void GpsTime::configureModule()
 {
+    /* Same reason: the receiver is being driven by the attached client. */
+    if (m_bridgeActive) {
+        return;
+    }
     /* UBX-CFG-MSG payload: class, id, then a rate per port (DDC, UART1, UART2,
      * USB, SPI). NAV-TIMELS is the only source for the leap indicator. */
     static constexpr uint8_t kNavPvt[8]    = {0x01, 0x07, 0, 1, 0, 0, 0, 0};

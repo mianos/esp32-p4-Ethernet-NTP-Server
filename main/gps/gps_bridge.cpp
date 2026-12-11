@@ -125,6 +125,13 @@ void GpsTime::bridgeTask()
 
             void onFrame(const ubx::Frame &f) override
             {
+                /* The clock's parser is not being fed while the bridge holds the
+                 * port (pumpRx skips its read), so every frame the module sends
+                 * has to reach it here. Without this the receiver's NAV-PVT and
+                 * NAV-TIMELS stop arriving, the 2 s fact gates expire and the
+                 * box drops to stratum 16 two seconds into a u-center session. */
+                GpsTime::instance().relayFrame(f);
+
                 if (f.cls == 0x05 && (f.id == 0x00 || f.id == 0x01) && *wanted != 0 && f.len >= 2 &&
                     f.u8(0) == 0x06 && f.u8(1) == 0x00) {
                     /* 0x01 is ACK-ACK, 0x00 ACK-NAK. */

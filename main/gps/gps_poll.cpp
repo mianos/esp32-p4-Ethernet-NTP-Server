@@ -21,8 +21,9 @@ using namespace gps_detail;
 
 void GpsTime::pumpRx()
 {
-    /* While u-center is attached the bridge reads and feeds the parser; the
-     * rest of the loop carries on. */
+    /* While u-center is attached the bridge holds the port and reads it itself,
+     * handing every frame it decodes back through relayFrame(), so the clock's
+     * handlers keep running. The rest of the loop carries on. */
     if (m_bridgeActive) {
         vTaskDelay(pdMS_TO_TICKS(50));
     } else {
@@ -80,20 +81,25 @@ void GpsTime::watchPoorSeconds(const int64_t nowUs)
         m_secStartUs = nowUs;
     } else if (nowUs - m_secStartUs >= 1000000) {
         /* Counted during configuration too: a working rate answers it with
-         * ACKs. */
-        if (m_secFrames < kMinFramesPerSec) {
-            if (m_poorSecs < 255) {
-                ++m_poorSecs;
+         * ACKs. Not while a bridge client holds the port: the receiver is
+         * sending what that client asked for, and a quiet second there must not
+         * declare the rate poor and rescan it out from under the session. */
+        if (!m_bridgeActive) {
+            if (m_secFrames < kMinFramesPerSec) {
+                if (m_poorSecs < 255) {
+                    ++m_poorSecs;
+                }
+                if (m_poorSecs >= 6) {
+                    m_frameSeen = false;
+                    m_poorSecs  = 0;
+                    m_decoder.reset();
+                    ESP_LOGW(TAG, "only %u frames in 6 s at %u baud: rescanning",
+                             static_cast<unsigned>(m_secFrames * 6),
+                             static_cast<unsigned>(m_baud));
+                }
+            } else {
+                m_poorSecs = 0;
             }
-            if (m_poorSecs >= 6) {
-                m_frameSeen = false;
-                m_poorSecs  = 0;
-                m_decoder.reset();
-                ESP_LOGW(TAG, "only %u frames in 6 s at %u baud: rescanning",
-                         static_cast<unsigned>(m_secFrames * 6), static_cast<unsigned>(m_baud));
-            }
-        } else {
-            m_poorSecs = 0;
         }
         m_secFrames  = 0;
         m_secStartUs = nowUs;
@@ -156,9 +162,17 @@ void GpsTime::applyBaudRequest(const int64_t nowUs)
             if (prt == 0) {
                 ESP_LOGW(TAG, "CFG-PRT rejected: rate unchanged");
             } else {
-                /* Save it, after a pause: saving before the port change lands
-                 * stores the old rate. */
-                uart_wait_tx_done(kUart, pdMS_TO_TICKS(50));
+                /* CFG-PRT takes effect as the receiver parses it, so the module
+                 * is already at `want`. The host has to follow BEFORE the save:
+                 * a CFG-CFG sent at the old rate reaches a port now listening at
+                 * the new one, is never decoded, and the module keeps whatever
+                 * IO section it had -- the save used to be lost on every
+                 * change, and the old comment ("saving before the port change
+                 * lands stores the old rate") described the right hazard and
+                 * then waited instead of moving the host. */
+                uart_wait_tx_done(kUart, pdMS_TO_TICKS(100));
+                uart_set_baudrate(kUart, want);
+                m_baud = want;
                 esp_rom_delay_us(200000);
                 const int8_t saved = saveCfgIo();
                 ESP_LOGW(TAG, "port set to %u and %s", static_cast<unsigned>(want),
@@ -212,7 +226,12 @@ void GpsTime::applyBaudRevert(const int64_t nowUs)
         uart_wait_tx_done(kUart, pdMS_TO_TICKS(50));
         /* Saved, since the failed rate was saved too. */
         if (sendCfgPrt(back) != 0) {
-            uart_wait_tx_done(kUart, pdMS_TO_TICKS(50));
+            /* Same ordering as the forward change: the receiver is at `back`
+             * as soon as it parses the CFG-PRT, so the host moves first and the
+             * save follows at the rate both ends now share. */
+            uart_wait_tx_done(kUart, pdMS_TO_TICKS(100));
+            uart_set_baudrate(kUart, back);
+            m_baud = back;
             esp_rom_delay_us(200000);
             saveCfgIo();
         }

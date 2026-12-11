@@ -14,8 +14,10 @@
  * Lock needs an edge within 3 s, or within 10 minutes once the rate is known,
  * with dispersion growing 1 ppm per second of holdover; otherwise this reference
  * answers stratum 16 (under timeSource=auto, ClockSource may hand over to
- * upstream SNTP). Leap seconds come from NAV-TIMELS and are announced, not
- * smeared.
+ * upstream SNTP). The ten minutes is the lock window, not what gets served: at
+ * 1 us a second the 400 us kServeHonestNs is reached about six minutes in, and
+ * that gate demotes first. Leap seconds come from NAV-TIMELS and are announced,
+ * not smeared.
  *
  * The receiver is configured on every boot; only its IO section is saved.
  * CFG-TP5 is always sent so a pulse changed in u-center cannot go unnoticed.
@@ -401,6 +403,13 @@ public:
      * off). False before the first paired edge. */
     bool now(struct timespec &ts) const;
 
+    /* A frame the u-center bridge read while it held the port, dispatched the
+     * way a directly-fed one is. Public because the bridge's listener is the
+     * only caller: without this the receiver's NAV-PVT and NAV-TIMELS never
+     * reach the clock during a session and the box drops out of stratum 1
+     * two seconds in. */
+    void relayFrame(const ubx::Frame &frame) { onFrame(frame); }
+
     /* "GPS/PPS, 3D fix, 9 satellites" or "GPS/PPS (no fix yet)". */
     std::string describe() const;
 
@@ -531,7 +540,6 @@ private:
     /* Decoded UBX frames; anything not starting 0xB5 0x62 is skipped. */
     void onFrame(const ubx::Frame &frame) override;
     void onDrop(ubx::Drop why, const ubx::Frame &frame) override;
-    void onFrame(uint8_t cls, uint8_t id, const uint8_t *payload, uint16_t len);
     void onNavPvt(const ubx::Frame &f);
     void onNavTimels(const ubx::Frame &f);
     void onNavTimTp(const ubx::Frame &f);
