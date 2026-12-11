@@ -967,9 +967,8 @@ wire.
 an all-zero one.
 - **Precision −20**, about 1 µs.
 - **refid** is the upstream's IPv4 address at stratum 3. When the upstream is a
-  hostname, it is a stable FNV-1a of the name. lwIP does
-not expose the resolved bytes that RFC 5905's MD5 would need. At stratum 1 it is
-`"GPS\0"`.
+  hostname, it is a stable FNV-1a of the name. lwIP does not expose the resolved
+  bytes that RFC 5905's MD5 would need. At stratum 1 it is `"GPS\0"`.
 - **Rate limit**: a 16-packet burst per source address (a few `sntp` runs). Then
 one request per 2 s. Then one `RATE` kiss-o'-death per second. Then silence.
 Eight addresses are remembered.
@@ -1209,7 +1208,7 @@ untouched. A `Content-Length` that does not fit is `413`.
 different `project_name` is refused with `400`, so another ESP32-P4 project's
 app cannot be installed here. A version older than the running one is also
 refused, because that is a silent downgrade with no way back except another
-upload; add `?force=1` when the old image is the one you want.
+upload. Add `?force=1` when the old image is the one you want.
 - **Boot.** A new image is pending-verify, and is confirmed once it has been up
 and reachable (link and address) for two minutes. If it crashes first, the next
 reset returns to the previous slot. If it runs but stays unreachable for ten
