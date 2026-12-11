@@ -167,6 +167,10 @@ constexpr const char *kSystemNames[] = {
     "version",      "processor",     "system",        "peermode",    "peeradr",    "stratum",
     "refid",        "leap",          "precision",     "rootdelay",   "rootdisp",   "rootdist",
     "reftime",      "sys_jitter",    "clk_jitter",    "clk_wander",  "authdelay",  "ss_uptime",
+    /* ntpq's own sysinfo asks for this one name in the same READVAR as the
+     * rest, and an error status ends the query, so a missing name means the
+     * whole command prints nothing. */
+    "bcastdelay",
     "ss_numctlreq", "ss_received",   "ss_processed",  "ss_kodsent",  "ss_limited", "ss_badformat",
     "ss_badauth",   "ss_declined",   "ss_restricted", "ss_reset",    "ss_thisver", "ss_oldver",
     "ss_ver1",      "ss_ver1client", "ss_ver1zero",   "ss_ver1symm",
@@ -241,6 +245,9 @@ void writeSystemVars(Writer &w, const ControlFacts &f)
     w.pair("clk_jitter", "%.9f", sec(f.jitterNs));
     w.pair("clk_wander", "0.000000");
     w.pair("authdelay", "0.000000");
+    /* No broadcast or multicast mode, so the delay is always 0. Present
+     * because ntpq -c sysinfo asks for it. */
+    w.pair("bcastdelay", "0.000000");
 
     w.counter("ss_uptime", f.uptimeS);
     w.counter("ss_numctlreq", f.controlRequests);

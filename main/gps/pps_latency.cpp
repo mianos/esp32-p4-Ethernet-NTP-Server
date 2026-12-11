@@ -484,10 +484,27 @@ void service()
         probe.edges >= kFloorRiseEdges) {
         s_riseChecked = true;
         if (probe.seenStampNs - s_bootStampAtNs > kFloorRiseNs) {
-            ESP_LOGW(TAG, "floor rose: best %lld ns this boot against %lld ns saved; "
-                          "the saved floor may be stale",
+            ESP_LOGW(TAG, "floor rose: best %lld ns this boot against %lld ns saved",
                      static_cast<long long>(probe.seenStampNs),
                      static_cast<long long>(s_bootStampAtNs));
+
+            /* Corroborated by kFloorRiseEdges edges, so the path moved rather
+             * than this boot being unlucky. Replace the seed, or the stale one
+             * biases every stamp of this boot and every boot after it. */
+            if (floor_persist::stale(probe.seenStampNs, s_bootStampAtNs) &&
+                !s_persisting.load()) {
+                ESP_LOGW(TAG, "re-seeding the floors to this boot's");
+                s_pendingWhich   = floor_persist::kStamp | floor_persist::kPhc;
+                s_pendingStampNs = probe.stampFloorNs != 0 ? probe.stampFloorNs
+                                                           : probe.seenStampNs;
+                s_pendingPhcNs   = probe.phcFloorNs;
+                s_persisting.store(true);
+                if (xTaskCreatePinnedToCore(persistTaskEntry, "pps_nvs", kPersistStack, nullptr,
+                                            kPersistPriority, nullptr, cores::kWork) != pdPASS) {
+                    s_persisting.store(false);
+                    ESP_LOGW(TAG, "no task to save the floors: left pending");
+                }
+            }
         }
     }
 

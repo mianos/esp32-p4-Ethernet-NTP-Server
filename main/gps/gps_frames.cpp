@@ -79,7 +79,12 @@ void GpsTime::onFrame(const ubx::Frame &frame)
     if (cls == 0x05 && (id == 0x00 || id == 0x01)) { /* UBX-ACK-ACK / UBX-ACK-NAK */
         /* Only for the outstanding message; anything else is a late reply. */
         if (frame.u8(0) == m_awaitCls && frame.u8(1) == m_awaitId && m_awaitResult == -1) {
-            m_awaitResult = (id == 0x01) ? 1 : 0;
+            if (m_awaitStale != 0) {
+                /* The answer to an earlier message, arriving late. */
+                --m_awaitStale;
+            } else {
+                m_awaitResult = (id == 0x01) ? 1 : 0;
+            }
         }
         /* Only an ACK for CFG-MSG says anything about the message set. This
          * fired on the first ACK of any message, so it usually claimed success

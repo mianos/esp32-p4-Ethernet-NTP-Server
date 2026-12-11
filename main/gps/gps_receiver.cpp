@@ -136,7 +136,7 @@ bool GpsTime::startSurveyFromSettings()
     }
     m_svinDurS  = hours * 3600;
     m_svinAccMm = accMm;
-    m_svinCmd   = 1;
+    m_svinCmd.store(time_mode::kSurvey, std::memory_order_release);
     ESP_LOGW(TAG, "survey armed from NVS: %lu h, %lu mm", hours, accMm);
     return true;
 }
@@ -523,6 +523,12 @@ void GpsTime::pump(int64_t timeoutUs)
     }
     if (m_awaitResult == -1) {
         m_awaitResult = -2;
+        /* Its answer may still arrive. Without this the next message sending
+         * the same class and id takes it for its own, which is how a refused
+         * TIM-TOS was logged against the TIM-TP enable. */
+        if (m_awaitStale < 0xFF) {
+            ++m_awaitStale;
+        }
     }
 }
 

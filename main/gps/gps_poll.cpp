@@ -145,10 +145,10 @@ void GpsTime::secondHousekeeping(const int64_t nowUs)
 
 void GpsTime::applyBaudRequest(const int64_t nowUs)
 {
-    if (m_baudReq != 0) {
-        const uint32_t want   = m_baudReq;
+    const uint32_t baudWant = m_baudReq.exchange(0, std::memory_order_acquire);
+    if (baudWant != 0) {
+        const uint32_t want   = baudWant;
         const bool     module = m_baudReqModule;
-        m_baudReq             = 0;
         m_baudReqModule       = false;
         if (module) {
             /* Change the receiver first, keeping the old rate to restore if
@@ -282,8 +282,7 @@ void GpsTime::applyBiasRequest()
 
 void GpsTime::applyGnssRequest()
 {
-    if (m_gnssReq) {
-        m_gnssReq  = false;
+    if (m_gnssReq.exchange(false, std::memory_order_acquire)) {
         m_gnssMask = m_gnssReqMask;
         /* A mask change restarts acquisition, so reconfigure everything. */
         ESP_LOGW(TAG, "constellation mask 0x%02x requested", static_cast<unsigned>(m_gnssMask));
@@ -293,11 +292,10 @@ void GpsTime::applyGnssRequest()
 
 void GpsTime::applySurveyRequest()
 {
-    if (m_svinCmd == 0) {
+    const uint8_t cmd = m_svinCmd.exchange(0, std::memory_order_acquire);
+    if (cmd == 0) {
         return;
     }
-    const uint8_t cmd = m_svinCmd;
-    m_svinCmd         = 0;
 
     /* The mean lives in RAM and a reboot empties it; the position last locked
      * is in NVS, so adopt that rather than refuse -- refusing made "fix" a dead
@@ -406,8 +404,7 @@ void GpsTime::applyTp5Request()
 {
     /* A delay change re-sends CFG-TP5 only, and clears the rate window: the
      * phase step would otherwise be fitted as a rate error and undone. */
-    if (m_tp5Cmd) {
-        m_tp5Cmd       = false;
+    if (m_tp5Cmd.exchange(false, std::memory_order_acquire)) {
         const int8_t r = sendTp5();
         m_tp5Acked     = r == 1;
         m_tp5Naked     = r == 0;

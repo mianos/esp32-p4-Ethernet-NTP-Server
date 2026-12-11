@@ -5,6 +5,7 @@
  * Off unless both host and port are set. The console output is unchanged. */
 #include "net/net_log.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -112,9 +113,16 @@ esp_err_t net_log::start()
         return ESP_FAIL;
     }
 
-    if (!s_installed) {
+    /* Two tasks can reach this together: the event task from onAddressUp() and
+     * httpd from POST /config. Both used to call esp_log_set_vprintf, and the
+     * second returns the first's hook, so s_console became &hook and every log
+     * line recursed into itself until the stack went. One winner, by exchange. */
+    static std::atomic<bool> installing{false};
+    bool                     idle = false;
+    if (!s_installed && installing.compare_exchange_strong(idle, true)) {
         s_console   = esp_log_set_vprintf(&hook);
         s_installed = true;
+        installing.store(false);
     }
     ESP_LOGI(TAG, "console also to udp %s:%u", host.c_str(), *port);
     return ESP_OK;

@@ -50,6 +50,19 @@ struct Gate {
     bool     inFlight     = false;
 };
 
+/* A saved floor this far above what this boot corroborates is stale, not
+ * better: the path itself changed, because a firmware change moved the handler
+ * or a different clock source is being read. The rule below ("a slower boot
+ * must never overwrite a better floor") is right for a nanosecond of luck and
+ * wrong for a path that moved, and while it was absolute a stale seed biased
+ * every stamp of every boot after it. */
+constexpr int64_t kStaleNs = 500;
+
+constexpr bool stale(int64_t floorNs, int64_t savedNs)
+{
+    return savedNs != 0 && floorNs > 0 && floorNs - savedNs > kStaleNs;
+}
+
 constexpr bool corroborated(uint32_t band)
 {
     return band >= kCorroborate;

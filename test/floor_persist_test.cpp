@@ -166,6 +166,19 @@ void testMissingKey()
     EXPECT("both keys missing writes both floors", 3, floor_persist::judge(both).which);
 }
 
+/* A saved floor far above what this boot corroborates is stale, not better: the
+ * path moved. Without this the seed biased every stamp of every later boot, and
+ * the only signal was a warning. */
+void testStale()
+{
+    EXPECT("a floor above the seed is not stale on its own", 0,
+           floor_persist::stale(2650, 2600));
+    EXPECT("a rise past kStaleNs is stale", 1, floor_persist::stale(3200, 2600));
+    EXPECT("a lower floor is an improvement, not stale", 0, floor_persist::stale(2500, 2600));
+    EXPECT("no saved floor cannot be stale", 0, floor_persist::stale(3200, 0));
+    EXPECT("an unmeasured floor is not stale", 0, floor_persist::stale(0, 2600));
+}
+
 } // namespace
 
 int main()
@@ -177,6 +190,7 @@ int main()
     testNotReady();
     testGap();
     testMissingKey();
+    testStale();
 
     std::printf("%d checks, %d failed\n", gChecks, gFailed);
     return gFailed == 0 ? 0 : 1;

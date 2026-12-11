@@ -19,44 +19,46 @@ void GpsTime::requestAntennaBias(bool on)
 void GpsTime::requestGnss(uint8_t mask)
 {
     m_gnssReqMask = mask;
-    m_gnssReq     = true;
+    m_gnssReq.store(true, std::memory_order_release);
 }
 
 void GpsTime::requestSurvey(bool start, uint32_t durS, uint32_t accMm)
 {
     m_svinDurS  = durS;
     m_svinAccMm = accMm;
-    m_svinCmd   = start ? time_mode::kSurvey : time_mode::kStop;
+    m_svinCmd.store(start ? time_mode::kSurvey : time_mode::kStop,
+                    std::memory_order_release);
 }
 
 void GpsTime::requestFixPosition()
 {
-    m_svinCmd = time_mode::kFixed;
+    m_svinCmd.store(time_mode::kFixed, std::memory_order_release);
 }
 
 void GpsTime::requestAntDelay()
 {
-    m_tp5Cmd = true;
+    m_tp5Cmd.store(true, std::memory_order_release);
 }
 
 /* Bench setting, not persisted. */
 void GpsTime::requestPulseMs(uint32_t ms)
 {
     m_pulseMs = ms;
-    m_tp5Cmd  = true;
+    m_tp5Cmd.store(true, std::memory_order_release);
 }
 
 /* Bench setting, not persisted; 1000000 is 1 Hz. */
 void GpsTime::requestPeriodUs(uint32_t us)
 {
     m_periodUs = us;
-    m_tp5Cmd   = true;
+    m_tp5Cmd.store(true, std::memory_order_release);
 }
 
 void GpsTime::requestBaud(uint32_t baud, bool moduleToo)
 {
-    m_baudReq       = baud;
+    /* The module flag is written first: m_baudReq is the publish. */
     m_baudReqModule = moduleToo;
+    m_baudReq.store(baud, std::memory_order_release);
 }
 
 void GpsTime::requestDefaults()

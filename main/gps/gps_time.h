@@ -541,6 +541,9 @@ private:
     uint8_t m_awaitCls    = 0;
     uint8_t m_awaitId     = 0;
     int8_t  m_awaitResult = -1; /* -1 pending, 1 ACK, 0 NAK, -2 timed out */
+    /* Replies to messages whose wait already ended, still to be swallowed: a
+     * late CFG-MSG NAK would otherwise be taken for the next message's. */
+    uint8_t m_awaitStale  = 0;
 
     void logLockChange();
 
@@ -968,19 +971,22 @@ private:
      * task writes the UART or runs the parser. */
     volatile int8_t m_biasReq = -1; /* -1 none, 0 off, 1 on */
     /* Constellation mask, one bit per gnssId (see requestGnss()). */
-    volatile uint8_t m_gnssReqMask = 0;
-    volatile bool    m_gnssReq     = false;
+    /* The flag is the publish: release in the setter, acquire-and-clear here.
+     * It was four plain volatiles, which orders the flag but not the payload
+     * written before it, so the GPS task could act on the previous value. */
+    uint8_t           m_gnssReqMask = 0;
+    std::atomic<bool> m_gnssReq{false};
     uint8_t          m_gnssMask    = 0x65; /* GPS | Galileo | QZSS | GLONASS */
     bool             m_gnssAcked   = false;
     bool             m_gnssNaked   = false;
     /* Survey command: 0 idle, 1 start, 2 stop, 3 hold the current mean
      * (CFG-TMODE2; the mean comes from TIM-SVIN). */
-    volatile uint8_t  m_svinCmd = 0;
-    volatile bool     m_tp5Cmd  = false;
-    volatile uint32_t m_baudReq = 0;
+    std::atomic<uint8_t>  m_svinCmd{0};
+    std::atomic<bool>     m_tp5Cmd{false};
+    std::atomic<uint32_t> m_baudReq{0};
     /* A baud change that also writes CFG-PRT keeps the old rate so it can be
      * restored if the module stops talking at the new one. */
-    volatile bool     m_baudReqModule     = false;
+    bool              m_baudReqModule     = false;
     uint32_t          m_baudPrev          = 0;
     uint32_t          m_baudRevertTo      = 0; /* non-zero: write this back when frames resume */
     int64_t           m_baudRevertAtUs    = 0;
