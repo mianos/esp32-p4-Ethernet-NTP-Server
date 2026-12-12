@@ -1,0 +1,8 @@
+[Unit]
+Description=Pull the esp32p4-ntp viewer checkout and restart it
+Documentation=https://github.com/mianos/esp32-p4-Ethernet-NTP-Server
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/box/viewer
+ExecStart=/opt/box/viewer/update.sh

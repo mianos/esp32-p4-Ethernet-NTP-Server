@@ -1231,6 +1231,12 @@ long-term charts read from the box's own JSON. One process polls on a timer and
 every tab reads the same snapshot. Opening tabs does not change the load on the
 box. See `viewer/README.md`.
 
+Where it runs as a service, `viewer/update.sh` and the units in
+`viewer/systemd/` keep it on the tip of `main`. A timer pulls every 15 minutes
+and restarts the viewer only when the checkout moved. Without it the copy serving the page
+sat six commits behind for two weeks. A bug was fixed and stayed on the screen
+it was fixed for.
+
 ![the page against a live box](viewer/preview.png)
 
 ## Troubleshooting

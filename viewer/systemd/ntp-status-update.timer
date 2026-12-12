@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the box viewer on the tip of main
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
