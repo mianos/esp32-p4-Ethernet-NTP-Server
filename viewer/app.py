@@ -530,8 +530,12 @@ def verdict(doc: dict[str, Any], healthy: bool, recent: dict[str, Any]) -> tuple
     wire = sum(recent.get(k) or 0 for k in ("io_parity", "io_framing", "io_overrun"))
     if wire:
         notes.append(f"{wire} wire errors")
-    if (num(info.get("rbuf_peak")) or 0) > 0:
-        notes.append(f"receive backlog peaked {integer(info['rbuf_peak'])} B")
+    # rbuf_peak is the boot high-water mark, not a state: one byte queued during
+    # the start-up burst kept the headline at "Locked, with warnings" for the
+    # life of the boot. The current backlog is the state; the peak is in the
+    # details and is no longer an accusation.
+    if (num(info.get("rbuf_pending")) or 0) > 0:
+        notes.append(f"{integer(info['rbuf_pending'])} B waiting in the receive buffer")
 
     if window:
         for key, label in (("crc", "bad frames"), ("spikes", "edge spikes"),
