@@ -101,6 +101,7 @@ private:
     static esp_err_t gps_baud_post_handler(httpd_req_t *req);
     static esp_err_t eth_restart_post_handler(httpd_req_t *req);
     static esp_err_t firmware_get_handler(httpd_req_t *req);
+    static esp_err_t reboot_post_handler(httpd_req_t *req);
     static esp_err_t firmware_post_handler(httpd_req_t *req);
 
     /* Read a JSON body like readJsonBody(), which loops for ever on a socket

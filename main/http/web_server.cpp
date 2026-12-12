@@ -199,6 +199,7 @@ void NtpWebServer::register_routes()
         {"/coredump",     HTTP_POST, coredump_post_handler, Access::Token},
         {"/config",       HTTP_GET,  config_get_handler,  Access::Open},
         {"/config",       HTTP_POST, config_post_handler, Access::Token},
+        {"/reboot",       HTTP_POST, reboot_post_handler, Access::Token},
         {"/config/reset", HTTP_POST, config_reset_post_handler, Access::Token},
         {"/ntp/sync",     HTTP_POST, sync_post_handler,   Access::Token},
         {"/ntp/txlag",    HTTP_POST, txlag_post_handler,  Access::Token},
@@ -1908,6 +1909,18 @@ esp_err_t NtpWebServer::eth_restart_post_handler(httpd_req_t *req)
 /* Writes the body to the inactive slot and reboots into it. esp_ota_end()
  * checks it is an app image for this chip; a valid but bad image is caught by
  * the rollback in eth_link.cpp. The route needs the token once one is set. */
+/* Reboot without a flash. The OTA path was the only reboot this box had, which
+ * makes "boot it again and watch" cost an upload. */
+esp_err_t NtpWebServer::reboot_post_handler(httpd_req_t *req)
+{
+    JsonWrapper doc;
+    doc.AddItem("rebooting", true);
+    sendJson(req, doc, 202);
+    vTaskDelay(pdMS_TO_TICKS(500));
+    esp_restart();
+    return ESP_OK;
+}
+
 esp_err_t NtpWebServer::firmware_post_handler(httpd_req_t *req)
 {
     if (req->content_len <= 0) {
