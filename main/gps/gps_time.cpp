@@ -327,6 +327,7 @@ void GpsTime::task()
         watchRxSilence(nowUs);
         watchPoorSeconds(nowUs);
         scanBaudIfDue(nowUs);
+        checkStream(nowUs);
         secondHousekeeping(nowUs);
         applyBaudRequest(nowUs);
         applyBaudRevert(nowUs);

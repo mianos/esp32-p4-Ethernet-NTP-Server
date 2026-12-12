@@ -424,6 +424,13 @@ GpsTime::Status GpsTime::status() const
     }
 
     const int64_t nowUs = esp_timer_get_time();
+    /* The receiver's stream: -1 before the first frame, then the age of the
+     * last one, or of the start of the silence, whichever is longer. */
+    if (m_streamAtUs != 0) {
+        st.streamAgeMs   = static_cast<int32_t>((nowUs - m_streamAtUs) / 1000);
+        st.streamStalled = st.streamAgeMs > static_cast<int32_t>(kStreamQuietUs / 1000);
+    }
+    st.streamRecoveries = m_streamRecoveries;
     if (st.ppsCount != 0) {
         st.ppsAgeUs = nowUs - ppsMonoUs;
     }

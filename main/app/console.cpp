@@ -640,6 +640,18 @@ int cmdGps(void *, int argc, char **argv)
     return 1;
 }
 
+/* A hung task is invisible otherwise: the box keeps serving from what it already
+ * knows, and a quiet receiver looks like a quiet receiver. */
+int cmdTasks(void *, int, char **)
+{
+    static char buf[1400];
+    std::memset(buf, 0, sizeof(buf));
+    vTaskList(buf);
+    std::printf("%-16s %-2s %-4s %-6s %-5s %s\n", "name", "st", "prio", "stack", "core", "state");
+    std::printf("%s", buf);
+    return 0;
+}
+
 int cmdIntr(void *, int, char **)
 {
     return esp_intr_dump(stdout) == ESP_OK ? 0 : 1;
@@ -693,6 +705,7 @@ esp_err_t console::start()
     add("token", "Show, set or clear the API token that writes and the log need", "[set <value> | clear]",
         cmdToken);
     add("intr", "Which interrupt is on which core", "", cmdIntr);
+    add("tasks", "Every task with its state and stack high-water mark", "", cmdTasks);
     add("eth", "Link state, or restart the MAC", "[restart]", cmdEth);
     add("gps", "Receiver state, survey, reset, antenna, mask, holdover test",
         "[survey <stop|fix> | reset [soft|hard|power|cold] | ant <on|off> | gnss <hex> | "

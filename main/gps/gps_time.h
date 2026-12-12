@@ -120,6 +120,10 @@ public:
         uint32_t anchorUntrusted = 0; /* the edge failed its gates */
         uint32_t anchorPushed    = 0; /* reached pushRateSample() */
         uint32_t rateResets      = 0; /* resetRateWindow() calls */
+        /* Receiver stream health. Age is -1 before the first frame. */
+        int32_t  streamAgeMs     = -1;
+        bool     streamStalled   = false;
+        uint32_t streamRecoveries = 0;
         /* The last reset's reason, see ResetReason. */
         uint8_t rateResetReason = 0;
 
@@ -518,6 +522,8 @@ private:
     void publishIfDue(int64_t nowUs);
     void pollTimTp(int64_t nowUs);
     void watchRxSilence(int64_t nowUs);
+    void checkStream(int64_t nowUs);
+    void recoverStream(int64_t nowUs);
     void watchPoorSeconds(int64_t nowUs);
     void scanBaudIfDue(int64_t nowUs);
     void secondHousekeeping(int64_t nowUs);
@@ -664,6 +670,11 @@ private:
     /* The last edge, for the holdover and the dispersion growth. */
     int64_t m_lastEdgeUs = -1;
 
+    /* The extent of the receiver's silence, for the status page: 0 while frames
+     * are arriving. */
+    int64_t  m_silentSinceUs   = 0;
+    uint32_t m_streamRecoveries = 0;
+
     /* Why the rate window is or is not filling. Plain counters, relaxed: they
      * are telemetry, and any order is good enough to read them. */
     std::atomic<uint32_t> m_anchorCalls{0};
@@ -672,6 +683,13 @@ private:
     std::atomic<uint32_t> m_anchorUntrusted{0};
     std::atomic<uint32_t> m_anchorPushed{0};
     std::atomic<uint32_t> m_rateResets{0};
+    /* The watchdog's own state: the last frame it saw, from the frame counter,
+     * so it does not depend on the baud scan's bookkeeping. */
+    uint32_t m_framesSeen   = 0;
+    int64_t  m_streamAtUs   = 0;
+    int64_t  m_streamDiagUs = 0;
+    int64_t  m_lastRecoverUs = 0;
+    uint32_t m_recoverTries  = 0;
     /* Checked every kAnchorReportCalls calls: if the push count has not moved,
      * the rate window cannot fill and the box will never lock. */
     uint32_t              m_anchorPushedAtCheck = 0;

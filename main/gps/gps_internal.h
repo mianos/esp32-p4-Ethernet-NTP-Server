@@ -76,6 +76,15 @@ constexpr int64_t kHoldSettleUs = 30000000;
 
 /* The receiver sends at 1 Hz, so 5 s of silence is a dead line. */
 constexpr int64_t kFrameSilenceUs = 5000000;
+/* The receiver can stop transmitting while its PPS keeps pulsing, and the baud
+ * scan cannot fix that: it is alive at a rate we already listen to, and quiet.
+ * Re-programme it instead, at most this often, this many times per silence. */
+/* Quiet this long with frames, while PPS is still arriving, is a receiver that
+ * has stopped talking. Ten seconds is ten missed solutions. */
+constexpr int64_t  kStreamQuietUs   = 10000000;
+constexpr int64_t  kPpsFreshUs      = 2000000;
+constexpr int64_t  kRecoverRetryUs  = 30000000;
+constexpr uint32_t kRecoverMaxTries = 10;
 
 /* NAV-PVT arrives tens of ms after the edge it describes. An edge older than
  * this cannot be paired with it unambiguously, so the message is not used. */

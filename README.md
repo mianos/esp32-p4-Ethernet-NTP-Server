@@ -1264,6 +1264,13 @@ holdover window ending. If `gps_pps_suppressed_s` is present someone armed
 is a boot under a minute old. If `rate_n` sits still, read the anchor counters
 below to see which step is losing the samples, and the holdover will stay at
 three seconds.
+- **`gps_stream_age_ms` climbs and `gps_stream_stalled` is 1.** Nothing has come
+out of the receiver's UART. `fix` and `satellites` still read their last values,
+so they say the box is fine. The poll task re-programs the module after ten
+seconds of silence, up to ten times, and counts each attempt in
+`gps_stream_recoveries`. If the age climbs and that count does not, the GPS
+task itself has stopped. `status_seq` stops advancing with it, and no watchdog
+inside that task can see it.
 - **`gps_anchor_calls` climbs but `gps_anchor_pushed` does not.** The rate
 window cannot fill and the box will never claim stratum 1. `gps_anchor_stale`
 counts edges older than the 900 ms pairing window, `gps_anchor_dup_edge` counts

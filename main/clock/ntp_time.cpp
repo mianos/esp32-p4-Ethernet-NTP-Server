@@ -235,7 +235,12 @@ void NtpTime::stopFallback()
         return;
     }
     ESP_LOGI(TAG, "stopping the fallback upstream client");
-    stop();
+    /* stopLocked, not stop(): this already holds m_switchLock, and stop() takes
+     * it again. The mutex is not recursive, so the second take blocked for ever
+     * on the same task. Every handover from the upstream to the GPS hung the
+     * GPS task there, which is why a box that booted with the network up sat at
+     * stratum 3 until it was power-cycled. */
+    stopLocked();
 }
 
 esp_err_t NtpTime::start(Settings::TimeSource source, const std::string &server)

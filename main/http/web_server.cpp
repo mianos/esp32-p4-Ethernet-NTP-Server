@@ -450,6 +450,11 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
     json.AddItem("gps_sats", static_cast<double>(gps.satellites));
     /* Why anchor() did or did not produce a rate sample. A fit that never
      * completes leaves no trace otherwise: the early returns are silent. */
+    if (gps.streamAgeMs >= 0) {
+        json.AddItem("gps_stream_age_ms", static_cast<double>(gps.streamAgeMs));
+    }
+    json.AddItem("gps_stream_stalled", gps.streamStalled);
+    json.AddItem("gps_stream_recoveries", static_cast<double>(gps.streamRecoveries));
     json.AddItem("gps_anchor_calls", static_cast<double>(gps.anchorCalls));
     json.AddItem("gps_anchor_pushed", static_cast<double>(gps.anchorPushed));
     json.AddItem("gps_anchor_dup_edge", static_cast<double>(gps.anchorDupEdge));
@@ -654,6 +659,13 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
     if (gps.ppsAgeUs >= 0) {
         m.micros("ntpbox_gps_pps_age_seconds", static_cast<double>(gps.ppsAgeUs));
     }
+    /* A receiver that has stopped talking reads as stale here rather than as
+     * healthy: fix and sats freeze, so they cannot be trusted on their own. */
+    if (gps.streamAgeMs >= 0) {
+        m.gaugeInt("ntpbox_gps_stream_age_seconds", static_cast<int64_t>(gps.streamAgeMs / 1000));
+    }
+    m.flag("ntpbox_gps_stream_stalled", gps.streamStalled);
+    m.counter("ntpbox_gps_stream_recoveries_total", gps.streamRecoveries);
     m.counter("ntpbox_gps_frames_total", gps.frames);
     m.counter("ntpbox_gps_frames_dropped_checksum_total", gps.droppedChecksum);
     m.counter("ntpbox_gps_frames_dropped_length_total", gps.droppedLength);

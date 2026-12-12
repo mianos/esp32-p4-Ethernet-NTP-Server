@@ -68,10 +68,86 @@ void GpsTime::watchRxSilence(const int64_t nowUs)
         /* Reset the decoder (a stuck frame is the likelier cause) and give
          * the current rate a full first-rate turn before moving. */
         m_decoder.reset();
-        m_nextScanUs = nowUs + kFirstRateUs;
+        m_silentSinceUs = nowUs;
+        m_nextScanUs    = nowUs + kFirstRateUs;
         ESP_LOGW(TAG, "no frames for %lld ms: rescanning the baud rate",
                  static_cast<long long>(gapUs / 1000));
     }
+}
+
+/* The receiver can stop transmitting and keep pulsing. Its PPS is a separate
+ * pin, so that is visible here, and the fix is to programme it again rather than
+ * to change our own rate: the baud scan assumes a rate mismatch, and this is a
+ * module that is running and quiet.
+ *
+ * Found on 2026-12-12: a cold start left the box deaf for seven hours. fix and
+ * sats read 5 and 16 the whole time, because they were the last values decoded
+ * before the line went quiet. */
+void GpsTime::checkStream(const int64_t nowUs)
+{
+    /* Both counters, not a flag: the baud scan clears m_frameSeen when it takes
+     * over a silence, and the watchdog used to be armed by the same flag, so it
+     * never fired in the case it exists for. */
+    /* Before any return: whatever the gate is, this says so. */
+    if (nowUs - m_streamDiagUs > 30000000) {
+        m_streamDiagUs = nowUs;
+        ESP_LOGW(TAG, "stream: age %lld ms, frames %u, bridge %d, tries %u, recoveries %u",
+                 static_cast<long long>(m_streamAtUs == 0 ? -1 : (nowUs - m_streamAtUs) / 1000),
+                 static_cast<unsigned>(m_decoder.frames()), m_bridgeActive ? 1 : 0,
+                 static_cast<unsigned>(m_recoverTries), static_cast<unsigned>(m_streamRecoveries));
+    }
+    const uint32_t frames = m_decoder.frames();
+    if (frames != m_framesSeen) {
+        m_framesSeen   = frames;
+        m_streamAtUs   = nowUs;
+        m_recoverTries = 0;
+    }
+    if (m_bridgeActive || m_streamAtUs == 0) {
+        return;
+    }
+    if (nowUs - m_streamAtUs < kStreamQuietUs) {
+        return;
+    }
+    /* No PPS condition here. Requiring the edges to be fresh assumed a module
+     * that is running and quiet, and a cold start can stop both -- so the gate
+     * that says "this is a receiver fault" was the gate that stopped it
+     * recovering. An off module costs at most kRecoverMaxTries write-only
+     * frames, which is what the cap is for. */
+    if (m_recoverTries >= kRecoverMaxTries || nowUs - m_lastRecoverUs < kRecoverRetryUs) {
+        return;
+    }
+    m_lastRecoverUs = nowUs;
+    ++m_recoverTries;
+    ++m_streamRecoveries;
+    recoverStream(nowUs);
+}
+
+void GpsTime::recoverStream(const int64_t nowUs)
+{
+    const uint32_t configured = m_baud;
+    ESP_LOGW(TAG, "no frames for %lld ms with PPS arriving: re-initialising the receiver",
+             static_cast<long long>((nowUs - m_streamAtUs) / 1000));
+
+    /* One of two things happened. It is listening at our rate and has stopped
+     * talking, or it reset itself and came back at the factory 9600. CFG-PRT at
+     * a rate nothing is listening to is ignored, so both are tried. */
+    sendCfgPrt(configured);
+    uart_wait_tx_done(kUart, pdMS_TO_TICKS(50));
+    if (configured != 9600) {
+        uart_set_baudrate(kUart, 9600);
+        const int8_t prt = sendCfgPrt(configured);
+        uart_wait_tx_done(kUart, pdMS_TO_TICKS(50));
+        uart_set_baudrate(kUart, configured);
+        if (prt == 1) {
+            ESP_LOGW(TAG, "receiver answered at 9600: it had reset to the factory rate");
+        }
+    }
+
+    /* A frame cut short in the decoder would swallow the first bytes of the
+     * answer to the re-configuration. */
+    m_decoder.reset();
+    m_frameSeen = false;
+    configureModule();
 }
 
 void GpsTime::watchPoorSeconds(const int64_t nowUs)

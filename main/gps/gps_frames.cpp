@@ -54,6 +54,10 @@ void GpsTime::onFrame(const ubx::Frame &frame)
     const uint8_t cls = frame.cls;
     const uint8_t id  = frame.id;
     m_lastFrameUs     = esp_timer_get_time();
+    /* The watchdog stands down, and the next silence starts with a full budget
+     * of attempts. */
+    m_silentSinceUs = 0;
+    m_recoverTries  = 0;
     ++m_secFrames;
     m_recentFrames[m_recentAt++ % 16] = static_cast<uint16_t>((cls << 8) | id);
     if (!m_frameSeen) {

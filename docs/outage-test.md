@@ -100,12 +100,46 @@ which is why the box looked healthy while it was deaf.
 
 ## What this test found
 
-- The failure is a silent UART stall, not a lock-gate or a servo problem.
-- It survives a reboot of the board only if the receiver is also reset, which
-  is what a power cut does.
-- `fix` and `sats` cannot be used to judge receiver health on their own, since
-  they freeze rather than fall.
+Run B does not reproduce a mute receiver. It reproduces a **hung GPS task**, and
+the receiver is innocent:
 
-The fix belongs in the receiver poll task. If no valid frame arrives for ten
-seconds while PPS edges are still arriving, log it and re-initialise the module
-at the configured rate. Then re-apply the message set.
+```
+status_seq          frozen at 49        <- publishStatus stopped
+gps_stream_age_ms   climbing            <- computed live by the reader
+msg_ubx             frozen at 9707
+```
+
+`vTaskList` shows the GPS task `Blocked`, not running and not spinning. It is
+waiting on a mutex it already holds:
+
+```
+NtpTime::stopFallback()   MutexLock lock(m_switchLock);
+                          stop();          <- stop() takes m_switchLock again
+```
+
+`m_switchLock` is `xSemaphoreCreateMutex()`, which is not recursive, so the
+second take by the same task waits for ever. `stopFallback()` is reached from
+`ClockSource::disengage()` on every handover from the upstream clock to the
+GPS. On a cold start the network is usually up before the receiver has a time
+solution. The upstream therefore takes the clock first, and the handover is
+guaranteed.
+
+That is the seven-hour outage. The box went deaf at the handover and kept
+serving the upstream at stratum 3. Only a power cycle recovered it, because a
+fresh boot with the receiver already settled never hands over.
+
+`stopLocked()` is the fix, called with the lock already held. After it, the same
+run:
+
+```
+t=55s   stratum=3   owner=upstream
+t=67s   stratum=16  owner=gps       <- handover, task alive
+t=127s  stratum=1   owner=gps
+```
+
+Two conclusions worth keeping:
+
+- `fix` and `sats` cannot judge receiver health, because they freeze rather than
+  fall when the task reading them stops.
+- A watchdog inside the GPS task cannot detect a hung GPS task. That needs
+  `gps_stream_age_ms` read from outside, which is why the metric exists.
