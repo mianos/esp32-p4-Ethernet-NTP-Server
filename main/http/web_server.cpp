@@ -447,6 +447,15 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
     const GpsTime::Status gps = GpsTime::instance().status();
     json.AddItem("gps_fix", static_cast<double>(gps.fixType));
     json.AddItem("gps_sats", static_cast<double>(gps.satellites));
+    /* Why anchor() did or did not produce a rate sample. A fit that never
+     * completes leaves no trace otherwise: the early returns are silent. */
+    json.AddItem("gps_anchor_calls", static_cast<double>(gps.anchorCalls));
+    json.AddItem("gps_anchor_pushed", static_cast<double>(gps.anchorPushed));
+    json.AddItem("gps_anchor_dup_edge", static_cast<double>(gps.anchorDupEdge));
+    json.AddItem("gps_anchor_stale", static_cast<double>(gps.anchorStale));
+    json.AddItem("gps_anchor_untrusted", static_cast<double>(gps.anchorUntrusted));
+    json.AddItem("gps_rate_resets", static_cast<double>(gps.rateResets));
+    json.AddItem("gps_rate_reset_reason", static_cast<double>(gps.rateResetReason));
     if (gps.ppsAgeUs >= 0) {
         json.AddItem("gps_pps_age_ms", static_cast<double>(gps.ppsAgeUs / 1000));
     }

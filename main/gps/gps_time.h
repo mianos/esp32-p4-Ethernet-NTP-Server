@@ -111,6 +111,18 @@ public:
         /* Which gate said no, for the log; see lock_gate.h. */
         lock_gate::Reason lockReason = lock_gate::Reason::none;
 
+        /* Why anchor() did or did not produce a rate sample. Counted since boot,
+         * because the only symptom of the silent early returns was a rate fit
+         * that never completed. */
+        uint32_t anchorCalls     = 0;
+        uint32_t anchorDupEdge   = 0; /* this edge was already anchored */
+        uint32_t anchorStale     = 0; /* edge older than the pairing window */
+        uint32_t anchorUntrusted = 0; /* the edge failed its gates */
+        uint32_t anchorPushed    = 0; /* reached pushRateSample() */
+        uint32_t rateResets      = 0; /* resetRateWindow() calls */
+        /* The last reset's reason, see ResetReason. */
+        uint8_t rateResetReason = 0;
+
         /* esp_timer's rate error against GPS in ppb (positive is fast), the
          * anchors in the fit, and the current lock window. */
         int32_t  ratePpb      = 0;
@@ -581,7 +593,15 @@ private:
     void pushRateSample(int64_t monoNs, int64_t utcNs);
 
     /* Drop the rate fit and seed it again from the next edge. */
-    void resetRateWindow();
+    /* Why the rate window was emptied. */
+    enum ResetReason : uint8_t {
+        kResetReacquire = 1, /* edges refused three in a row */
+        kResetGap       = 2, /* no reference for longer than kRateGapNs */
+        kResetStep      = 3, /* the reference jumped more than kRateResetNs */
+        kResetClockStep = 4, /* the system clock was stepped */
+    };
+
+    void resetRateWindow(ResetReason why);
 
     /* The gates are lock_gate.h's; this votes them, one vote per edge, since
      * status() and replyFacts() both call it. */
@@ -643,6 +663,19 @@ private:
     mutable portMUX_TYPE m_mux = portMUX_INITIALIZER_UNLOCKED;
     /* The last edge, for the holdover and the dispersion growth. */
     int64_t m_lastEdgeUs = -1;
+
+    /* Why the rate window is or is not filling. Plain counters, relaxed: they
+     * are telemetry, and any order is good enough to read them. */
+    std::atomic<uint32_t> m_anchorCalls{0};
+    std::atomic<uint32_t> m_anchorDupEdge{0};
+    std::atomic<uint32_t> m_anchorStale{0};
+    std::atomic<uint32_t> m_anchorUntrusted{0};
+    std::atomic<uint32_t> m_anchorPushed{0};
+    std::atomic<uint32_t> m_rateResets{0};
+    /* Checked every kAnchorReportCalls calls: if the push count has not moved,
+     * the rate window cannot fill and the box will never lock. */
+    uint32_t              m_anchorPushedAtCheck = 0;
+    std::atomic<uint8_t>  m_rateResetReason{0};
 
     /* What the 1588 rate register is believed to hold, and the slew it was set
      * with: the register model pushRateNow() argues from. It was four

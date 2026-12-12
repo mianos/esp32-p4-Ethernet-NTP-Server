@@ -1261,9 +1261,17 @@ responder says `li=3 stratum=16`. Check `ntp_synced`, `last_sync` and
 holdover window ending. If `gps_pps_suppressed_s` is present someone armed
 `/gps/pps`, and zero stands the edges back up.
 - **`rate_n` climbs but `rate_ppm` stays 0.** The fit needs 60 anchors. That
-is a boot under a minute old. If `rate_n` sits still, no anchors are being
-paired. The PPS interrupt or the
-UBX frames are missing, and the holdover will stay at three seconds.
+is a boot under a minute old. If `rate_n` sits still, read the anchor counters
+below to see which step is losing the samples, and the holdover will stay at
+three seconds.
+- **`gps_anchor_calls` climbs but `gps_anchor_pushed` does not.** The rate
+window cannot fill and the box will never claim stratum 1. `gps_anchor_stale`
+counts edges older than the 900 ms pairing window, `gps_anchor_dup_edge` counts
+edges already anchored, and `gps_anchor_untrusted` counts edges refused by the
+gates. `gps_rate_resets` with `gps_rate_reset_reason` says why the window was
+emptied. 1 is edges refused, 2 is no reference for three seconds, 3 is a
+reference that jumped 100 ms, 4 is a clock step. `anchor()` logs the same
+breakdown once every 300 edges while the push count is not moving.
 - **Zero satellites with a fix, `agc` pegged, `cn0_max` 0.** An open or
   unpowered
 feed, not a configuration fault. Check `V_ANT` on pin 1 and the connector.

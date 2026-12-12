@@ -244,6 +244,14 @@ void GpsTime::publishStatus()
     st.servoClamps       = m_servoClamps;
     st.edgeSpikes        = m_edgeSpikes;
     st.edgeOutliers      = m_edgeOutliers;
+    /* Why the rate window is or is not filling. */
+    st.anchorCalls       = m_anchorCalls.load(std::memory_order_relaxed);
+    st.anchorDupEdge     = m_anchorDupEdge.load(std::memory_order_relaxed);
+    st.anchorStale       = m_anchorStale.load(std::memory_order_relaxed);
+    st.anchorUntrusted   = m_anchorUntrusted.load(std::memory_order_relaxed);
+    st.anchorPushed      = m_anchorPushed.load(std::memory_order_relaxed);
+    st.rateResets        = m_rateResets.load(std::memory_order_relaxed);
+    st.rateResetReason   = m_rateResetReason.load(std::memory_order_relaxed);
     st.edgeRejects       = m_edgeRejects;
     st.lastEdgeTrusted   = m_lastEdgeTrusted;
     ex.dopAtUs           = m_dopAtUs;

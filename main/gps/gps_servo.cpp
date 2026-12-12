@@ -9,10 +9,33 @@
 #include "gps/phcslew.h"
 #include "gps/pps_latency.h"
 
+/* Edges between the "no rate sample" warnings: five minutes at 1 Hz. */
+constexpr uint32_t kAnchorReportCalls = 300;
+
 using namespace gps_detail;
 
 void GpsTime::anchor(time_t second)
 {
+    const uint32_t calls = m_anchorCalls.fetch_add(1, std::memory_order_relaxed) + 1;
+    /* Once every five minutes at 1 Hz: say which early return is being taken,
+     * but only while no sample is getting through. A silent fail here costs the
+     * box its stratum for as long as the boot lasts. */
+    if ((calls % kAnchorReportCalls) == 0) {
+        const uint32_t pushed = m_anchorPushed.load(std::memory_order_relaxed);
+        if (pushed == m_anchorPushedAtCheck) {
+            ESP_LOGW(TAG,
+                     "no rate sample in %u edges (%u of %u stale, %u dup, %u untrusted, "
+                     "%u window resets, last reason %u)",
+                     static_cast<unsigned>(kAnchorReportCalls),
+                     static_cast<unsigned>(m_anchorStale.load(std::memory_order_relaxed)),
+                     static_cast<unsigned>(calls),
+                     static_cast<unsigned>(m_anchorDupEdge.load(std::memory_order_relaxed)),
+                     static_cast<unsigned>(m_anchorUntrusted.load(std::memory_order_relaxed)),
+                     static_cast<unsigned>(m_rateResets.load(std::memory_order_relaxed)),
+                     static_cast<unsigned>(m_rateResetReason.load(std::memory_order_relaxed)));
+        }
+        m_anchorPushedAtCheck = pushed;
+    }
     int64_t  ppsMonoUs = 0;
     int64_t  ppsMonoNs = 0;
     int64_t  ppsPtpNs  = 0;
@@ -46,11 +69,13 @@ void GpsTime::anchor(time_t second)
 
     /* No edge, or this edge is already anchored. */
     if (ppsCount == 0 || ppsCount == m_pairedCount) {
+        m_anchorDupEdge.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
     const int64_t ageUs = esp_timer_get_time() - ppsMonoUs;
     if (ageUs < 0 || ageUs > kPairWindowUs) {
+        m_anchorStale.fetch_add(1, std::memory_order_relaxed);
         /* Too long after the edge to be about it; pairing could be a second
          * out. */
         return;
@@ -165,8 +190,9 @@ void GpsTime::anchor(time_t second)
     portEXIT_CRITICAL(&m_mux);
 
     if (!trusted) {
+        m_anchorUntrusted.fetch_add(1, std::memory_order_relaxed);
         if (streak == kRejectStreakReacquire) {
-            resetRateWindow();
+            resetRateWindow(kResetReacquire);
             ESP_LOGW(TAG,
                      "servo: %u edges in a row refused (spacing or second continuity) "
                      "- refitting the rate",
@@ -259,6 +285,7 @@ void GpsTime::anchor(time_t second)
                  static_cast<double>(errorNs) / static_cast<double>(gapUs) * 1e3);
     }
 
+    m_anchorPushed.fetch_add(1, std::memory_order_relaxed);
     pushRateSample(ppsMonoNs != 0 ? ppsMonoNs : ppsMonoUs * 1000,
                    static_cast<int64_t>(second) * 1000000000);
 
@@ -399,8 +426,10 @@ size_t GpsTime::drainSamples(uint32_t since, Sample *out, size_t max, uint32_t &
     return copied;
 }
 
-void GpsTime::resetRateWindow()
+void GpsTime::resetRateWindow(ResetReason why)
 {
+    m_rateResets.fetch_add(1, std::memory_order_relaxed);
+    m_rateResetReason.store(static_cast<uint8_t>(why), std::memory_order_relaxed);
     m_rateCount       = 0;
     m_rateNext        = 0;
     m_lastRateOffsetSet = false;
@@ -419,7 +448,7 @@ void GpsTime::pushRateSample(int64_t monoNs, int64_t utcNs)
     /* After a gap, drop the window and the spanning sample. */
     if (m_lastRateMonoSet && monoNs - m_lastRateMonoNs > kRateGapNs) {
         const int64_t gapMs = (monoNs - m_lastRateMonoNs) / 1000000;
-        resetRateWindow();
+        resetRateWindow(kResetGap);
         m_lastRateMonoNs  = monoNs;
         m_lastRateMonoSet = true;
         ESP_LOGW(TAG, "servo: %lld s without a reference, dropping the rate window",
@@ -430,7 +459,7 @@ void GpsTime::pushRateSample(int64_t monoNs, int64_t utcNs)
     if (m_lastRateOffsetSet && (offsetNs - m_lastRateOffsetNs > kRateResetNs ||
                                 m_lastRateOffsetNs - offsetNs > kRateResetNs)) {
         const int64_t stepMs = (offsetNs - m_lastRateOffsetNs) / 1000000;
-        resetRateWindow();
+        resetRateWindow(kResetStep);
         ESP_LOGW(TAG, "servo: %+lld ms step in the reference, refitting the rate",
                  static_cast<long long>(stepMs));
     }
@@ -627,7 +656,7 @@ void GpsTime::steer()
 
         /* Steps below kRateResetNs do not trip pushRateSample()'s detector, and
          * would hold tieMaxNs over the lock bound until the window flushed. */
-        resetRateWindow();
+        resetRateWindow(kResetClockStep);
 
         /* The set lands tens of us late; slew the residue out now. */
         struct timespec after = {};
