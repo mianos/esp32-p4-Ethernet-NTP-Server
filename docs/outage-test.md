@@ -137,7 +137,7 @@ t=67s   stratum=16  owner=gps       <- handover, task alive
 t=127s  stratum=1   owner=gps
 ```
 
-Two conclusions worth keeping:
+Two things follow from that:
 
 - `fix` and `sats` cannot judge receiver health, because they freeze rather than
   fall when the task reading them stops.

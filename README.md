@@ -6,11 +6,11 @@ Between pulses the time comes from the EMAC's IEEE 1588 counter, which a
 frequency servo holds on rate. That counter also timestamps packets in hardware.
 The board serves NTPv3/v4 on UDP/123 over IPv4 and IPv6, and PTP over Ethernet.
 
-It has the same HTTP endpoints as the other
-[mianesp](https://github.com/mianos/mianesp) devices: `/healthz`, `/config`,
-OTA. It also has `/metrics` for Prometheus and `/logs` for the last few hundred
-lines of its own log. There is a serial console on the flashing cable. It can be
-configured with no working network.
+The HTTP surface matches the other
+[mianesp](https://github.com/mianos/mianesp) devices: `/healthz`, `/config` and
+OTA. It adds `/metrics` for Prometheus and `/logs` for the last few hundred
+lines of the box's own log. On the flashing cable there is also a serial
+console, which is how a box with no working network still gets configured.
 
 Target board: **Waveshare ESP32-P4-ETH** (ESP32-P4NRW32, 32 MB flash, IP101GRI
 10/100 PHY, RJ45). The P4 has an Ethernet MAC and no PHY. The board's IP101 is
@@ -123,7 +123,7 @@ it.
 - RFC 5905's last-minute window
 - what a reply says when the source is unlocked, or when the answer is a
 kiss-o'-death
-- the octet that carries the indicator
+- the octet that holds the indicator
 - the TAI-UTC offset PTP announces
 
 2026 has no leap pending. The steady state is the case that runs for years, and
@@ -213,7 +213,7 @@ record is the one taken before the step. The claim comes at 70.7 s.
 
 No stratum-1 second in the first three minutes after it had the counter more
 than 330 ns from its edge. A client polling early gets LI 3 and stratum 16, and
-discards the answer. That is what the gate is for.
+discards the answer. The gate exists for that.
 
 The address the lease prints is the one to use. `curl http://<box>/healthz` and
 `ping` should both answer, and `<box>` is that address in every example below. A
@@ -319,9 +319,9 @@ defaults` is the command that forgets the receiver's own setup.
 
 ## Configuration
 
-`/config` accepts and returns a flat JSON object. Values are strings. Unknown
-keys are ignored. An older or newer client will not break it. Everything is
-stored in NVS and survives a reboot.
+`/config` reads and writes a flat JSON object whose values are all strings, and
+keeps it in NVS so a reboot does not lose it. Unknown keys are ignored. That is what lets a client older or newer than the
+firmware work: it sends what it knows and gets back what the box has.
 
 | Key | Default | Effect |
 |---|---|---|
@@ -450,7 +450,7 @@ above:
 | serving | `ntpbox_ntp_serving`, `..._stratum`, `..._leap`, `..._demoted`, `..._root_delay_seconds`, `..._root_dispersion_seconds`, `..._requests_total`, `..._answered_total`, `..._kod_total`, `..._dropped_total`, `..._clients`, `..._rate_per_minute`, `..._tx_lag_seconds`, `..._tx_scatter_seconds`, `..._tx_corrected_total`, `..._serve_bound_seconds`, `..._malformed_total`, `..._limited_total`, `..._interleaved_*` |
 
 The families that only apply sometimes are absent rather than zero. So are the
-receiver's. Each waits for the message that carries it:
+receiver's. Each waits for the message that answers it:
 
 - the UART counters, until MON-IO has answered
 - the C/N0 group, until satellites are being used
@@ -481,7 +481,7 @@ Four more say why it stopped, or that something else will break first:
 - `ntpbox_api_refused_total` climbing while `ntpbox_api_requests_total` barely
 moves: somebody is guessing at the token.
 - `ntpbox_log_dropped_bytes_total` climbing: the RAM log has lost its history,
-which is what a crash note needs.
+which a crash note needs.
 - `ntpbox_gps_jamming_index` rising while `ntpbox_gps_agc_count` falls: an
 interferer, not weather.
 
@@ -503,7 +503,7 @@ $ curl -s -X POST http://<box>/config/reset
 ```
 
 Either `X-Auth-Token: <token>` or `Authorization: Bearer <token>`. The compare
-is constant-time, and 401 carries `WWW-Authenticate: Bearer`. Refusals are
+is constant-time, and a 401 sends `WWW-Authenticate: Bearer`. Refusals are
 logged once every twenty. An attacker cannot use the log as a lever. They are
 also counted: `ntpbox_api_refused_total` against `ntpbox_api_requests_total` is
 the same fact, without needing the token to read it.
@@ -570,11 +570,11 @@ the host moves.
 If a whole pass hears nothing, a reset is sent at every rate, at most once a
 minute, and the scan resumes at 9600.
 
-Only the receiver's IO section is saved to its flash. A new rate therefore
-survives a power cut, without pinning the message rates and the constellation
-mask to that boot. The module does not resume its periodic output until it is
-power-cycled. The old rate is written back if frames stop. It never ACKs
-`CFG-PRT`. Silence means carry on and only a NAK stops the move.
+Only the receiver's IO section goes to its flash. A new rate therefore
+survives a power cut without also pinning the message rates and the constellation
+mask to the boot that set them. The rate stays until the module is power-cycled, and the
+firmware writes the old one back if frames stop arriving. This module never ACKs
+`CFG-PRT`, so silence means the change took, and only a NAK stops the move.
 
 ### Constellations
 
@@ -805,7 +805,7 @@ step. The bias is up to 20 ppm on top of the fitted rate (`phc_slew_ppb`,
 `phc_phase_ns`). The second boundary moves onto the edge smoothly.
 
 Stepping was worse. A step of up to 10 µs every hour or two showed up as a
-discontinuity in served time and in every stamp PTP carries. It also left the
+discontinuity in served time and in every PTP stamp. It also left the
 ~20 µs read-to-set gap behind as a landing error to be learned.
 
 Only a phase beyond 1 ms is stepped now (`phc_steps`), because slewing that far
@@ -844,8 +844,8 @@ What a client sees: chrony on another host on the LAN, interleaved (`xleave`),
 polling this box at 64 s. It reports `Offset -5ns` over 453 s of samples.
 
 The ~2 µs of scatter beneath that figure is the client's, not the server's.
-0.044 ppm of its own skew across one poll interval is 2.8 µs, which is what the
-per-exchange standard deviation shows.
+0.044 ppm of its own skew across one poll interval comes to 2.8 µs, and that
+is the per-exchange standard deviation it shows.
 
 One number describes the tie, and it appears under three names. `tie_rms_ns`,
 `tp_jitter_ns` and each sample's `jitterNs` are one quantity: the RMS residual
@@ -870,7 +870,7 @@ count, 62.5 ns, not `esp_timer`'s microseconds.
 
 Reading the same counter a step finer took the fit residual from about 293 ns
 rms to 48-72 ns rms. The worst case went from 568 ns to 139-176 ns. Both over
-four windows (2026-11-23). The first pair is what uniform truncation to a
+four windows (2026-11-23). The first pair is the size uniform truncation to a
 microsecond predicts.
 - That interrupt has core 1 to itself. Every task, and so every other driver
 interrupt, is on core 0. A masked stretch in the network stack or the heap
@@ -911,7 +911,7 @@ reading two clocks.
 before the frame leaves, and this unit cannot insert a timestamp into a frame it
 is sending (one-step). The measured transmit stamp is kept and used, and that is
 what an interleaved client gets back.
-- Leap seconds come from the receiver, not from a constant. `NAV-TIMELS` carries
+- Leap seconds come from the receiver, not from a constant. `NAV-TIMELS` holds
 the GPS-UTC offset, and an announced leap sets LI in the last minute before it.
 The indicator is gated on the change type and the countdown, because the module
 reports a non-zero countdown even with nothing announced. Unlocked, LI is 3.
@@ -979,9 +979,9 @@ Not included: NTS, and broadcast or multicast.
 
 ### Interleaved mode (RFC 9769)
 
-An interleaved request carries the previous reply's receive timestamp as its
-origin, and the reply carries that exchange's transmit timestamp as the MAC
-measured it. Use it. A basic reply's transmit field is written before the frame
+An interleaved request puts the previous reply's receive timestamp in its
+origin, and the reply puts that exchange's transmit timestamp there, measured by
+the MAC. Use it. A basic reply's transmit field is written before the frame
 leaves. On a test client that showed as an 85 µs bias, which `xleave` removed.
 
 Replies that fall back to `sendto()` have no hardware transmit stamp. Their
@@ -1068,8 +1068,8 @@ hardware stamps. With chrony disciplining the host from the box over NTP, the
 difference between the two is the NTP path's error.
 
 Two-step only, because this MAC cannot insert a timestamp into a frame it is
-sending. A Sync goes out with the two-step flag, and the Follow_Up behind it
-carries the stamp the MAC returned for that Sync. Stamps are TAI. The counter
+sending. A Sync goes out with the two-step flag, and the Follow_Up behind it holds the
+stamp the MAC returned for that Sync. Stamps are TAI. The counter
 runs on UTC and every stamp has `currentUtcOffset` added, announced from the
 receiver's leap offset. A host keeping UTC therefore measures 37 s, and `ptp4l`
 applies the announced offset itself.
@@ -1078,7 +1078,7 @@ The Announce follows the reference: clockClass 6 while locked, 7 while locked
 but over the dispersion gate, 52 otherwise, with accuracy and `timeSource` to
 match. A box with no fix still announces, as free-running.
 
-Limits worth knowing: no BMCA beyond a fixed master. One master on the LAN and
+Four limits. There is no BMCA beyond a fixed master. One master on the LAN and
 no takeover, no unicast negotiation, no authentication. Delay_Resp is sent to
 the requester's MAC rather than multicast. A slave reports and does not steer
 `CLOCK_REALTIME`. The receiver still owns the clock.
@@ -1088,12 +1088,12 @@ is walked onto the PPS edge with a rate bias (`phc_phase_ns`,
 `phc_phase_filt_ns`, `phc_slew_ppb`). Only a phase past 1 ms is stepped
 (`phc_steps`).
 
-**Only frames whose stamp is used ask for a transmit stamp**: the Sync, a
-slave's Delay_Req, and NTP replies to clients that may be interleaved. The
-driver otherwise sets the descriptor's timestamp bit on every frame. A stamp
-written back into a descriptor the next frame already owns corrupted the ring.
-The bit is cleared at start-up and set around those frames under a mutex. A
-stamp more than a second from the counter is refused. A Sync without one still
+**Only the frames whose stamp is used ask for one**: the Sync, a slave's
+Delay_Req, and NTP replies to clients that may be interleaved. Everything else goes out
+with the descriptor's timestamp bit clear. A stamp written back into a
+descriptor that the next frame already owns corrupted the ring. The bit is set
+around those frames and cleared after, under a mutex. A stamp more than a second
+from the counter is refused as somebody else's. A Sync that gets no stamp still
 gets a Follow_Up, built from the counter read just before sending.
 
 That mutex covers this file's stamped sends only. The bit is one driver-global
@@ -1275,8 +1275,8 @@ inside that task can see it.
 task watches its heartbeat. Thirty seconds logs the event and the task list.
 Two minutes restarts the box, because nothing outside that task can unblock
 it.
-`fix` and `satellites` keep their last values throughout, which is why this
-number exists.
+`fix` and `satellites` keep their last values throughout, so this number is
+the only one that moves.
 - **`gps_anchor_calls` climbs but `gps_anchor_pushed` does not.** The rate
 window cannot fill and the box will never claim stratum 1. `gps_anchor_stale`
 counts edges older than the 900 ms pairing window, `gps_anchor_dup_edge` counts

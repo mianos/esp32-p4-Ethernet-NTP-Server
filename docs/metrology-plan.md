@@ -32,7 +32,8 @@ Metrology is a claim you can defend, so the claim is an acceptance ladder:
 | E | the chain is traceable | cable delay, TP5 delay, antenna position, firmware revision | every term has a value and a source |
 
 A–C are where PTP and hardware timestamps buy something. D and E are where a consumer timing module and a stray crystal cost something.
-No amount of code fixes them. Only saying so honestly does.
+No amount of code fixes them, so the plan states them instead of promising
+them away.
 
 ## 2. Phase 0: a way to measure
 
