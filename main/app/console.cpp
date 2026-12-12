@@ -543,6 +543,14 @@ int cmdEth(void *, int argc, char **argv)
 int cmdGps(void *, int argc, char **argv)
 {
     GpsTime &gps = GpsTime::instance();
+    if (argc == 3 && std::strcmp(argv[1], "pause") == 0) {
+        /* Stops the heartbeat without blocking the task, so the supervisor can
+         * be tested on demand. Two minutes of pause is a reboot. */
+        const long s = std::strtol(argv[2], nullptr, 10);
+        gps.pauseFor(static_cast<uint32_t>(s < 1 ? 1 : s));
+        std::printf("gps task paused for %ld s\n", s);
+        return 0;
+    }
     if (argc == 1) {
         const GpsTime::Status st = gps.status();
         std::printf("fix %u, %u satellites, anchored %s, mode %s\n",

@@ -456,6 +456,8 @@ public:
     void requestAntennaBias(bool on);
     void requestReset(bool cold = false, bool hardware = false, bool powerCycle = false);
     void requestDefaults();
+    /* Bench: stop the heartbeat for this long. */
+    void pauseFor(uint32_t seconds);
     /* Constellation mask by gnssId: GPS 0, SBAS 1, Galileo 2, BeiDou 3, IMES 4,
      * QZSS 5, GLONASS 6. A mask the receiver refuses is reported, not retried. */
     void requestGnss(uint8_t mask);
@@ -673,6 +675,9 @@ private:
     /* The extent of the receiver's silence, for the status page: 0 while frames
      * are arriving. */
     int64_t  m_silentSinceUs   = 0;
+    /* Bench hook: stop the heartbeat for this long, so the supervisor can be
+     * tested without a real hang (console `gps pause <s>`). */
+    std::atomic<int64_t> m_pauseUntilUs{0};
     uint32_t m_streamRecoveries = 0;
 
     /* Why the rate window is or is not filling. Plain counters, relaxed: they

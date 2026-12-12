@@ -1271,6 +1271,12 @@ seconds of silence, up to ten times, and counts each attempt in
 `gps_stream_recoveries`. If the age climbs and that count does not, the GPS
 task itself has stopped. `status_seq` stops advancing with it, and no watchdog
 inside that task can see it.
+- **`gps_task_silent_s` climbs.** The GPS task's loop has stopped. The serving
+task watches its heartbeat. Thirty seconds logs the event and the task list.
+Two minutes restarts the box, because nothing outside that task can unblock
+it.
+`fix` and `satellites` keep their last values throughout, which is why this
+number exists.
 - **`gps_anchor_calls` climbs but `gps_anchor_pushed` does not.** The rate
 window cannot fill and the box will never claim stratum 1. `gps_anchor_stale`
 counts edges older than the 900 ms pairing window, `gps_anchor_dup_edge` counts

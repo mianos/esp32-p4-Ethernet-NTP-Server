@@ -8,6 +8,7 @@
 
 #include "ptp/ptp.h"
 
+#include "app/watchdog.h"
 #include "clock/clock_source.h"
 #include "ntp/ntp_control.h"
 
@@ -957,6 +958,11 @@ void NtpServer::serveLoop()
     };
 
     while (m_running.load(std::memory_order_relaxed)) {
+        /* This task is the supervisor: the GPS task beats, this checks. It has
+         * to be a task that does not block on the GPS one, and serving never
+         * does. */
+        watchdog::check(esp_timer_get_time());
+
         sockaddr_storage from    = {};
         socklen_t        fromLen = sizeof(from);
 

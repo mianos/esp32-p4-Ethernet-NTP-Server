@@ -1,3 +1,4 @@
+#include "app/watchdog.h"
 #include "gps/gps_internal.h"
 
 #include "gps/mono.h"
@@ -14,6 +15,11 @@ GpsTime &GpsTime::instance()
 void GpsTime::requestAntennaBias(bool on)
 {
     m_biasReq = on ? 1 : 0;
+}
+
+void GpsTime::pauseFor(uint32_t seconds)
+{
+    m_pauseUntilUs.store(esp_timer_get_time() + static_cast<int64_t>(seconds) * 1000000);
 }
 
 void GpsTime::requestGnss(uint8_t mask)
@@ -315,6 +321,19 @@ void GpsTime::task()
     ESP_LOGI(TAG, "antenna bias on");
 
     for (;;) {
+        /* A paused task is alive but not beating, which is the state the
+         * supervisor is meant to catch. */
+        const int64_t pausedTo = m_pauseUntilUs.load();
+        if (pausedTo != 0) {
+            if (esp_timer_get_time() < pausedTo) {
+                vTaskDelay(pdMS_TO_TICKS(200));
+                continue;
+            }
+            m_pauseUntilUs.store(0);
+        }
+        /* Beaten before anything else, so a step that blocks is visible as a
+         * heartbeat that stopped. The judge is in app/watchdog.h. */
+        watchdog::heartbeat();
         /* One pass. Each step keeps its own deadline in a member and returns
          * at once when that deadline has not come, so this order is the only
          * precedence there is: the line is read first, then what the deadlines,

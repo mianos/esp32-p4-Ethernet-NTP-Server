@@ -141,5 +141,36 @@ Two conclusions worth keeping:
 
 - `fix` and `sats` cannot judge receiver health, because they freeze rather than
   fall when the task reading them stops.
-- A watchdog inside the GPS task cannot detect a hung GPS task. That needs
-  `gps_stream_age_ms` read from outside, which is why the metric exists.
+- A watchdog inside the GPS task cannot detect a hung GPS task. The first one
+  written was inside it, so it could only ever see a mute receiver. The
+  supervisor is in the serving task: the GPS task beats, serving checks.
+
+## Testing the supervisor
+
+The GPS task beats once per loop pass, and the serving task judges it with
+`watchdog::judge()`. Thirty seconds of silence logs the event and every task's
+state, so the next hang documents itself. Two minutes restarts the box.
+
+The pause hook stops the beat without blocking the task, which is the closest
+thing to a hang that can be asked for on demand:
+
+```
+console on
+gps pause 200
+console off
+```
+
+Measured on 2026-12-12 with that command:
+
+```
+E (231902) watchdog: gps task silent for 30 s: its loop has stopped
+E (231902) watchdog: task list at the hang:
+...
+uptime 320 s, silent 118 s     <- last reading before the restart
+uptime   7 s                   <- the supervisor restarted the box
+uptime  80 s, stratum 1        <- serving again
+```
+
+`gps_task_silent_s` on `/healthz` and `ntpbox_gps_task_silent_seconds` on
+`/metrics` read the same number, so a monitor sees it without waiting for the
+reboot.
