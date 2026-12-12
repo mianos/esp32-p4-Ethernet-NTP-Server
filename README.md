@@ -416,9 +416,10 @@ wants.
 
 ### `/metrics`
 
-Prometheus text: one `# TYPE` line per family, then the sample, prefixed
-`ntpbox_`. Values are in base units: seconds, bytes, parts per billion. A
-duration is a float with nine significant digits. A count stays an integer.
+The output is Prometheus text: one `# TYPE` line per family, then the sample,
+all prefixed `ntpbox_`. Values are in base units, so seconds, bytes and parts per
+billion. A duration is a float with nine significant digits. A count stays an
+integer.
 `2^24` reads as a count, not as `1.6777216e+07`. Counters are `_total` and only
 climb. Gauges are the state at this scrape.
 
@@ -427,8 +428,8 @@ $ curl -s http://<box>/metrics | grep -c '^ntpbox_'
 $ curl -s http://<box>/metrics | grep ntpbox_gps_
 ```
 
-Grouped by the question each answers, with `...` standing in for the prefix
-above:
+The families are grouped by the question each one answers. In the table, `...`
+stands for the part of the prefix already written.
 
 | Group | Families |
 |---|---|
@@ -438,6 +439,7 @@ above:
 | clock source | `ntpbox_time_owner_info{owner=...}`, `ntpbox_time_fallback_total`, `ntpbox_time_fallback_age_seconds` |
 | the receiver | `ntpbox_gps_locked`, `..._fix`, `..._satellites`, `..._satellites_used`, `..._time_valid`, `..._fix_ok`, `..._anchored`, `..._pps_total`, `..._pps_age_seconds` |
 | the UART | `ntpbox_gps_uart_rx_bytes_total`, `..._tx_bytes_total`, `..._parity_total`, `..._framing_total`, `..._overrun_total`, `ntpbox_gps_frames_total`, `..._frames_dropped_checksum_total`, `..._frames_dropped_length_total`, `..._baud_rescans_total` |
+| the watchdogs | `ntpbox_gps_stream_age_seconds`, `..._stream_stalled`, `..._stream_recoveries_total`, `ntpbox_gps_task_silent_seconds` |
 | signal and geometry | `ntpbox_gps_cn0_max_db_hz`, `..._cn0_mean_db_hz`, `ntpbox_gps_dop{dimension=...}` (geometric, position, horizontal, vertical), `..._jamming_index`, `..._agc_count`, `..._noise_per_ms` |
 | the receiver's own accuracy | `ntpbox_gps_time_accuracy_seconds`, `..._frequency_accuracy_ppb`, `..._quantisation_error_seconds` |
 | the servo | `ntpbox_clock_phase_error_seconds`, `..._phase_filtered_seconds`, `..._phase_steps_total`, `..._phase_step_ppb`, `ntpbox_clock_rate_ppb`, `ntpbox_clock_rate_samples`, `ntpbox_gps_dispersion_seconds`, `..._servo_steps_total`, `..._servo_clamps_total`, `..._edge_outliers_total`, `..._edge_rejects_total`, `..._stamp_jitter_seconds` |
