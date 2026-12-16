@@ -36,7 +36,7 @@ void GpsTime::sendPubxPortConfig(uint32_t baud)
     }
     char      sentence[48] = {};
     const int total = std::snprintf(sentence, sizeof(sentence), "$%s*%02X\r\n", bodyText, cs);
-    if (total <= 0) {
+    if (total <= 0 || total >= static_cast<int>(sizeof(sentence))) {
         return;
     }
     for (int i = 0; i < 3; ++i) {
