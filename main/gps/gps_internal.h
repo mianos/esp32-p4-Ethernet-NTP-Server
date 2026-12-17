@@ -76,6 +76,11 @@ constexpr int64_t kHoldSettleUs = 30000000;
 
 /* The receiver sends at 1 Hz, so 5 s of silence is a dead line. */
 constexpr int64_t kFrameSilenceUs = 5000000;
+
+/* Time aid: stay off the receiver while it restarts, and require a recent
+ * frame so the message lands on a listening UART. */
+constexpr int64_t kTimeAidSettleUs = 3000000;
+constexpr int64_t kTimeAidFrameUs  = 2000000;
 /* The receiver can stop transmitting while its PPS keeps pulsing, and the baud
  * scan cannot fix that: it is alive at a rate we already listen to, and quiet.
  * Re-programme it instead, at most this often, this many times per silence. */

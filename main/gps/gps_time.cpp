@@ -362,6 +362,7 @@ void GpsTime::task()
         assertHold(nowUs);
         applyDefaultsRequest();
         applyResetRequest();
+        maybeSendTimeAid(nowUs);
         senseAntennaShort(nowUs);
         pollMonHw(nowUs);
         probeTimTpEnable(nowUs);

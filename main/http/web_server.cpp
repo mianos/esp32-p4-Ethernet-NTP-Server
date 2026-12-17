@@ -456,6 +456,7 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
     }
     json.AddItem("gps_stream_stalled", gps.streamStalled);
     json.AddItem("gps_stream_recoveries", static_cast<double>(gps.streamRecoveries));
+    json.AddItem("gps_time_aids", static_cast<double>(gps.timeAids));
     /* The GPS task's heartbeat, read from this task. A hung task shows here and
      * nowhere else, because fix and satellites freeze with it. */
     json.AddItem("gps_task_silent_s", static_cast<double>(watchdog::stuckUs() / 1000000));
@@ -671,6 +672,7 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
     m.flag("ntpbox_gps_stream_stalled", gps.streamStalled);
     m.gaugeInt("ntpbox_gps_task_silent_seconds", watchdog::stuckUs() / 1000000);
     m.counter("ntpbox_gps_stream_recoveries_total", gps.streamRecoveries);
+    m.counter("ntpbox_gps_time_aids_total", gps.timeAids);
     m.counter("ntpbox_gps_frames_total", gps.frames);
     m.counter("ntpbox_gps_frames_dropped_checksum_total", gps.droppedChecksum);
     m.counter("ntpbox_gps_frames_dropped_length_total", gps.droppedLength);

@@ -431,6 +431,7 @@ GpsTime::Status GpsTime::status() const
         st.streamStalled = st.streamAgeMs > static_cast<int32_t>(kStreamQuietUs / 1000);
     }
     st.streamRecoveries = m_streamRecoveries;
+    st.timeAids         = m_timeAids;
     if (st.ppsCount != 0) {
         st.ppsAgeUs = nowUs - ppsMonoUs;
     }

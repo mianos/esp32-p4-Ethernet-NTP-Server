@@ -558,6 +558,13 @@ An OTA can move a box onto the new table without touching NVS.
 `timeSource=gps` makes the box a stratum-1 server. `auto` adds an upstream
 behind it ([fallback](#fallback)).
 
+On a cold start the receiver has no time. If an upstream clock has set the
+system time, the firmware sends one `UBX-MGA-INI-TIME_UTC` while the receiver
+has no valid time of its own. The aid states 1 s of accuracy. It waits for
+frames and a fresh upstream sync, and it is sent once per boot or receiver
+reset. It does not restart the pulse generator. `gps_time_aids` on `/healthz`
+counts the sends.
+
 The receiver is configured at every boot with `UBX-CFG-MSG`: `NAV-PVT` and
 `NAV-TIMELS` once a second, all NMEA off. Each message is sent on its own and
 waits for its own ACK or NAK, because this module answers some and ignores

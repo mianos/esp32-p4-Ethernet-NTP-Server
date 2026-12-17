@@ -124,6 +124,8 @@ public:
         int32_t  streamAgeMs     = -1;
         bool     streamStalled   = false;
         uint32_t streamRecoveries = 0;
+        /* UBX-MGA-INI-TIME_UTC aids sent to the receiver. */
+        uint32_t timeAids = 0;
         /* The last reset's reason, see ResetReason. */
         uint8_t rateResetReason = 0;
 
@@ -542,6 +544,8 @@ private:
     void retryNakedConfig(int64_t nowUs);
     void reconfigureIfDue(int64_t nowUs);
     void assertHold(int64_t nowUs);
+    /* Offer the upstream clock to a receiver that has no time of its own. */
+    void maybeSendTimeAid(int64_t nowUs);
     void applyDefaultsRequest();
     void applyResetRequest();
     void senseAntennaShort(int64_t nowUs);
@@ -1075,6 +1079,11 @@ private:
      * NAKs it. */
     int64_t               m_holdAssertAtUs = 0;
     int64_t               m_holdRetryUs    = 0;
+    /* UBX-MGA-INI-TIME_UTC: one offer of the upstream clock per receiver
+     * reset, sent once the receiver is listening again. */
+    bool     m_timeAidSent        = false;
+    int64_t  m_timeAidNotBeforeUs = 0;
+    uint32_t m_timeAids           = 0;
     volatile bool         m_resetReq       = false;
     volatile bool         m_resetCold      = false;
     volatile bool         m_resetHard      = false;

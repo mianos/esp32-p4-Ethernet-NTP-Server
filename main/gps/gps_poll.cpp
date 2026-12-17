@@ -16,6 +16,7 @@
 #include "gps/mono.h"
 #include "gps/pps_latency.h"
 #include "gps/time_mode.h"
+#include "gps/time_aid.h"
 
 using namespace gps_detail;
 
@@ -576,6 +577,39 @@ void GpsTime::assertHold(const int64_t nowUs)
     }
 }
 
+void GpsTime::maybeSendTimeAid(const int64_t nowUs)
+{
+    if (m_timeAidSent || m_bridgeActive || nowUs < m_timeAidNotBeforeUs) {
+        return;
+    }
+    /* The receiver has to be up: a frame this recent says it is listening. */
+    if (!m_frameSeen || m_lastFrameUs == 0 || nowUs - m_lastFrameUs > kTimeAidFrameUs) {
+        return;
+    }
+    /* Its own NAV-PVT time is better than any aid. */
+    if (nowUs < m_timeValidUntilUs) {
+        return;
+    }
+    /* Only a fresh upstream sync. time() alone could be a clock left over
+     * from before the reset. */
+    if (!ClockSource::instance().upstreamLocked()) {
+        return;
+    }
+    struct timespec ts = {};
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0 || ts.tv_sec < time_aid::kPlausibleEpochS) {
+        return;
+    }
+    uint8_t aid[time_aid::kPayloadBytes];
+    if (!time_aid::buildUtc(ts.tv_sec, static_cast<uint32_t>(ts.tv_nsec), aid)) {
+        return;
+    }
+    sendUbx(time_aid::kClass, time_aid::kId, aid, sizeof(aid));
+    m_timeAidSent = true;
+    ++m_timeAids;
+    ESP_LOGW(TAG, "time aid sent to the receiver from the upstream clock (%s, accuracy %u s)",
+             isoTimestamp(ts.tv_sec).c_str(), static_cast<unsigned>(time_aid::kAccuracyS));
+}
+
 void GpsTime::applyDefaultsRequest()
 {
     if (m_defaultsReq) {
@@ -623,6 +657,10 @@ void GpsTime::applyResetRequest()
             m_reconfigAtUs  = esp_timer_get_time() + 3000000;
         }
         sendUbx(0x06, 0x04, rst, sizeof(rst));
+        /* A reset forgets the receiver's own time. Offer the upstream clock
+         * again once it has restarted and is talking. */
+        m_timeAidSent        = false;
+        m_timeAidNotBeforeUs = esp_timer_get_time() + kTimeAidSettleUs;
     }
 }
 
