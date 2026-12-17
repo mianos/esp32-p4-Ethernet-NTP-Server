@@ -256,13 +256,16 @@ its own NVS namespace and is only ever reported as its length.
 | `net static <cidr> <gw> [dns]` | set a static address, persist and apply live |
 | `net dhcp` | back to the DHCP client |
 | `eth` | link state, MAC restart count, addressing |
-| `eth restart` | restart the MAC. The recovery for a wedged link |
+| `eth restart` | restart the MAC and reset the PHY |
+| `eth hardreset` | full MAC re-initialisation: a recovery for a stopped receiver |
+| `eth kick` | wake the EMAC receive task and poll its descriptor ring |
 
-**State**. Read-only, and only what `/healthz` already publishes.
+**State**. Read-only.
 
 | Command | Effect |
 |---|---|
 | `status` | one screen: version, uptime, link, addressing, IPv6, fix, mode, owner, stratum, dispersion |
+| `netstat` | NTP, raw stamp, frame class, lwIP and EMAC DMA counters |
 | `logs [bytes]` | the tail of the RAM log, up to the given size (default 4096), without opening the port that resets the board |
 
 **Service**
@@ -1051,6 +1054,26 @@ If requests climbs and the client still fails, look at the client.
 
 With `timeSource=off`, `sntp` should say `Server not synchronized` while
 `/healthz` says `ntp_stratum: 16`.
+
+### Overload
+
+At 8,000 requests per second the responder answered about 5,000 a second, and
+at 10,000 it answered about 3,600. At 20,000 the EMAC receive hook still
+recorded every frame while lwIP delivered 194 to the socket. The server
+stayed at stratum 1 and HTTP survived each burst.
+
+The EMAC receive task runs at priority 18, above the responder (17) and
+level with lwIP. At 17, equal to the responder, the 100 Hz tick gave the
+responder 10 ms runs. At 8,000/s that filled the 20-entry RX ring. Receive
+overflow left the MAC with overflow and receive-buffer-unavailable set, and
+no frames were delivered until a full MAC re-initialisation. `eth hardreset`
+performs that reset. `netstat` prints the DMA state and the frame counts.
+
+The figures come from `tools/ntp_load.py`. It uses one socket per source
+address. Those addresses must be assigned to the interface first.
+
+The GPS task also runs at 18. At 7 an 8,000/s burst starved the UART for two
+seconds and lost the lock.
 
 ## PTP
 

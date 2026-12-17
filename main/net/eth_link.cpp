@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <string>
 
+#include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -326,6 +327,10 @@ esp_err_t EthernetLink::begin()
 esp_err_t EthernetLink::installDriver()
 {
     eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();
+    /* Above the responder (17) and level with lwIP. At 15, and at 17 with the
+     * 100 Hz tick, the responder could run for 10 ms and fill the 20-entry RX
+     * ring; the overflow stopped the MAC receiving until a full re-init. */
+    mac_config.rx_task_prio = 18;
     /* Pin the receive task to the installing core, the work core. */
     mac_config.flags |= ETH_MAC_FLAG_PIN_TO_CORE;
     eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
@@ -456,6 +461,13 @@ esp_err_t EthernetLink::restart(const char *why)
     ESP_LOGW(TAG, "restarting the MAC (%s) -- %" PRIu32 " this boot, no reboot", why, m_restarts);
     esp_err_t err = esp_eth_stop(m_eth);
     if (err == ESP_OK) {
+        /* The MAC stop/start leaves the PHY untouched. A receive overflow can
+         * leave its data path stopped while the link stays up; reset it too. */
+        const gpio_num_t reset = static_cast<gpio_num_t>(kEthPins.phyReset);
+        gpio_set_direction(reset, GPIO_MODE_OUTPUT);
+        gpio_set_level(reset, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        gpio_set_level(reset, 1);
         vTaskDelay(pdMS_TO_TICKS(EthernetLink::kRestartSettleMs));
         err = esp_eth_start(m_eth);
     }
@@ -473,6 +485,50 @@ esp_err_t EthernetLink::restart(const char *why)
     }
     m_restarting.store(false);
     return err;
+}
+
+esp_err_t EthernetLink::hardRestart(const char *why)
+{
+    bool expected = false;
+    if (!m_restarting.compare_exchange_strong(expected, true)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    ESP_LOGW(TAG, "hard-restarting the MAC (%s)", why);
+    esp_err_t err = esp_eth_stop(m_eth);
+    if (err == ESP_OK) {
+        const gpio_num_t reset = static_cast<gpio_num_t>(kEthPins.phyReset);
+        gpio_set_direction(reset, GPIO_MODE_OUTPUT);
+        gpio_set_level(reset, 0);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        gpio_set_level(reset, 1);
+        vTaskDelay(pdMS_TO_TICKS(EthernetLink::kRestartSettleMs));
+        err = m_mac->init(m_mac);
+        if (err == ESP_OK) {
+            err = esp_eth_start(m_eth);
+        }
+        if (err == ESP_OK) {
+            bool promiscuous = true;
+            (void)esp_eth_ioctl(m_eth, ETH_CMD_S_PROMISCUOUS, &promiscuous);
+            REG_WRITE(EMAC_MACFRAMEFILTER_REG, REG_READ(EMAC_MACFRAMEFILTER_REG) | EMAC_PM_M);
+            ++m_restarts;
+            logPhyStatus();
+        }
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "hard restart failed: %s", esp_err_to_name(err));
+    }
+    m_restarting.store(false);
+    return err;
+}
+
+void EthernetLink::kickRx()
+{
+    REG_WRITE(EMAC_STATUS_REG, EMAC_OVF_M | EMAC_RU_M | EMAC_RPS_M | EMAC_RWT_M);
+    REG_WRITE(EMAC_RECEIVEPOLLDEMAND_REG, 1);
+    TaskHandle_t task = xTaskGetHandle("emac_rx");
+    if (task != nullptr) {
+        xTaskNotifyGive(task);
+    }
 }
 
 esp_err_t EthernetLink::startStatusTask()

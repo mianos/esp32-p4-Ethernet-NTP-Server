@@ -110,6 +110,13 @@ struct Stats {
     uint32_t hits;
     uint32_t measured;
     int64_t  lastNs; /* most recent stamp of either kind */
+    /* Diagnostic receive counters, every Ethernet frame before stack input. */
+    uint32_t rxOwn;
+    uint32_t rxOther;
+    uint32_t rxBroadcast;
+    uint32_t rxMulticast;
+    uint32_t rxArp;
+    uint32_t rxUdp;
 };
 Stats stats();
 

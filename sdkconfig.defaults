@@ -126,3 +126,5 @@ CONFIG_WEBSERVER_TASK_AFFINITY_CPU0=y
 # their checksum. Core 1's idle task is still watched, and the interrupt
 # watchdog still covers a real hang.
 CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0=n
+
+CONFIG_LWIP_STATS=y

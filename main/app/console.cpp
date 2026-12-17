@@ -26,10 +26,19 @@
 #include "http/auth.h"
 #include "net/eth_link.h"
 #include "gps/gps_time.h"
+#include "ntp/ntp_server.h"
 #include "ptp/ptp.h"
 #include "net/net_addr.h"
 #include "net/net_state.h"
 #include "app/settings.h"
+
+#include "lwip/memp.h"
+#include "lwip/netif.h"
+#include "lwip/stats.h"
+
+#include "esp_netif_net_stack.h"
+#include "soc/emac_reg.h"
+#include "soc/soc.h"
 
 namespace {
 
@@ -528,8 +537,19 @@ int cmdEth(void *, int argc, char **argv)
         printAddressing();
         return 0;
     }
+    if (std::strcmp(argv[1], "kick") == 0) {
+        s_ctx.link->kickRx();
+        std::printf("RX task kicked and poll demand issued\n");
+        return 0;
+    }
+    if (std::strcmp(argv[1], "hardreset") == 0) {
+        const esp_err_t err = s_ctx.link->hardRestart("console");
+        std::printf("hardreset: %s (restarts now %u)\n", esp_err_to_name(err),
+                    static_cast<unsigned>(s_ctx.link->restarts()));
+        return err == ESP_OK ? 0 : 1;
+    }
     if (std::strcmp(argv[1], "restart") != 0) {
-        std::printf("usage: eth [restart]\n");
+        std::printf("usage: eth [restart|hardreset|kick]\n");
         return 1;
     }
     const esp_err_t err = s_ctx.link->restart("console");
@@ -665,6 +685,63 @@ int cmdIntr(void *, int, char **)
     return esp_intr_dump(stdout) == ESP_OK ? 0 : 1;
 }
 
+/* Where the network stops when the stack stops answering. lwIP's receive
+ * counters show whether a frame reached the stack at all; the NTP and PTP
+ * counters separate the socket from the raw receive hook. */
+int cmdNetstat(void *, int, char **)
+{
+    const NtpServer          &server = NtpServer::instance();
+    const NtpServer::Counters c      = server.counters();
+    const ptp::Stats          p      = ptp::stats();
+    std::printf("ntp  req %lu ans %lu kod %lu drop %lu limited %lu malformed %lu\n",
+                static_cast<unsigned long>(server.requests()),
+                static_cast<unsigned long>(c.answered), static_cast<unsigned long>(c.kod),
+                static_cast<unsigned long>(c.dropped),
+                static_cast<unsigned long>(server.limited()),
+                static_cast<unsigned long>(server.malformed()));
+    std::printf("ptp  rxstamps %lu txstamps %lu txmissing %lu txerrors %lu hits %lu\n",
+                static_cast<unsigned long>(p.rxStamps),
+                static_cast<unsigned long>(p.txStamps),
+                static_cast<unsigned long>(p.txMissing),
+                static_cast<unsigned long>(p.txErrors), static_cast<unsigned long>(p.hits));
+    std::printf("rx   own %lu other %lu broadcast %lu multicast %lu arp %lu udp %lu\n",
+                static_cast<unsigned long>(p.rxOwn), static_cast<unsigned long>(p.rxOther),
+                static_cast<unsigned long>(p.rxBroadcast),
+                static_cast<unsigned long>(p.rxMulticast),
+                static_cast<unsigned long>(p.rxArp), static_cast<unsigned long>(p.rxUdp));
+#if defined(CONFIG_LWIP_STATS)
+    std::printf("lwip link rx %lu drop %lu | ip rx %lu drop %lu | udp rx %lu drop %lu memerr "
+                "%lu | arp rx %lu drop %lu\n",
+                static_cast<unsigned long>(lwip_stats.link.recv),
+                static_cast<unsigned long>(lwip_stats.link.drop),
+                static_cast<unsigned long>(lwip_stats.ip.recv),
+                static_cast<unsigned long>(lwip_stats.ip.drop),
+                static_cast<unsigned long>(lwip_stats.udp.recv),
+                static_cast<unsigned long>(lwip_stats.udp.drop),
+                static_cast<unsigned long>(lwip_stats.udp.memerr),
+                static_cast<unsigned long>(lwip_stats.etharp.recv),
+                static_cast<unsigned long>(lwip_stats.etharp.drop));
+#endif
+    esp_netif_t *esp_netif = net_state::netif();
+    if (esp_netif != nullptr) {
+        struct netif *netif = static_cast<struct netif *>(esp_netif_get_netif_impl(esp_netif));
+        std::printf("netif up %d, flags 0x%04x, link %d\n", esp_netif_is_netif_up(esp_netif) ? 1 : 0,
+                    netif != nullptr ? static_cast<unsigned>(netif->flags) : 0u,
+                    netif != nullptr ? static_cast<int>(netif_is_link_up(netif)) : -1);
+    }
+    std::printf("macfilter 0x%08x\n", static_cast<unsigned>(REG_READ(EMAC_MACFRAMEFILTER_REG)));
+    const uint32_t maccfg = REG_READ(EMAC_MACCONFIGURATION_REG);
+    std::printf("maccfg 0x%08x receiver %u\n", static_cast<unsigned>(maccfg),
+                (maccfg & EMAC_RE) ? 1u : 0u);
+    const uint32_t dma = REG_READ(EMAC_STATUS_REG);
+    std::printf("dma 0x%08x rxstate %u txstate %u ri %u ru %u rps %u ovf %u\n",
+                static_cast<unsigned>(dma), static_cast<unsigned>((dma >> EMAC_RS_S) & 7u),
+                static_cast<unsigned>((dma >> EMAC_TS_S) & 7u), (dma & EMAC_RI_M) ? 1u : 0u,
+                (dma & EMAC_RU_M) ? 1u : 0u, (dma & EMAC_RPS_M) ? 1u : 0u,
+                (dma & EMAC_OVF_M) ? 1u : 0u);
+    return 0;
+}
+
 void add(const char *name, const char *help, const char *hint,
          esp_console_cmd_func_with_context_t func)
 {
@@ -714,7 +791,9 @@ esp_err_t console::start()
         cmdToken);
     add("intr", "Which interrupt is on which core", "", cmdIntr);
     add("tasks", "Every task with its state and stack high-water mark", "", cmdTasks);
-    add("eth", "Link state, or restart the MAC", "[restart]", cmdEth);
+    add("netstat", "Responder, raw stamp and lwIP receive counters", "", cmdNetstat);
+    add("eth", "Link state, MAC restart or a receive recovery", "[restart|hardreset|kick]",
+        cmdEth);
     add("gps", "Receiver state, survey, reset, antenna, mask, holdover test",
         "[survey <stop|fix> | reset [soft|hard|power|cold] | ant <on|off> | gnss <hex> | "
         "suppress <s> | defaults]",

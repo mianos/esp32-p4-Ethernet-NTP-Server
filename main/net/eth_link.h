@@ -37,6 +37,13 @@ public:
      * rate-limit it. */
     esp_err_t restart(const char *why);
 
+    /* Stop, reset the PHY and re-initialise the MAC (not just stop/start).
+     * Recovery for a receive path that stopped after overflow. */
+    esp_err_t hardRestart(const char *why);
+
+    /* Wake the EMAC receive task and poll its descriptor ring. */
+    void kickRx();
+
     /* Apply the addressing settings. A static address that does not parse
      * falls back to DHCP. atBoot skips starting the DHCP client, which the
      * netif's connected action does. */

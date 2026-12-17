@@ -66,6 +66,7 @@ namespace {
 portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 RxStamp      s_ring[kRing];
 size_t       s_next = 0;
+uint8_t      gOwnMac[6] = {};
 ptp::Stats   s_stats{};
 
 void fail(uint8_t reason)
@@ -531,6 +532,30 @@ esp_err_t inputHandler(esp_eth_handle_t, uint8_t *buffer, uint32_t length, void 
                                    static_cast<int64_t>(stamp->nanoseconds)
                                 : 0;
 
+    if (length >= 14) {
+        const uint8_t *dst = buffer;
+        if ((dst[0] & 0x01) != 0) {
+            static const uint8_t broadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+            if (std::memcmp(dst, broadcast, 6) == 0) {
+                ++s_stats.rxBroadcast;
+            } else {
+                ++s_stats.rxMulticast;
+            }
+        } else if (std::memcmp(dst, gOwnMac, 6) == 0) {
+            ++s_stats.rxOwn;
+        } else {
+            ++s_stats.rxOther;
+        }
+        const uint16_t type = be16(buffer + 12);
+        if (type == 0x0806) {
+            ++s_stats.rxArp;
+        } else if (type == 0x0800 && length >= 34 && buffer[23] == 17) {
+            ++s_stats.rxUdp;
+        } else if (type == 0x86dd && length >= 54 && buffer[20] == 17) {
+            ++s_stats.rxUdp;
+        }
+    }
+
     if (length >= 14 && be16(buffer + 12) == 0x88F7) {
         ++s_stats.frames;
         if (valid) {
@@ -587,6 +612,7 @@ esp_err_t attach(esp_eth_handle_t eth, esp_eth_mac_t *mac, esp_netif_t *netif)
     /* Clock identity: EUI-64 from the MAC (U/L bit set, ff:fe inserted). */
     uint8_t ourMac[6] = {};
     if (esp_eth_ioctl(eth, ETH_CMD_G_MAC_ADDR, ourMac) == ESP_OK) {
+        std::memcpy(gOwnMac, ourMac, sizeof(gOwnMac));
         gClock[0] = static_cast<uint8_t>(ourMac[0] | 0x02);
         gClock[1] = ourMac[1];
         gClock[2] = ourMac[2];

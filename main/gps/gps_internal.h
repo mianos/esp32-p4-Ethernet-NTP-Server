@@ -179,9 +179,9 @@ constexpr int64_t kPhcStepLagMaxNs = 200000;
  * build a Status by value. */
 constexpr int kTaskStack = 8192;
 
-/* Below the NTP responder and lwIP, above HTTP, the console and PTP, which share
- * its core: at 4, HTTP polling starved the UART into a baud rescan. */
-constexpr UBaseType_t kTaskPriority = 7;
+/* Level with lwIP and above the NTP responder: at 7 an 8k/s NTP flood starved
+ * the UART for two seconds and lost the lock. */
+constexpr UBaseType_t kTaskPriority = 18;
 
 /* RFC 5905 refid "GPS\0". */
 constexpr uint32_t kRefIdGps = (static_cast<uint32_t>('G') << 24) | ('P' << 16) | ('S' << 8);
