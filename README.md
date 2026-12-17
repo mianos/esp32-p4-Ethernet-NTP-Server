@@ -333,6 +333,7 @@ firmware work: it sends what it knows and gets back what the box has.
 | `ptpDomain` | `0` | PTP domain, 0..127. |
 | `ptpPriority1` | `128` | priority1 in the Announce, 0..255. |
 | `serveNtp` | `on` | `off` stops the responder within a second, `on` restarts it, no reboot. Serving an unlocked clock is safe: it answers stratum 16 with LI 3. |
+| `dscp` | `0` | DSCP value for NTP replies, 0..63. Applied to IPv4 and IPv6. |
 | `ipMode` | `dhcp` | `static` programs the three keys below instead of taking a lease. |
 | `ipAddress` | *(empty)* | `a.b.c.d/len`, len 1..30. Programmed only in `static` mode. |
 | `ipGateway` | *(empty)* | Optional even in `static` mode: a box with an address and no route is still on the wire. |
@@ -981,6 +982,11 @@ an all-zero one.
 - **Rate limit**: a 16-packet burst per source address (a few `sntp` runs). Then
 one request per 2 s. Then one `RATE` kiss-o'-death per second. Then silence.
 Eight addresses are remembered.
+- **DSCP**: `dscp` sets the 6-bit field in replies, IPv4 and IPv6. The raw path
+writes it into the IP header. The socket path sets `IP_TOS`, which this lwIP
+carries into both families. The default is 0, best effort. A switch has to be
+configured to act on the value, or it changes nothing. `ntp_dscp` on `/healthz`
+and `ntpbox_ntp_dscp` on `/metrics` hold the configured value.
 - **Log**: one line at start-up and one for the first request. The per-minute
 counts are at debug level.
 

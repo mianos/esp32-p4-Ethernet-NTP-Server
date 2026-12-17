@@ -129,6 +129,14 @@ public:
         return static_cast<uint8_t>(stored ? std::min(*stored, 255u) : 0u);
     }
 
+    /* DSCP for NTP replies, 0..63. Zero leaves the field at best effort. */
+    uint8_t dscp() const
+    {
+        LockGuard          lock(m_lock);
+        const auto stored = text::toNumber<unsigned>(m_dscp);
+        return static_cast<uint8_t>(stored && *stored <= 63 ? *stored : 0u);
+    }
+
     /* The receiver's time mode, which it does not keep across a power cut:
      * "moving", "fixed" or "survey"; the held position as "x,y,z,acc[,validated]";
      * the survey as "hours,acc_mm". */
@@ -322,6 +330,8 @@ private:
     /* Validation for the enumerated keys, so a typo is refused instead of
      * being stored and parsed as "off". */
     static bool validEnum(const char *key, const std::string &value);
+    /* Validation for the bounded numeric keys. */
+    static bool validDscp(const char *key, const std::string &value);
 
     /* setenv()/tzset(); an invalid string leaves localtime() on UTC. */
     void applyTimezone() const;
@@ -335,6 +345,7 @@ private:
     std::string m_ptpMode      = "off";
     std::string m_ptpDomain    = "0";
     std::string m_ptpPriority1 = "128";
+    std::string m_dscp         = "0";
     std::string m_gpsTimeMode  = "moving";
     std::string m_gpsFixedPos;
     std::string m_gpsSurvey;

@@ -21,7 +21,8 @@ constexpr const char *kKeys[] = {"hostname",    "tz",          "timeSource", "nt
                                  "serveNtp",    "gpsFixedPos", "logHost",    "logPort",
                                  "ipMode",      "ipAddress",   "ipGateway",  "ipDns",
                                  "gpsTimeMode", "gpsSurvey",   "antDelayNs", "gpsUserDelayNs",
-                                 "gpsBaud",     "ptpMode",     "ptpDomain",  "ptpPriority1"};
+                                 "gpsBaud",     "ptpMode",     "ptpDomain",  "ptpPriority1",
+                                 "dscp"};
 
 }  // namespace
 
@@ -42,6 +43,7 @@ Settings::Settings(NvsStorageManager &nvs) : SettingsBase(nvs, kNvsKey)
     field("ptpMode", m_ptpMode);
     field("ptpDomain", m_ptpDomain);
     field("ptpPriority1", m_ptpPriority1);
+    field("dscp", m_dscp);
     field("gpsTimeMode", m_gpsTimeMode);
     field("gpsFixedPos", m_gpsFixedPos);
     field("gpsSurvey", m_gpsSurvey);
@@ -188,6 +190,21 @@ bool Settings::validAddressing(const char *key, const std::string &value)
     return false;
 }
 
+/* A bounded number, so a value that would be masked on the wire is refused
+ * instead of silently turning into another DSCP. */
+bool Settings::validDscp(const char *key, const std::string &value)
+{
+    if (std::strcmp(key, "dscp") != 0) {
+        return true;
+    }
+    const auto number = text::toNumber<unsigned>(value);
+    if (number && *number <= 63) {
+        return true;
+    }
+    ESP_LOGW(TAG, "dscp '%s' rejected: expected 0..63", value.c_str());
+    return false;
+}
+
 /* The enumerated keys. Without this a typo is stored verbatim, parsed as the
  * "off" branch, and the box silently stops doing its job while the request
  * returns 200: {"serveNtp":"true"} stops the responder, {"ptpMode":"Master"}
@@ -241,7 +258,8 @@ bool Settings::applyJson(const JsonWrapper &doc)
             value.resize(limit);
         }
         /* Validated before it reaches NVS. Empty clears a gateway or resolver. */
-        if (!validAddressing(key, value) || !validEnum(key, value)) {
+        if (!validAddressing(key, value) || !validEnum(key, value) ||
+            !validDscp(key, value)) {
             return false;
         }
         capped.AddItem(key, value);

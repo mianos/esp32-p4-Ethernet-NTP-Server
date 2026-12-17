@@ -4,6 +4,8 @@
 
 #include "ptp/ptp.h"
 
+#include "net/dscp.h"
+
 #include "soc/emac_dma_struct.h"
 
 #include "net/eth_link.h"
@@ -865,7 +867,7 @@ constexpr size_t kMaxUdpPayload = 64;
 namespace ptp {
 
 bool sendUdp(const uint8_t *dstAddr, size_t dstAddrLen, uint16_t dstPort, const uint8_t dstMac[6],
-             const uint8_t *payload, size_t len, int64_t *stampNs)
+             const uint8_t *payload, size_t len, int64_t *stampNs, uint8_t dscpValue)
 {
     if (!s_enabled || s_netif == nullptr || s_eth == nullptr || dstAddr == nullptr ||
         dstMac == nullptr || payload == nullptr || len > kMaxUdpPayload) {
@@ -898,6 +900,7 @@ bool sendUdp(const uint8_t *dstAddr, size_t dstAddrLen, uint16_t dstPort, const 
         frame[13]          = 0x00;
         uint8_t *ip        = frame + kEthLen;
         ip[0]              = 0x45;
+        ip[1]              = dscp::ipv4Tos(dscpValue);
         ip[2]              = static_cast<uint8_t>((20 + udpLen) >> 8);
         ip[3]              = static_cast<uint8_t>((20 + udpLen) & 0xff);
         ip[8]              = 64;
@@ -930,6 +933,7 @@ bool sendUdp(const uint8_t *dstAddr, size_t dstAddrLen, uint16_t dstPort, const 
         frame[13]   = 0xdd;
         uint8_t *ip = frame + kEthLen;
         ip[0]       = 0x60;
+        dscp::markIpv6(ip, dscpValue);
         ip[4]       = static_cast<uint8_t>(udpLen >> 8);
         ip[5]       = static_cast<uint8_t>(udpLen & 0xff);
         ip[6]       = 17;

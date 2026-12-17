@@ -638,6 +638,7 @@ esp_err_t NtpServer::begin()
         ESP_LOGE(TAG, "socket: errno %d", errno);
         return ESP_FAIL;
     }
+    setSocketDscp(sock, Settings::instance().dscp());
 
     /* Wake regularly to notice serveNtp going off and to report. */
     struct timeval timeout = {};
@@ -703,9 +704,30 @@ esp_err_t NtpServer::begin()
     return ESP_OK;
 }
 
+void NtpServer::setSocketDscp(const int sock, const uint8_t dscpValue)
+{
+    m_dscp.store(dscpValue, std::memory_order_relaxed);
+    if (sock < 0) {
+        return;
+    }
+    const int tos = static_cast<int>(dscpValue) << 2;
+    if (setsockopt(sock, IPPROTO_IP, IP_TOS, &tos, sizeof(tos)) != 0) {
+        ESP_LOGW(TAG, "IP_TOS %u: errno %d", static_cast<unsigned>(dscpValue), errno);
+    }
+}
+
 esp_err_t NtpServer::applySettings()
 {
+    const uint8_t dscpValue = Settings::instance().dscp();
     if (Settings::instance().serveNtp()) {
+        if (m_running.load(std::memory_order_relaxed)) {
+            const uint8_t before = m_dscp.load(std::memory_order_relaxed);
+            setSocketDscp(m_sock, dscpValue);
+            if (before != dscpValue) {
+                ESP_LOGI(TAG, "reply DSCP now %u", static_cast<unsigned>(dscpValue));
+            }
+            return ESP_OK;
+        }
         return begin();
     }
 
@@ -1173,7 +1195,8 @@ void NtpServer::serveLoop()
                     int           replyRc                    = -1;
                     if (kRawSend && hardware &&
                         ptp::sendUdp(peer, peerLen, peerPort, hwRx.mac, reply, sizeof(reply),
-                                     mayInterleave ? &measuredTx : nullptr)) {
+                                     mayInterleave ? &measuredTx : nullptr,
+                                     m_dscp.load(std::memory_order_relaxed))) {
                         replyRc = static_cast<int>(sizeof(reply));
                     } else {
                         replyRc = sendto(sock, reply, sizeof(reply), 0,

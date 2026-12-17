@@ -45,6 +45,9 @@ public:
     /* serveNtp changed under a running device: start or stop accordingly. */
     esp_err_t applySettings();
 
+    /* The DSCP value the replies carry. */
+    uint8_t dscp() const { return m_dscp.load(std::memory_order_relaxed); }
+
     bool running() const { return m_running.load(std::memory_order_relaxed); }
 
     /* Counters for /healthz. `requests` is every datagram that arrived, so it
@@ -98,6 +101,9 @@ private:
     /* Task body: receive, decide, answer. Exits when m_running goes false. */
     void serveLoop();
 
+    /* Set IP_TOS for the socket and the value the raw path reads. */
+    void setSocketDscp(int sock, uint8_t dscpValue);
+
     /* The device facts for a mode 6 reply. */
     void        fillControlFacts(ControlFacts &facts, const TimeReference &ref) const;
     static void taskEntry(void *arg);
@@ -123,6 +129,7 @@ private:
 
     std::unique_ptr<TimeRef> m_ref;
     std::atomic<bool>        m_running{false};
+    std::atomic<uint8_t>     m_dscp{0};
     std::atomic<uint32_t>    m_requests{0};
     std::atomic<uint32_t>    m_answered{0};
     std::atomic<uint32_t>    m_kod{0};

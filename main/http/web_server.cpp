@@ -588,6 +588,7 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
         json.AddItem("ntp_serve_bound_us", ServePath::instance().boundUs());
         json.AddItem("ntp_malformed", static_cast<double>(server.malformed()));
         json.AddItem("ntp_limited", static_cast<double>(server.limited()));
+        json.AddItem("ntp_dscp", static_cast<double>(server.dscp()));
         json.AddItem("ntp_clients", static_cast<double>(counters.clients));
         if (counters.lastServedS >= 0) {
             json.AddItem("ntp_last_served_s", counters.lastServedS);
@@ -829,6 +830,7 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
         m.counter("ntpbox_ntp_interleaved_hit_total", server.interleavedHit());
         m.counter("ntpbox_ntp_malformed_total", server.malformed());
         m.counter("ntpbox_ntp_limited_total", server.limited());
+        m.gaugeInt("ntpbox_ntp_dscp", static_cast<int64_t>(server.dscp()));
     }
 
     httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");

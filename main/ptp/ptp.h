@@ -82,7 +82,7 @@ bool takeRx(const uint8_t *addr, size_t addrLen, uint16_t port, Rx *out);
  * stamped (0 if the MAC gave none). False if it could not be built or sent, so
  * the caller can use sendto(). */
 bool sendUdp(const uint8_t *dstAddr, size_t dstAddrLen, uint16_t dstPort, const uint8_t dstMac[6],
-             const uint8_t *payload, size_t len, int64_t *stampNs);
+             const uint8_t *payload, size_t len, int64_t *stampNs, uint8_t dscpValue);
 
 enum class Mode : uint8_t { Off = 0, Master = 1, Slave = 2 };
 
