@@ -1063,14 +1063,30 @@ requests into a 256-entry ring and frees the frame. The responder task
 builds the raw reply and sends it through the 1588 path. Mode 6, HTTP, ARP,
 IPv6 and every other frame still go to lwIP.
 
-At 10,000 requests per second for 30 seconds the board answered 299,271 of
-299,321 requests, about 9,976 a second. HTTP answered 119 of 119 polls,
-worst 26 ms. It dropped 49 requests, 0.016%. The GPS stayed at stratum 1,
-and DMA reported receive overflow clear throughout. A 10,000/s IPv6 burst
-answered 49,779 of 49,814.
+At 10,000 requests per second for 60 seconds the board answered 597,660
+of 597,684 requests, about 9,961 a second. HTTP answered 235 of 235 polls,
+worst 11 ms. It dropped 16 requests, 0.003%. The GPS stayed at stratum 1,
+and DMA reported receive overflow clear throughout.
 
-At 15,000 offered it answered about 14,900 a second. At 20,000 it answered
-about 16,200 a second. The excess is dropped by the full ring.
+### Workable rate
+
+With the responder on core 1, 20,000 requests per second for 30 seconds
+answered 593,724 of 593,849, about 19,791 a second. HTTP answered 118 of 118
+polls, worst 31 ms. It dropped 85 requests. The NTP client's offset spread
+had a standard deviation of 40 us and stayed within 213 us.
+
+At 25,000 offered it answered about 24,660 a second. At 30,000 offered it
+topped out near 24,720 and dropped the excess. **20,000/s is the workable
+sustained rate. 25,000/s is the short-burst ceiling.**
+
+At 20,000/s the GPS/PPS loop stayed locked. PPS latency peaked at 9.1 us
+with no dropped samples, and the servo rate stayed near -30.62 ppm.
+
+### Tail at 10,000/s
+
+With HTTP polling during a 60 s run, the NTP client offset p99 was 204 us
+and the maximum was 226 us. Before the responder moved to core 1, the same
+run had a 13 ms maximum.
 
 The fast path pins the responder to core 1 with the PPS interrupt. HTTP and
 lwIP stay on core 0. The responder runs at priority 4, below HTTP, with
