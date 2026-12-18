@@ -759,7 +759,10 @@ bool GpsTime::timestampAt(int64_t counterNs, struct timespec &ts) const
     }
 
     const int64_t elapsedNs = counterNs - anchorPhc;
-    if (elapsedNs < 0 || elapsedNs >= kCounterWindowNs) {
+    /* The PPS edge moves the anchor while requests stamped just before it are
+     * still queued. A small negative elapsed is a real pre-edge stamp, not a
+     * stale counter; rejecting it forced those replies onto sendto(). */
+    if (elapsedNs <= -kCounterWindowNs || elapsedNs >= kCounterWindowNs) {
         return false;
     }
 

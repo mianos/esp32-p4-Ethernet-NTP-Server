@@ -1063,11 +1063,11 @@ requests into a 256-entry ring and frees the frame. The responder task
 builds the raw reply and sends it through the 1588 path. Mode 6, HTTP, ARP,
 IPv6 and every other frame still go to lwIP.
 
-At 10,000 requests per second for 30 seconds the board answered 299,088 of
-299,132 requests, about 9,970 a second. HTTP answered 119 of 119 polls,
-worst 10 ms. It dropped 44 requests, 0.015%. It then answered 49,874 of
-49,874 IPv6 requests in five seconds. The GPS stayed at stratum 1, and DMA
-reported receive overflow clear throughout.
+At 10,000 requests per second for 30 seconds the board answered 299,271 of
+299,321 requests, about 9,976 a second. HTTP answered 119 of 119 polls,
+worst 26 ms. It dropped 49 requests, 0.016%. The GPS stayed at stratum 1,
+and DMA reported receive overflow clear throughout. A 10,000/s IPv6 burst
+answered every request.
 
 At 15,000 offered it answered about 14,900 a second. At 20,000 it answered
 about 16,200 a second. The excess is dropped by the full ring.
@@ -1079,7 +1079,12 @@ at 17 and uses the socket path.
 `netstat` and `/healthz` report the responder's per-reply timings: average
 total, receive-stamp reference, reply build and send time, plus the two
 maxima. They are cumulative since boot. At 10,000/s the average total was
-48 us.
+44 us.
+
+The PPS edge moves the PHC anchor while requests stamped just before it are
+still queued. A small negative offset from the new anchor is now accepted, so
+those replies stay on the raw path. Before that, about 11,000 replies in a
+30 s run fell back to `sendto()`.
 
 Before the fast path, an 8,000/s flood filled the 20-entry RX ring. The EMAC
 receive task now runs at 18, above the responder, so the ring drains. Receive
