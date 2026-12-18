@@ -84,6 +84,10 @@ bool takeRx(const uint8_t *addr, size_t addrLen, uint16_t port, Rx *out);
 bool sendUdp(const uint8_t *dstAddr, size_t dstAddrLen, uint16_t dstPort, const uint8_t dstMac[6],
              const uint8_t *payload, size_t len, int64_t *stampNs, uint8_t dscpValue);
 
+/* Refresh the cached source address after an IP event. sendUdp uses the
+ * cached values on the hot path and refreshes only when the cache is empty. */
+void refreshSourceAddresses();
+
 enum class Mode : uint8_t { Off = 0, Master = 1, Slave = 2 };
 
 /* Start or stop PTP. Domain 0..127, priority1 0..255. A master announces and

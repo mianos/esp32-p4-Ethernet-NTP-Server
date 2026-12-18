@@ -69,6 +69,12 @@ portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 RxStamp      s_ring[kRing];
 size_t       s_next = 0;
 uint8_t      gOwnMac[6] = {};
+/* Source addresses for raw replies. Refreshed from eth_link's IP handlers;
+ * the hot path reads a copy instead of calling esp_netif twice per reply. */
+portMUX_TYPE s_sourceMux = portMUX_INITIALIZER_UNLOCKED;
+uint32_t     gSourceIp4 = 0;
+uint8_t      gSourceIp6[3][16] = {};
+uint8_t      gSourceIp6Count = 0;
 ptp::Stats   s_stats{};
 
 void fail(uint8_t reason)
@@ -915,6 +921,36 @@ constexpr size_t kMaxUdpPayload = 64;
 
 namespace ptp {
 
+void refreshSourceAddresses()
+{
+    uint32_t ip4        = 0;
+    uint8_t  ip6[3][16] = {};
+    uint8_t  count      = 0;
+    if (s_netif != nullptr) {
+        esp_netif_ip_info_t info = {};
+        if (esp_netif_get_ip_info(s_netif, &info) == ESP_OK) {
+            ip4 = info.ip.addr;
+        }
+        esp_ip6_addr_t addrs[3] = {};
+        int            n        = esp_netif_get_all_ip6(s_netif, addrs);
+        if (n > 3) {
+            n = 3;
+        }
+        if (n < 0) {
+            n = 0;
+        }
+        count = static_cast<uint8_t>(n);
+        for (int i = 0; i < n; ++i) {
+            std::memcpy(ip6[i], addrs[i].addr, 16);
+        }
+    }
+    portENTER_CRITICAL(&s_sourceMux);
+    gSourceIp4         = ip4;
+    gSourceIp6Count    = count;
+    std::memcpy(gSourceIp6, ip6, sizeof(ip6));
+    portEXIT_CRITICAL(&s_sourceMux);
+}
+
 bool sendUdp(const uint8_t *dstAddr, size_t dstAddrLen, uint16_t dstPort, const uint8_t dstMac[6],
              const uint8_t *payload, size_t len, int64_t *stampNs, uint8_t dscpValue)
 {
@@ -942,12 +978,20 @@ bool sendUdp(const uint8_t *dstAddr, size_t dstAddrLen, uint16_t dstPort, const 
     size_t   udpOff = 0;
     uint16_t udpLen = static_cast<uint16_t>(8 + len);
     if (dstAddrLen == 4) {
-        esp_netif_ip_info_t info = {};
-        if (esp_netif_get_ip_info(s_netif, &info) != ESP_OK || info.ip.addr == 0) {
+        uint32_t src = 0;
+        portENTER_CRITICAL(&s_sourceMux);
+        src = gSourceIp4;
+        portEXIT_CRITICAL(&s_sourceMux);
+        if (src == 0) {
+            refreshSourceAddresses();
+            portENTER_CRITICAL(&s_sourceMux);
+            src = gSourceIp4;
+            portEXIT_CRITICAL(&s_sourceMux);
+        }
+        if (src == 0) {
             fail(3);
             return false;
         }
-        const uint32_t src = info.ip.addr;
         frame[12]          = 0x08;
         frame[13]          = 0x00;
         uint8_t *ip        = frame + kEthLen;
@@ -965,11 +1009,22 @@ bool sendUdp(const uint8_t *dstAddr, size_t dstAddrLen, uint16_t dstPort, const 
         udpOff               = kEthLen + 20;
     } else if (dstAddrLen == 16) {
         /* LWIP_IPV6_NUM_ADDRESSES is 3 in this build. */
-        esp_ip6_addr_t addresses[3] = {};
-        const int      count        = esp_netif_get_all_ip6(s_netif, addresses);
+        uint8_t addresses[3][16] = {};
+        uint8_t count            = 0;
+        portENTER_CRITICAL(&s_sourceMux);
+        count = gSourceIp6Count;
+        std::memcpy(addresses, gSourceIp6, sizeof(addresses));
+        portEXIT_CRITICAL(&s_sourceMux);
+        if (count == 0) {
+            refreshSourceAddresses();
+            portENTER_CRITICAL(&s_sourceMux);
+            count = gSourceIp6Count;
+            std::memcpy(addresses, gSourceIp6, sizeof(addresses));
+            portEXIT_CRITICAL(&s_sourceMux);
+        }
         const uint8_t *src          = nullptr;
         for (int i = 0; i < count; ++i) {
-            const uint8_t *candidate    = reinterpret_cast<const uint8_t *>(&addresses[i].addr);
+            const uint8_t *candidate    = addresses[i];
             const bool     linklocal    = candidate[0] == 0xfe && (candidate[1] & 0xc0) == 0x80;
             const bool     dstLinklocal = dstAddr[0] == 0xfe && (dstAddr[1] & 0xc0) == 0x80;
             if (linklocal == dstLinklocal) {

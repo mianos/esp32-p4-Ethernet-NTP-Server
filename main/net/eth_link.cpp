@@ -650,6 +650,7 @@ void EthernetLink::onAddressUp(const esp_netif_ip_info_t &ip_info)
 
     /* A lease may carry an option 42 NTP server. */
     NtpTime::instance().onGotIp();
+    ptp::refreshSourceAddresses();
 
     /* HTTP on the first address; it listens on all addresses after that.
      *
@@ -708,6 +709,7 @@ void EthernetLink::onGotIp6(const ip_event_got_ip6_t &event)
     ESP_LOGI(TAG, "IPv6 %s: %s", ipv6AddrTypeName(esp_netif_ip6_get_addr_type(&event.ip6_info.ip)),
              addr.c_str());
     ESP_LOGI(TAG, "http over IPv6: http://[%s]/healthz", addr.c_str());
+    ptp::refreshSourceAddresses();
 }
 #endif
 
