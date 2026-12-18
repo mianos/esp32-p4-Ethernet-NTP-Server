@@ -1067,7 +1067,7 @@ At 10,000 requests per second for 30 seconds the board answered 299,271 of
 299,321 requests, about 9,976 a second. HTTP answered 119 of 119 polls,
 worst 26 ms. It dropped 49 requests, 0.016%. The GPS stayed at stratum 1,
 and DMA reported receive overflow clear throughout. A 10,000/s IPv6 burst
-answered every request.
+answered 49,779 of 49,814.
 
 At 15,000 offered it answered about 14,900 a second. At 20,000 it answered
 about 16,200 a second. The excess is dropped by the full ring.
