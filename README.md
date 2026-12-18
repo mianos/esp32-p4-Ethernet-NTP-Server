@@ -265,7 +265,7 @@ its own NVS namespace and is only ever reported as its length.
 | Command | Effect |
 |---|---|
 | `status` | one screen: version, uptime, link, addressing, IPv6, fix, mode, owner, stratum, dispersion |
-| `netstat` | NTP, raw stamp, frame class, lwIP and EMAC DMA counters |
+| `netstat` | NTP, fast ring, raw stamp, frame class, lwIP and EMAC DMA counters |
 | `logs [bytes]` | the tail of the RAM log, up to the given size (default 4096), without opening the port that resets the board |
 
 **Service**
@@ -336,6 +336,7 @@ firmware work: it sends what it knows and gets back what the box has.
 | `ptpDomain` | `0` | PTP domain, 0..127. |
 | `ptpPriority1` | `128` | priority1 in the Announce, 0..255. |
 | `serveNtp` | `on` | `off` stops the responder within a second, `on` restarts it, no reboot. Serving an unlocked clock is safe: it answers stratum 16 with LI 3. |
+| `ntpFastPath` | `on` | `on` answers client-mode NTP from the EMAC receive hook. `off` sends it through lwIP as before. Mode 6 always stays on lwIP. |
 | `dscp` | `0` | DSCP value for NTP replies, 0..63. Applied to IPv4 and IPv6. |
 | `ipMode` | `dhcp` | `static` programs the three keys below instead of taking a lease. |
 | `ipAddress` | *(empty)* | `a.b.c.d/len`, len 1..30. Programmed only in `static` mode. |
@@ -1057,22 +1058,36 @@ With `timeSource=off`, `sntp` should say `Server not synchronized` while
 
 ### Overload
 
-At 8,000 requests per second the responder answered about 5,000 a second, and
-at 10,000 it answered about 3,600. At 20,000 the EMAC receive hook still
-recorded every frame while lwIP delivered 194 to the socket. The server
-stayed at stratum 1 and HTTP survived each burst.
+With `ntpFastPath=on`, the EMAC receive hook copies client-mode v3/v4
+requests into a 256-entry ring and frees the frame. The responder task
+builds the raw reply and sends it through the 1588 path. Mode 6, HTTP, ARP,
+IPv6 and every other frame still go to lwIP.
 
-The EMAC receive task runs at priority 18, above the responder (17) and
-level with lwIP. At 17, equal to the responder, the 100 Hz tick gave the
-responder 10 ms runs. At 8,000/s that filled the 20-entry RX ring. Receive
-overflow left the MAC with overflow and receive-buffer-unavailable set, and
-no frames were delivered until a full MAC re-initialisation. `eth hardreset`
-performs that reset. `netstat` prints the DMA state and the frame counts.
+At 10,000 requests per second for 30 seconds the board answered 298,000 of
+298,346 requests, about 9,933 a second. HTTP answered 118 of 118 polls,
+worst 32 ms. The responder dropped 335 requests, 0.11%. It then answered
+49,600 of 49,749 IPv6 requests in five seconds. The GPS stayed at stratum 1,
+and DMA reported receive overflow clear throughout.
+
+At 15,000 offered it answered about 13,400 a second. At 20,000 it answered
+about 12,100 a second. The excess is dropped by the full ring.
+
+The fast path runs the responder at priority 4, below HTTP and the web
+server, so management still runs. With `ntpFastPath=off` the responder runs
+at 17 and uses the socket path.
+
+Before the fast path, an 8,000/s flood filled the 20-entry RX ring. The EMAC
+receive task now runs at 18, above the responder, so the ring drains. Receive
+overflow had left the MAC with overflow and receive-buffer-unavailable set.
+No frame arrived until a full MAC re-initialisation. `eth hardreset` does
+that reset. `netstat` prints the DMA state, the fast ring and the frame
+counts.
 
 The figures come from `tools/ntp_load.py`. It uses one socket per source
-address. Those addresses must be assigned to the interface first.
+address. Those addresses must be assigned to the interface first. `--ipv6`
+runs the same test over IPv6.
 
-The GPS task also runs at 18. At 7 an 8,000/s burst starved the UART for two
+The GPS task runs at 18. At 7 an 8,000/s burst starved the UART for two
 seconds and lost the lock.
 
 ## PTP

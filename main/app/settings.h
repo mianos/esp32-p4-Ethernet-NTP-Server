@@ -108,6 +108,14 @@ public:
     /* Serve udp/123. An unlocked device answers stratum 16, leap 3. */
     bool serveNtp() const { return m_serveNtpOn.load(std::memory_order_relaxed); }
 
+    /* Handle client-mode NTP in the EMAC receive hook instead of lwIP. Off
+     * keeps the old socket path. */
+    bool ntpFastPath() const
+    {
+        LockGuard lock(m_lock);
+        return m_ntpFastPath == "on";
+    }
+
     /* PTP mode (off, master, slave), domain and priority1. */
     std::string ptpMode() const
     {
@@ -342,6 +350,7 @@ private:
     std::string m_timeSource = "dhcp";
     std::string m_ntpServer;
     std::string m_serveNtp     = "on";
+    std::string m_ntpFastPath  = "on";
     std::string m_ptpMode      = "off";
     std::string m_ptpDomain    = "0";
     std::string m_ptpPriority1 = "128";

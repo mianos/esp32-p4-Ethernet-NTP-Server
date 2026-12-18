@@ -50,6 +50,25 @@ public:
 
     bool running() const { return m_running.load(std::memory_order_relaxed); }
 
+    /* True while client-mode requests should be consumed by the receive hook.
+     * The hook checks this per frame; the responder task sets it from the
+     * setting on begin and on every config apply. */
+    bool fastPathActive() const
+    {
+        return m_running.load(std::memory_order_relaxed) &&
+               m_fastPath.load(std::memory_order_relaxed);
+    }
+
+    /* Wake the responder after a fast-path push or a socket-path frame. Safe
+     * from the EMAC receive task; a no-op before the task exists. */
+    void wake();
+
+    /* Count a client-mode request accepted or dropped by the receive hook. */
+    void noteFastIngress(bool enqueued);
+
+    /* Fast-path ring drops since boot. */
+    uint32_t fastDrops() const { return m_fastDrops.load(std::memory_order_relaxed); }
+
     /* Counters for /healthz. `requests` is every datagram that arrived, so it
      * is answered + kod + dropped + mode 6, and it can differ from `answered`. */
     uint32_t requests() const { return m_requests.load(std::memory_order_relaxed); }
@@ -129,6 +148,7 @@ private:
 
     std::unique_ptr<TimeRef> m_ref;
     std::atomic<bool>        m_running{false};
+    std::atomic<bool>        m_fastPath{false};
     std::atomic<uint8_t>     m_dscp{0};
     std::atomic<uint32_t>    m_requests{0};
     std::atomic<uint32_t>    m_answered{0};
@@ -142,6 +162,7 @@ private:
     std::atomic<uint32_t>    m_malformed{0};
     std::atomic<uint32_t>    m_limited{0};
     std::atomic<uint32_t>    m_v4{0};
+    std::atomic<uint32_t>    m_fastDrops{0};
     std::atomic<uint32_t>    m_ratePerMin{0};
     std::atomic<int64_t>     m_lastServedUs{-1};
     std::atomic<uint8_t>     m_clients{0};
@@ -149,6 +170,6 @@ private:
     static constexpr uint8_t kRecentSources           = 16;
     uint32_t                 m_recent[kRecentSources] = {};
     uint8_t                  m_recentAt               = 0;
-    TaskHandle_t             m_task                   = nullptr;
+    std::atomic<TaskHandle_t> m_task                  = nullptr;
     int                      m_sock                   = -1;
 };

@@ -26,6 +26,7 @@
 #include "http/auth.h"
 #include "net/eth_link.h"
 #include "gps/gps_time.h"
+#include "ntp/fastpath.h"
 #include "ntp/ntp_server.h"
 #include "ptp/ptp.h"
 #include "net/net_addr.h"
@@ -699,6 +700,15 @@ int cmdNetstat(void *, int, char **)
                 static_cast<unsigned long>(c.dropped),
                 static_cast<unsigned long>(server.limited()),
                 static_cast<unsigned long>(server.malformed()));
+    const ntp_fastpath::Counters fast = ntp_fastpath::counters();
+    std::printf("fast on %u depth %lu max %lu pushed %lu popped %lu dropped %lu serverDrops %lu\n",
+                server.fastPathActive() ? 1u : 0u,
+                static_cast<unsigned long>(ntp_fastpath::depth()),
+                static_cast<unsigned long>(fast.maxDepth),
+                static_cast<unsigned long>(fast.pushed),
+                static_cast<unsigned long>(fast.popped),
+                static_cast<unsigned long>(fast.dropped),
+                static_cast<unsigned long>(server.fastDrops()));
     std::printf("ptp  rxstamps %lu txstamps %lu txmissing %lu txerrors %lu hits %lu\n",
                 static_cast<unsigned long>(p.rxStamps),
                 static_cast<unsigned long>(p.txStamps),
@@ -791,7 +801,7 @@ esp_err_t console::start()
         cmdToken);
     add("intr", "Which interrupt is on which core", "", cmdIntr);
     add("tasks", "Every task with its state and stack high-water mark", "", cmdTasks);
-    add("netstat", "Responder, raw stamp and lwIP receive counters", "", cmdNetstat);
+    add("netstat", "Responder, fast ring, raw stamp and DMA counters", "", cmdNetstat);
     add("eth", "Link state, MAC restart or a receive recovery", "[restart|hardreset|kick]",
         cmdEth);
     add("gps", "Receiver state, survey, reset, antenna, mask, holdover test",

@@ -34,6 +34,7 @@
 #include "gps/pps_latency.h"
 #include "net/net_log.h"
 #include "net/net_state.h"
+#include "ntp/fastpath.h"
 #include "ntp/ntp_server.h"
 #include "clock/ntp_time.h"
 #include "ntp/serve_path.h"
@@ -571,6 +572,13 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
         json.AddItem("ntp_root_dispersion_us", root.dispersionUs);
         json.AddItem("ntp_requests", static_cast<double>(server.requests()));
         const NtpServer::Counters counters = server.counters();
+        const ntp_fastpath::Counters fast = ntp_fastpath::counters();
+        json.AddItem("ntp_fast_drops", static_cast<double>(server.fastDrops()));
+        json.AddItem("ntp_fast_depth", static_cast<double>(ntp_fastpath::depth()));
+        json.AddItem("ntp_fast_pushed", static_cast<double>(fast.pushed));
+        json.AddItem("ntp_fast_popped", static_cast<double>(fast.popped));
+        json.AddItem("ntp_fast_max_depth", static_cast<double>(fast.maxDepth));
+        json.AddItem("ntp_fast_on", server.fastPathActive() ? 1 : 0);
         json.AddItem("ntp_answered", static_cast<double>(counters.answered));
         json.AddItem("ntp_kod", static_cast<double>(counters.kod));
         json.AddItem("ntp_dropped", static_cast<double>(counters.dropped));
@@ -815,6 +823,12 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
         m.micros("ntpbox_ntp_root_dispersion_seconds", root.dispersionUs);
         m.counter("ntpbox_ntp_requests_total", server.requests());
         const NtpServer::Counters counters = server.counters();
+        const ntp_fastpath::Counters fast = ntp_fastpath::counters();
+        m.counter("ntpbox_ntp_fast_dropped_total", server.fastDrops());
+        m.gaugeInt("ntpbox_ntp_fast_depth", static_cast<int64_t>(ntp_fastpath::depth()));
+        m.counter("ntpbox_ntp_fast_pushed_total", fast.pushed);
+        m.counter("ntpbox_ntp_fast_popped_total", fast.popped);
+        m.gaugeInt("ntpbox_ntp_fast_max_depth", static_cast<int64_t>(fast.maxDepth));
         m.counter("ntpbox_ntp_answered_total", counters.answered);
         m.counter("ntpbox_ntp_kod_total", counters.kod);
         m.counter("ntpbox_ntp_dropped_total", counters.dropped);

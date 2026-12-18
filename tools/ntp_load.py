@@ -9,6 +9,11 @@ example:
     for i in $(seq 200 215); do ip addr add 131.84.1.$i/32 dev eth0; done
     tools/ntp_load.py --rate 5000 --seconds 5
 
+IPv6 needs a target address and an IPv6 first source:
+
+    tools/ntp_load.py --ipv6 --target fd00:99::82f1:b2ff:fedb:e228 \
+        --first-source fd00:99::200 --rate 10000 --seconds 5
+
 The tool reports the sent/received counts and the board's /healthz counter
 differences. It does not change the server.
 """
@@ -28,10 +33,10 @@ def health(board, timeout):
         return json.load(response)
 
 
-def make_sockets(addresses):
+def make_sockets(addresses, family):
     socks = []
     for address in addresses:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock = socket.socket(family, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2 * 1024 * 1024)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 1024 * 1024)
         sock.bind((address, 0))
@@ -40,8 +45,8 @@ def make_sockets(addresses):
     return socks
 
 
-def run(board, addresses, rate, seconds):
-    socks = make_sockets(addresses)
+def run(board, target, addresses, rate, seconds, family):
+    socks = make_sockets(addresses, family)
     stop = threading.Event()
     mon_stop = threading.Event()
     received = [0]
@@ -101,7 +106,7 @@ def run(board, addresses, rate, seconds):
         if now >= end:
             break
         try:
-            socks[index % len(socks)].sendto(REQ, (board, 123))
+            socks[index % len(socks)].sendto(REQ, (target, 123))
             sent += 1
         except OSError:
             pass
@@ -142,21 +147,31 @@ def run(board, addresses, rate, seconds):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--board", default="10.99.0.2")
+    parser.add_argument("--board", default="10.99.0.2", help="HTTP health host")
+    parser.add_argument("--target", default=None, help="NTP target; defaults to --board")
     parser.add_argument("--rate", type=int, default=5000, help="requests per second")
     parser.add_argument("--seconds", type=float, default=2.0)
     parser.add_argument("--first-source", default="131.84.1.200")
     parser.add_argument("--sources", type=int, default=16)
+    parser.add_argument("--ipv6", action="store_true")
     parser.add_argument("--no-health", action="store_true")
     args = parser.parse_args()
+    target = args.target or args.board
 
-    prefix = args.first_source.rsplit(".", 1)[0]
-    last = int(args.first_source.rsplit(".", 1)[1])
-    addresses = [f"{prefix}.{last + i}" for i in range(args.sources)]
+    if args.ipv6:
+        prefix, last = args.first_source.rsplit(":", 1)
+        first = int(last, 16)
+        addresses = [f"{prefix}:{first + i:x}" for i in range(args.sources)]
+        family = socket.AF_INET6
+    else:
+        prefix, last = args.first_source.rsplit(".", 1)
+        first = int(last)
+        addresses = [f"{prefix}.{first + i}" for i in range(args.sources)]
+        family = socket.AF_INET
 
     before = health(args.board, 2) if not args.no_health else {}
     time.sleep(0.2)
-    result = run(args.board, addresses, args.rate, args.seconds)
+    result = run(args.board, target, addresses, args.rate, args.seconds, family)
     time.sleep(0.4)
     after = health(args.board, 2) if not args.no_health else {}
 
@@ -173,10 +188,16 @@ def main():
         "ntp_dropped",
         "ntp_kod",
         "hw_rx_stamps",
+        "ntp_fast_drops",
+        "ntp_fast_pushed",
+        "ntp_fast_popped",
         "ntp_stratum",
         "gps_task_silent_s",
     ):
         result[name] = delta(name)
+    result["ntp_fast_depth_after"] = after.get("ntp_fast_depth")
+    result["ntp_fast_max_depth_after"] = after.get("ntp_fast_max_depth")
+    result["ntp_fast_on"] = after.get("ntp_fast_on")
     print(json.dumps(result, sort_keys=True))
 
 

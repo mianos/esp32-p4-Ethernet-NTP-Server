@@ -10,6 +10,7 @@
 
 #include "app/watchdog.h"
 #include "clock/clock_source.h"
+#include "ntp/fastpath.h"
 #include "ntp/ntp_control.h"
 
 #include <algorithm>
@@ -47,13 +48,21 @@ constexpr size_t kPacketBytes = 48; /* NTPv4 header, no MAC */
 /* Send replies as raw frames on the 1588 path when the request was hardware
  * stamped; otherwise, or when false, through sendto(). */
 constexpr bool     kRawSend          = true;
-constexpr uint32_t kReceiveTimeoutMs = 1000; /* how often the task looks up */
+constexpr uint32_t kReceiveTimeoutMs = 1000; /* socket timeout; the task waits on notify */
 constexpr uint32_t kReportEveryMs    = 60000;
+/* Guard the task handle against wake() racing the final vTaskDelete(). */
+portMUX_TYPE s_taskMux = portMUX_INITIALIZER_UNLOCKED;
+/* Idle wait; the receive hook wakes the task for every NTP frame it sees. This
+ * also polls mode 6 and checks the watchdog when no notification arrives. */
+constexpr uint32_t kServicePollMs = 20;
 /* Mode 6 copies a GpsTime::Status by value and uses request and reply buffers
  * of about 0.5 and 1.3 KB; 4096 overflowed. */
 constexpr int kTaskStack = 12288;
-/* Just under lwIP (18), so a woken responder runs at once. */
-constexpr UBaseType_t kTaskPriority = 17;
+/* The socket path sits just under lwIP (18), as before. The fast path is the
+ * CPU-heavy task at 10k/s; below httpd (5) keeps /healthz and management
+ * responsive while lwIP, the EMAC task and GPS stay above it. */
+constexpr UBaseType_t kSocketTaskPriority = 17;
+constexpr UBaseType_t kFastTaskPriority   = 4;
 
 constexpr size_t kStampBytes     = 8;
 constexpr size_t kOriginOffset   = 24;
@@ -606,12 +615,31 @@ void NtpServer::taskEntry(void *arg)
     static_cast<NtpServer *>(arg)->serveLoop();
 }
 
+void NtpServer::wake()
+{
+    portENTER_CRITICAL(&s_taskMux);
+    TaskHandle_t task = m_task.load(std::memory_order_relaxed);
+    if (task != nullptr) {
+        xTaskNotifyGive(task);
+    }
+    portEXIT_CRITICAL(&s_taskMux);
+}
+
+void NtpServer::noteFastIngress(const bool enqueued)
+{
+    m_requests.fetch_add(1, std::memory_order_relaxed);
+    if (!enqueued) {
+        m_dropped.fetch_add(1, std::memory_order_relaxed);
+        m_fastDrops.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 esp_err_t NtpServer::begin()
 {
     if (m_running.load(std::memory_order_relaxed)) {
         return ESP_OK;
     }
-    if (m_task != nullptr) {
+    if (m_task.load(std::memory_order_relaxed) != nullptr) {
         /* Still stopping; the next lease retries. */
         ESP_LOGW(TAG, "responder task is still stopping");
         return ESP_ERR_INVALID_STATE;
@@ -676,16 +704,22 @@ esp_err_t NtpServer::begin()
     }
 
     m_sock = sock;
+    const bool fast = Settings::instance().ntpFastPath();
+    m_fastPath.store(fast, std::memory_order_relaxed);
+    ntp_fastpath::clear();
     m_running.store(true, std::memory_order_relaxed);
-    if (xTaskCreatePinnedToCore(&NtpServer::taskEntry, "ntp_serve", kTaskStack, this, kTaskPriority,
-                                &m_task, cores::kWork) != pdPASS) {
+    TaskHandle_t task = nullptr;
+    if (xTaskCreatePinnedToCore(&NtpServer::taskEntry, "ntp_serve", kTaskStack, this,
+                                fast ? kFastTaskPriority : kSocketTaskPriority, &task,
+                                cores::kWork) != pdPASS) {
         m_running.store(false, std::memory_order_relaxed);
         m_sock = -1;
         close(sock);
-        m_task = nullptr;
+        m_task.store(nullptr, std::memory_order_relaxed);
         ESP_LOGE(TAG, "cannot start the responder task");
         return ESP_ERR_NO_MEM;
     }
+    m_task.store(task, std::memory_order_relaxed);
 
     /* Not fatal: only the sendto() path's correction is lost. */
     if (TxLag::instance().begin() != ESP_OK) {
@@ -719,6 +753,11 @@ void NtpServer::setSocketDscp(const int sock, const uint8_t dscpValue)
 esp_err_t NtpServer::applySettings()
 {
     const uint8_t dscpValue = Settings::instance().dscp();
+    const bool fast = Settings::instance().ntpFastPath();
+    m_fastPath.store(fast, std::memory_order_relaxed);
+    if (const TaskHandle_t task = m_task.load(std::memory_order_relaxed); task != nullptr) {
+        vTaskPrioritySet(task, fast ? kFastTaskPriority : kSocketTaskPriority);
+    }
     if (Settings::instance().serveNtp()) {
         if (m_running.load(std::memory_order_relaxed)) {
             const uint8_t before = m_dscp.load(std::memory_order_relaxed);
@@ -737,14 +776,15 @@ esp_err_t NtpServer::applySettings()
     ESP_LOGW(TAG, "serveNtp is off: stopping the responder");
     /* Wait for the task (it wakes every second) before closing the socket. */
     const int sock = m_sock;
-    for (int i = 0; i < 30 && m_task != nullptr; ++i) {
+    for (int i = 0; i < 30 && m_task.load(std::memory_order_relaxed) != nullptr; ++i) {
         vTaskDelay(pdMS_TO_TICKS(100));
     }
-    if (m_task != nullptr) {
+    if (m_task.load(std::memory_order_relaxed) != nullptr) {
         /* Leave the socket for the next begin() to close. */
         ESP_LOGW(TAG, "responder task has not stopped yet");
         return ESP_ERR_TIMEOUT;
     }
+    ntp_fastpath::clear();
     m_sock = -1;
     if (sock >= 0) {
         close(sock);
@@ -979,290 +1019,376 @@ void NtpServer::serveLoop()
         m_clients.store(distinct, std::memory_order_relaxed);
     };
 
+    /* One client-mode request, whether it came from the fast ring or the
+     * socket. Both are handled by this task, so the limiter and the
+     * interleaved pairs need no lock. */
+    const auto serveClient = [&](const uint8_t *packet, int len, const sockaddr_storage &from,
+                                 socklen_t fromLen, const uint8_t *peer, size_t peerLen,
+                                 uint16_t peerPort, const ptp::Rx &hwRx, bool hardware,
+                                 const struct timespec &received, uint32_t nowMs) {
+        Request req;
+        if (!parseRequest(packet, len, req)) {
+            ++dropped;
+            ++winDropped;
+            m_dropped.fetch_add(1, std::memory_order_relaxed);
+            m_malformed.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (req.version == 4) {
+            m_v4.fetch_add(1, std::memory_order_relaxed);
+        }
+        const Action action = limiter.check(from, nowMs);
+        if (action == Action::Drop) {
+            ++dropped;
+            ++winDropped;
+            m_dropped.fetch_add(1, std::memory_order_relaxed);
+            m_limited.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+
+        const bool kod = action == Action::Kod;
+
+        /* For ServePath: the client's send time is the request's transmit
+         * field. */
+        if (!kod) {
+            recordServePath(from, received, req.transmit);
+        }
+
+        const TimeReference ref         = m_ref->reference();
+        struct timespec     transmitted = {};
+        m_ref->now(transmitted);
+        /* On the sendto() path, move the transmit stamp later by the
+         * measured send delay. Not on the raw path, which is much faster than
+         * sendto(). */
+        const int64_t txLagNs = hardware ? 0 : TxLag::instance().lagNs();
+        if (txLagNs != 0) {
+            transmitted.tv_nsec += txLagNs;
+            while (transmitted.tv_nsec >= 1000000000L) {
+                transmitted.tv_nsec -= 1000000000L;
+                ++transmitted.tv_sec;
+            }
+        }
+
+        uint8_t receiveStamp[kStampBytes] = {};
+        uint8_t liveStamp[kStampBytes]    = {};
+        writeTimestamp(receiveStamp, received);
+        writeTimestamp(liveStamp, transmitted);
+
+        uint8_t savedTransmit[kStampBytes] = {};
+        bool    interleavedMode            = false;
+        /* A zero origin, or receive equal to transmit, is a basic request. */
+        const bool mayInterleave =
+            !kod && !isZeroStamp(req.origin) &&
+            std::memcmp(req.receive, req.transmit, kStampBytes) != 0;
+        if (mayInterleave) {
+            m_ilTry.fetch_add(1, std::memory_order_relaxed);
+            interleavedMode = pairs.take(from, req.origin, savedTransmit, nowMs);
+            if (interleavedMode) {
+                m_ilHit.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        uint8_t reply[kPacketBytes] = {};
+        buildReply(reply, req, ref, kod, received, transmitted,
+                   interleavedMode ? savedTransmit : nullptr);
+        /* Receive and transmit must differ in a basic reply, or the client
+         * cannot tell the modes apart (RFC 9769 section 2). */
+        if (!interleavedMode && std::memcmp(receiveStamp, liveStamp, kStampBytes) == 0) {
+            bumpFraction(liveStamp);
+            std::memcpy(reply + kTransmitOffset, liveStamp, kStampBytes);
+        }
+
+        /* Raw frame when the request was hardware stamped. Its own transmit
+         * field is the software stamp taken before the send (uncorrected on
+         * this path); the hardware stamp is saved for an interleaved client's
+         * next request. */
+        int64_t       measuredTx                 = 0;
+        uint8_t       measuredStamp[kStampBytes] = {};
+        const int64_t replySent                  = esp_timer_get_time();
+        int           replyRc                    = -1;
+        if (kRawSend && hardware &&
+            ptp::sendUdp(peer, peerLen, peerPort, hwRx.mac, reply, sizeof(reply),
+                         mayInterleave ? &measuredTx : nullptr,
+                         m_dscp.load(std::memory_order_relaxed))) {
+            replyRc = static_cast<int>(sizeof(reply));
+        } else {
+            replyRc = sendto(sock, reply, sizeof(reply), 0,
+                             reinterpret_cast<const sockaddr *>(&from), fromLen);
+        }
+        const int64_t replyCost = (esp_timer_get_time() - replySent) * 1000;
+        if (replyRc < 0) {
+            ESP_LOGW(TAG, "sendto: errno %d", errno);
+        } else if (kod) {
+            ++kodSent;
+            ++winKod;
+            m_kod.store(kodSent, std::memory_order_relaxed);
+        } else {
+            /* The measured transmit stamp is counter time too, and is mapped
+             * the same way -- it is taken after the send, so converting it
+             * with an offset sampled before the frame was built moved it by
+             * the build. */
+            bool haveMeasured = false;
+            if (measuredTx != 0) {
+                struct timespec measured = {};
+                if (m_ref->fromCounter(measuredTx, measured)) {
+                    writeTimestamp(measuredStamp, measured);
+                    haveMeasured = true;
+                }
+            }
+            pairs.save(from, receiveStamp, haveMeasured ? measuredStamp : liveStamp, nowMs);
+            TxLag::instance().recordReply(replyCost);
+            ++answered;
+            ++winAnswered;
+            m_answered.store(answered, std::memory_order_relaxed);
+            /* Counted only where the correction reached the wire: a zero lag
+             * adds nothing, and an interleaved reply sends the measured stamp
+             * instead of `transmitted`. */
+            if (txLagNs != 0 && !interleavedMode) {
+                m_txCorrected.fetch_add(1, std::memory_order_relaxed);
+            }
+            m_lastServedUs.store(esp_timer_get_time(), std::memory_order_relaxed);
+            recordSource(from);
+            if (!firstSeen) {
+                firstSeen = true;
+                ESP_LOGI(TAG, "first request from %s: stratum %u%s", sourceText(from).c_str(),
+                         ref.stratum, ref.locked ? "" : " (not locked)");
+            }
+        }
+    };
+
     while (m_running.load(std::memory_order_relaxed)) {
         /* This task is the supervisor: the GPS task beats, this checks. It has
          * to be a task that does not block on the GPS one, and serving never
          * does. */
         watchdog::check(esp_timer_get_time());
+        bool work = false;
 
-        sockaddr_storage from    = {};
-        socklen_t        fromLen = sizeof(from);
-
-        /* Big enough for a full mode 6 request (header plus up to 468 octets
-         * of names) and for requests with extension fields. */
-        uint8_t   packet[12 + kControlChunk + 3] = {};
-        const int len                            = recvfrom(sock, packet, sizeof(packet), 0,
-                                                            reinterpret_cast<sockaddr *>(&from), &fromLen);
-
-        /* A v4 packet on this dual-stack socket comes back as an AF_INET
-         * sockaddr, and sendto() on an AF_INET6 socket rejects it with errno
-         * 118. The hardware-stamped replies hide it: they go out as raw frames.
-         * Mode 6 always uses sendto(), so `ntpq` over IPv4 got silence, and the
-         * software-stamp fallback would have lost every v4 reply the same way.
-         * Rewritten v4-mapped here, so one form reaches every send and key. */
-        if (len >= 0 && from.ss_family == AF_INET) {
-            const auto   *in4 = reinterpret_cast<const sockaddr_in *>(&from);
-            sockaddr_in6  v6  = {};
-            v6.sin6_family    = AF_INET6;
-            v6.sin6_port      = in4->sin_port;
-            v6.sin6_addr.s6_addr[10] = 0xFF;
-            v6.sin6_addr.s6_addr[11] = 0xFF;
-            std::memcpy(&v6.sin6_addr.s6_addr[12], &in4->sin_addr, 4);
-            std::memcpy(&from, &v6, sizeof(v6));
-            fromLen = sizeof(v6);
-        }
-
-        /* The MAC's arrival stamp if there is one; otherwise the time is read
-         * after recvfrom(), which includes the stack and scheduling delay. */
-        uint8_t  peer[16] = {};
-        size_t   peerLen  = 0;
-        uint16_t peerPort = 0;
-        if (from.ss_family == AF_INET) {
-            std::memcpy(peer, &reinterpret_cast<const sockaddr_in *>(&from)->sin_addr, 4);
-            peerLen  = 4;
-            peerPort = ntohs(reinterpret_cast<const sockaddr_in *>(&from)->sin_port);
-        } else if (from.ss_family == AF_INET6) {
-            /* Unwrap ::ffff:a.b.c.d to match the address the frame carried. */
-            const auto    *v6     = reinterpret_cast<const sockaddr_in6 *>(&from);
-            const uint8_t *a      = reinterpret_cast<const uint8_t *>(&v6->sin6_addr);
-            bool           mapped = true;
-            for (int i = 0; i < 10; ++i) {
-                if (a[i] != 0) {
-                    mapped = false;
-                    break;
-                }
+        /* Drain the fast ring. The receive hook copies only client-mode
+         * requests into it and frees the EMAC buffer. */
+        for (;;) {
+            ntp_fastpath::Request fr;
+            if (!ntp_fastpath::pop(fr)) {
+                break;
             }
-            if (mapped && a[10] == 0xff && a[11] == 0xff) {
-                std::memcpy(peer, a + 12, 4);
+
+            sockaddr_storage from    = {};
+            socklen_t        fromLen = 0;
+            uint8_t          peer[16] = {};
+            size_t           peerLen  = 0;
+            const uint16_t   peerPort = fr.port;
+            if (fr.addrLen == 4) {
+                /* The socket loop normalises IPv4 to the v4-mapped form, and
+                 * the limiter, pairs and source log all key on that form. */
+                sockaddr_in6 v6 = {};
+                v6.sin6_family  = AF_INET6;
+                v6.sin6_port    = htons(fr.port);
+                v6.sin6_addr.s6_addr[10] = 0xff;
+                v6.sin6_addr.s6_addr[11] = 0xff;
+                std::memcpy(&v6.sin6_addr.s6_addr[12], fr.addr, 4);
+                std::memcpy(&from, &v6, sizeof(v6));
+                fromLen = sizeof(v6);
+                std::memcpy(peer, fr.addr, 4);
                 peerLen = 4;
-            } else {
-                std::memcpy(peer, a, 16);
+            } else if (fr.addrLen == 16) {
+                sockaddr_in6 v6 = {};
+                v6.sin6_family  = AF_INET6;
+                v6.sin6_port    = htons(fr.port);
+                std::memcpy(v6.sin6_addr.s6_addr, fr.addr, 16);
+                std::memcpy(&from, &v6, sizeof(v6));
+                fromLen = sizeof(v6);
+                std::memcpy(peer, fr.addr, 16);
                 peerLen = 16;
+            } else {
+                continue;
             }
-            peerPort = ntohs(v6->sin6_port);
-        }
-        ptp::Rx    hwRx;
-        const bool hardware =
-            len >= 0 && peerLen != 0 && ptp::takeRx(peer, peerLen, peerPort, &hwRx);
 
-        if (len >= 0 && !toldStamp) {
-            toldStamp = true;
-            ESP_LOGD(TAG, "arrival stamp: %s family %d peerLen %u port %u peer0 %02x%02x",
-                     hardware ? "hardware" : "software", static_cast<int>(from.ss_family),
-                     static_cast<unsigned>(peerLen), static_cast<unsigned>(peerPort), peer[0],
-                     peer[1]);
+            ptp::Rx hwRx = {};
+            hwRx.ns      = fr.rxNs;
+            std::memcpy(hwRx.mac, fr.mac, 6);
+            struct timespec received = {};
+            const bool      hardware =
+                fr.hardware != 0 && m_ref->fromCounter(fr.rxNs, received);
+            if (!hardware) {
+                m_ref->now(received);
+            }
+
+            const uint32_t nowMs = pdTICKS_TO_MS(xTaskGetTickCount());
+            serveClient(fr.packet, static_cast<int>(ntp_fastpath::kRequestBytes), from, fromLen,
+                        peer, peerLen, peerPort, hwRx, hardware, received, nowMs);
+            work = true;
+            if (!m_running.load(std::memory_order_relaxed)) {
+                break;
+            }
         }
 
-        struct timespec received = {};
-        /* The MAC's stamp is counter time, and the reference maps that to served
-         * time off the anchor it already holds. Deriving the offset per packet
-         * instead -- read the served clock, then read the counter again and
-         * subtract -- costs the interval between those two reads, and puts it
-         * into every T2, early by it and always in the same direction. */
-        if (!(hardware && m_ref->fromCounter(hwRx.ns, received))) {
-            m_ref->now(received);
+        /* Drain the socket. Fast-path mode 3 is already gone; mode 6, and
+         * mode 3 when the feature is off, arrive here. */
+        for (;;) {
+            sockaddr_storage from    = {};
+            socklen_t        fromLen = sizeof(from);
+
+            /* Big enough for a full mode 6 request (header plus up to 468
+             * octets of names) and for requests with extension fields. */
+            uint8_t   packet[12 + kControlChunk + 3] = {};
+            const int len = recvfrom(sock, packet, sizeof(packet), MSG_DONTWAIT,
+                                     reinterpret_cast<sockaddr *>(&from), &fromLen);
+            if (len < 0) {
+                if (errno != EAGAIN && errno != EWOULDBLOCK) {
+                    ESP_LOGW(TAG, "recvfrom: errno %d", errno);
+                }
+                break;
+            }
+
+            /* A v4 packet on this dual-stack socket comes back as an AF_INET
+             * sockaddr, and sendto() on an AF_INET6 socket rejects it with
+             * errno 118. The hardware-stamped replies hide it: they go out as
+             * raw frames. Mode 6 always uses sendto(), so `ntpq` over IPv4
+             * got silence, and the software-stamp fallback would have lost
+             * every v4 reply the same way. Rewritten v4-mapped here, so one
+             * form reaches every send and key. */
+            if (from.ss_family == AF_INET) {
+                const auto  *in4 = reinterpret_cast<const sockaddr_in *>(&from);
+                sockaddr_in6 v6  = {};
+                v6.sin6_family   = AF_INET6;
+                v6.sin6_port     = in4->sin_port;
+                v6.sin6_addr.s6_addr[10] = 0xFF;
+                v6.sin6_addr.s6_addr[11] = 0xFF;
+                std::memcpy(&v6.sin6_addr.s6_addr[12], &in4->sin_addr, 4);
+                std::memcpy(&from, &v6, sizeof(v6));
+                fromLen = sizeof(v6);
+            }
+
+            /* The MAC's arrival stamp if there is one; otherwise the time is
+             * read after recvfrom(), which includes the stack and scheduling
+             * delay. */
+            uint8_t  peer[16] = {};
+            size_t   peerLen  = 0;
+            uint16_t peerPort = 0;
+            if (from.ss_family == AF_INET) {
+                std::memcpy(peer, &reinterpret_cast<const sockaddr_in *>(&from)->sin_addr, 4);
+                peerLen  = 4;
+                peerPort = ntohs(reinterpret_cast<const sockaddr_in *>(&from)->sin_port);
+            } else if (from.ss_family == AF_INET6) {
+                /* Unwrap ::ffff:a.b.c.d to match the address the frame carried. */
+                const auto    *v6     = reinterpret_cast<const sockaddr_in6 *>(&from);
+                const uint8_t *a      = reinterpret_cast<const uint8_t *>(&v6->sin6_addr);
+                bool           mapped = true;
+                for (int i = 0; i < 10; ++i) {
+                    if (a[i] != 0) {
+                        mapped = false;
+                        break;
+                    }
+                }
+                if (mapped && a[10] == 0xff && a[11] == 0xff) {
+                    std::memcpy(peer, a + 12, 4);
+                    peerLen = 4;
+                } else {
+                    std::memcpy(peer, a, 16);
+                    peerLen = 16;
+                }
+                peerPort = ntohs(v6->sin6_port);
+            }
+            ptp::Rx    hwRx = {};
+            const bool hardware = peerLen != 0 && ptp::takeRx(peer, peerLen, peerPort, &hwRx);
+
+            if (!toldStamp) {
+                toldStamp = true;
+                ESP_LOGD(TAG, "arrival stamp: %s family %d peerLen %u port %u peer0 %02x%02x",
+                         hardware ? "hardware" : "software", static_cast<int>(from.ss_family),
+                         static_cast<unsigned>(peerLen), static_cast<unsigned>(peerPort), peer[0],
+                         peer[1]);
+            }
+
+            struct timespec received = {};
+            /* The MAC's stamp is counter time, and the reference maps that to
+             * served time off the anchor it already holds. Deriving the offset
+             * per packet instead -- read the served clock, then read the
+             * counter again and subtract -- costs the interval between those
+             * two reads, and puts it into every T2, early by it and always in
+             * the same direction. */
+            if (!(hardware && m_ref->fromCounter(hwRx.ns, received))) {
+                m_ref->now(received);
+            }
+
+            const uint32_t nowMs = pdTICKS_TO_MS(xTaskGetTickCount());
+
+            /* Every datagram that arrived, whatever happens to it next. Answered,
+             * KoD, dropped and mode 6 all count here, so this is the only total
+             * that matches what a client sees on the wire. */
+            m_requests.fetch_add(1, std::memory_order_relaxed);
+
+            if ((packet[0] & 0x07) == kModeControl &&
+                limiter.check(from, nowMs) != Action::Answer) {
+                /* Mode 6 is rate limited too (a small request gets a large
+                 * answer); over the limit it is dropped, since ntpq does not
+                 * expect a KoD. */
+                ++dropped;
+                ++winDropped;
+                m_dropped.fetch_add(1, std::memory_order_relaxed);
+                m_limited.fetch_add(1, std::memory_order_relaxed);
+            } else if ((packet[0] & 0x07) == kModeControl) {
+                const TimeReference ref = m_ref->reference();
+                ControlFacts        facts;
+                fillControlFacts(facts, ref);
+                m_control.fetch_add(1, std::memory_order_relaxed);
+
+                /* Fragments are sent back to back; ntpq gives up on holes. */
+                uint8_t  control[kControlReplyBytes] = {};
+                uint16_t total                       = 0;
+                uint16_t offset                      = 0;
+                for (int fragment = 0; fragment < 8; ++fragment) {
+                    const size_t controlLen = buildControlReply(
+                        control, sizeof(control), packet, static_cast<size_t>(len), facts, offset,
+                        total);
+                    if (controlLen == 0 ||
+                        sendto(sock, control, controlLen, 0,
+                               reinterpret_cast<const sockaddr *>(&from), fromLen) < 0) {
+                        if (controlLen != 0) {
+                            ESP_LOGW(TAG, "sendto (control): errno %d", errno);
+                        }
+                        break;
+                    }
+                    offset = static_cast<uint16_t>(
+                        offset + std::min<size_t>(kControlChunk, total - offset));
+                    if (offset >= total) {
+                        break;
+                    }
+                }
+            } else {
+                serveClient(packet, len, from, fromLen, peer, peerLen, peerPort, hwRx, hardware,
+                            received, nowMs);
+            }
+            work = true;
+            if (!m_running.load(std::memory_order_relaxed)) {
+                break;
+            }
         }
 
         const uint32_t nowMs = pdTICKS_TO_MS(xTaskGetTickCount());
-
-        /* Every datagram that arrived, whatever happens to it next. Answered,
-         * KoD, dropped and mode 6 all count here, so this is the only total that
-         * matches what a client sees on the wire. */
-        if (len >= 0) {
-            m_requests.fetch_add(1, std::memory_order_relaxed);
-        }
-
-        if (len < 0) {
-            /* A timeout is normal. */
-            if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                ESP_LOGW(TAG, "recvfrom: errno %d", errno);
-            }
-        } else if ((packet[0] & 0x07) == kModeControl &&
-                   limiter.check(from, nowMs) != Action::Answer) {
-            /* Mode 6 is rate limited too (a small request gets a large answer);
-             * over the limit it is dropped, since ntpq does not expect a KoD. */
-            ++dropped;
-            ++winDropped;
-            m_dropped.store(dropped, std::memory_order_relaxed);
-            m_limited.fetch_add(1, std::memory_order_relaxed);
-        } else if ((packet[0] & 0x07) == kModeControl) {
-            const TimeReference ref = m_ref->reference();
-            ControlFacts        facts;
-            fillControlFacts(facts, ref);
-            m_control.fetch_add(1, std::memory_order_relaxed);
-
-            /* Fragments are sent back to back; ntpq gives up on holes. */
-            uint8_t  control[kControlReplyBytes] = {};
-            uint16_t total                       = 0;
-            uint16_t offset                      = 0;
-            for (int fragment = 0; fragment < 8; ++fragment) {
-                const size_t controlLen =
-                    buildControlReply(control, sizeof(control), packet, static_cast<size_t>(len),
-                                      facts, offset, total);
-                if (controlLen == 0 ||
-                    sendto(sock, control, controlLen, 0, reinterpret_cast<const sockaddr *>(&from),
-                           fromLen) < 0) {
-                    if (controlLen != 0) {
-                        ESP_LOGW(TAG, "sendto (control): errno %d", errno);
-                    }
-                    break;
-                }
-                offset =
-                    static_cast<uint16_t>(offset + std::min<size_t>(kControlChunk, total - offset));
-                if (offset >= total) {
-                    break;
-                }
-            }
-        } else {
-            Request req;
-            if (!parseRequest(packet, len, req)) {
-                ++dropped;
-                ++winDropped;
-                m_dropped.store(dropped, std::memory_order_relaxed);
-                m_malformed.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                if (req.version == 4) {
-                    m_v4.fetch_add(1, std::memory_order_relaxed);
-                }
-                const Action action = limiter.check(from, nowMs);
-                if (action == Action::Drop) {
-                    ++dropped;
-                    ++winDropped;
-                    m_dropped.store(dropped, std::memory_order_relaxed);
-                    m_limited.fetch_add(1, std::memory_order_relaxed);
-                } else {
-                    const bool kod = action == Action::Kod;
-
-                    /* For ServePath: the client's send time is the request's
-                     * transmit field. */
-                    if (!kod) {
-                        recordServePath(from, received, req.transmit);
-                    }
-
-                    const TimeReference ref         = m_ref->reference();
-                    struct timespec     transmitted = {};
-                    m_ref->now(transmitted);
-                    /* On the sendto() path, move the transmit stamp later by
-                     * the measured send delay. Not on the raw path, which is
-                     * much faster than sendto(). */
-                    const int64_t txLagNs = hardware ? 0 : TxLag::instance().lagNs();
-                    if (txLagNs != 0) {
-                        transmitted.tv_nsec += txLagNs;
-                        while (transmitted.tv_nsec >= 1000000000L) {
-                            transmitted.tv_nsec -= 1000000000L;
-                            ++transmitted.tv_sec;
-                        }
-                    }
-
-                    uint8_t receiveStamp[kStampBytes] = {};
-                    uint8_t liveStamp[kStampBytes]    = {};
-                    writeTimestamp(receiveStamp, received);
-                    writeTimestamp(liveStamp, transmitted);
-
-                    uint8_t savedTransmit[kStampBytes] = {};
-                    bool    interleavedMode            = false;
-                    /* A zero origin, or receive equal to transmit, is a basic
-                     * request. */
-                    const bool mayInterleave =
-                        !kod && !isZeroStamp(req.origin) &&
-                        std::memcmp(req.receive, req.transmit, kStampBytes) != 0;
-                    if (mayInterleave) {
-                        m_ilTry.fetch_add(1, std::memory_order_relaxed);
-                        interleavedMode = pairs.take(from, req.origin, savedTransmit, nowMs);
-                        if (interleavedMode) {
-                            m_ilHit.fetch_add(1, std::memory_order_relaxed);
-                        }
-                    }
-
-                    uint8_t reply[kPacketBytes] = {};
-                    buildReply(reply, req, ref, kod, received, transmitted,
-                               interleavedMode ? savedTransmit : nullptr);
-                    /* Receive and transmit must differ in a basic reply, or the
-                     * client cannot tell the modes apart (RFC 9769 section 2). */
-                    if (!interleavedMode &&
-                        std::memcmp(receiveStamp, liveStamp, kStampBytes) == 0) {
-                        bumpFraction(liveStamp);
-                        std::memcpy(reply + kTransmitOffset, liveStamp, kStampBytes);
-                    }
-
-                    /* Raw frame when the request was hardware stamped. Its own
-                     * transmit field is the software stamp taken before the
-                     * send (uncorrected on this path); the hardware stamp is
-                     * saved for an interleaved client's next request. */
-                    int64_t       measuredTx                 = 0;
-                    uint8_t       measuredStamp[kStampBytes] = {};
-                    const int64_t replySent                  = esp_timer_get_time();
-                    int           replyRc                    = -1;
-                    if (kRawSend && hardware &&
-                        ptp::sendUdp(peer, peerLen, peerPort, hwRx.mac, reply, sizeof(reply),
-                                     mayInterleave ? &measuredTx : nullptr,
-                                     m_dscp.load(std::memory_order_relaxed))) {
-                        replyRc = static_cast<int>(sizeof(reply));
-                    } else {
-                        replyRc = sendto(sock, reply, sizeof(reply), 0,
-                                         reinterpret_cast<const sockaddr *>(&from), fromLen);
-                    }
-                    const int64_t replyCost = (esp_timer_get_time() - replySent) * 1000;
-                    if (replyRc < 0) {
-                        ESP_LOGW(TAG, "sendto: errno %d", errno);
-                    } else if (kod) {
-                        ++kodSent;
-                        ++winKod;
-                        m_kod.store(kodSent, std::memory_order_relaxed);
-                    } else {
-                        /* The measured transmit stamp is counter time too, and
-                         * is mapped the same way -- it is taken after the
-                         * send, so converting it with an offset sampled before
-                         * the frame was built moved it by the build. */
-                        bool haveMeasured = false;
-                        if (measuredTx != 0) {
-                            struct timespec measured = {};
-                            if (m_ref->fromCounter(measuredTx, measured)) {
-                                writeTimestamp(measuredStamp, measured);
-                                haveMeasured = true;
-                            }
-                        }
-                        pairs.save(from, receiveStamp, haveMeasured ? measuredStamp : liveStamp,
-                                   nowMs);
-                        TxLag::instance().recordReply(replyCost);
-                        ++answered;
-                        ++winAnswered;
-                        m_answered.store(answered, std::memory_order_relaxed);
-                        /* Counted only where the correction reached the wire: a
-                         * zero lag adds nothing, and an interleaved reply sends
-                         * the measured stamp instead of `transmitted`. */
-                        if (txLagNs != 0 && !interleavedMode) {
-                            m_txCorrected.fetch_add(1, std::memory_order_relaxed);
-                        }
-                        m_lastServedUs.store(esp_timer_get_time(), std::memory_order_relaxed);
-                        recordSource(from);
-                        if (!firstSeen) {
-                            firstSeen = true;
-                            ESP_LOGI(TAG, "first request from %s: stratum %u%s",
-                                     sourceText(from).c_str(), ref.stratum,
-                                     ref.locked ? "" : " (not locked)");
-                        }
-                    }
-                }
-            }
-
-        }
-
         if (static_cast<int32_t>(nowMs - reportAt) >= 0) {
             /* Publish the completed window's rate before clearing it. */
-            m_ratePerMin.store((winAnswered * 60000u) / kReportEveryMs, std::memory_order_relaxed);
+            m_ratePerMin.store((winAnswered * 60000u) / kReportEveryMs,
+                               std::memory_order_relaxed);
             if (winAnswered != 0 || winKod != 0 || winDropped != 0) {
                 ESP_LOGD(TAG, "answered %u, KoD %u, dropped %u in the last %u s", winAnswered,
                          winKod, winDropped, kReportEveryMs / 1000);
             }
             m_ilSaved.store(pairs.m_saved, std::memory_order_relaxed);
             winAnswered = winKod = winDropped = 0;
-            reportAt                          = nowMs + kReportEveryMs;
+            reportAt    = nowMs + kReportEveryMs;
+        }
+
+        if (!work) {
+            /* The receive hook notifies on every NTP frame it sees. The timeout
+             * wakes for mode 6 or a setting change that could not notify. */
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(kServicePollMs));
         }
     }
 
     /* applySettings() closes the socket once the handle is cleared. */
-    m_task = nullptr;
+    portENTER_CRITICAL(&s_taskMux);
+    m_task.store(nullptr, std::memory_order_relaxed);
+    portEXIT_CRITICAL(&s_taskMux);
     ESP_LOGI(TAG, "responder stopped");
     vTaskDelete(nullptr);
 }

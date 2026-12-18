@@ -12,6 +12,8 @@
 #include "app/cores.h"
 #include "gps/gps_time.h"
 #include "gps/leap.h"
+#include "ntp/fastpath.h"
+#include "ntp/ntp_server.h"
 
 #include "esp_attr.h"
 #include "esp_eth_mac_esp.h"
@@ -587,11 +589,32 @@ esp_err_t inputHandler(esp_eth_handle_t, uint8_t *buffer, uint32_t length, void 
         free(buffer);
         return ESP_OK;
     }
+    ntp_fastpath::Request fastRequest;
+    bool                    udp123 = false;
+    const bool candidate =
+        ntp_fastpath::classify(buffer, length, gOwnMac, ns, valid, fastRequest, &udp123);
+    NtpServer &server = NtpServer::instance();
+    if (candidate && server.fastPathActive()) {
+        if (valid && ns != 0) {
+            ++s_stats.rxStamps;
+            s_stats.lastNs = ns;
+        }
+        const bool queued = ntp_fastpath::push(fastRequest);
+        server.noteFastIngress(queued);
+        server.wake();
+        free(buffer);
+        return ESP_OK;
+    }
     if (valid) {
         maybeRecordUdp(buffer, length, ns);
     }
     /* priv is the netif passed to esp_eth_update_input_path_info(). */
-    return esp_netif_receive(static_cast<esp_netif_t *>(priv), buffer, length, NULL);
+    const esp_err_t result =
+        esp_netif_receive(static_cast<esp_netif_t *>(priv), buffer, length, NULL);
+    if (udp123) {
+        server.wake();
+    }
+    return result;
 }
 
 }  // namespace
@@ -900,8 +923,11 @@ bool sendUdp(const uint8_t *dstAddr, size_t dstAddrLen, uint16_t dstPort, const 
         fail(1);
         return false;
     }
+    /* The address is fixed at attach; asking the driver here cost an ioctl on
+     * every reply, which matters at 10k/s. */
     uint8_t ourMac[6] = {};
-    if (esp_eth_ioctl(s_eth, ETH_CMD_G_MAC_ADDR, ourMac) != ESP_OK) {
+    std::memcpy(ourMac, gOwnMac, sizeof(ourMac));
+    if ((ourMac[0] | ourMac[1] | ourMac[2] | ourMac[3] | ourMac[4] | ourMac[5]) == 0) {
         fail(2);
         return false;
     }

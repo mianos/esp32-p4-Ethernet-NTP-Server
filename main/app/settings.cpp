@@ -18,11 +18,11 @@ constexpr const char *kNvsKey       = "config";
 
 /* Keys POST /config accepts; others are ignored. */
 constexpr const char *kKeys[] = {"hostname",    "tz",          "timeSource", "ntpServer",
-                                 "serveNtp",    "gpsFixedPos", "logHost",    "logPort",
-                                 "ipMode",      "ipAddress",   "ipGateway",  "ipDns",
-                                 "gpsTimeMode", "gpsSurvey",   "antDelayNs", "gpsUserDelayNs",
-                                 "gpsBaud",     "ptpMode",     "ptpDomain",  "ptpPriority1",
-                                 "dscp"};
+                                 "serveNtp",    "ntpFastPath", "gpsFixedPos", "logHost",
+                                 "logPort",     "ipMode",      "ipAddress",   "ipGateway",
+                                 "ipDns",       "gpsTimeMode", "gpsSurvey",   "antDelayNs",
+                                 "gpsUserDelayNs", "gpsBaud",  "ptpMode",     "ptpDomain",
+                                 "ptpPriority1", "dscp"};
 
 }  // namespace
 
@@ -40,6 +40,7 @@ Settings::Settings(NvsStorageManager &nvs) : SettingsBase(nvs, kNvsKey)
     field("timeSource", m_timeSource);
     field("ntpServer", m_ntpServer);
     field("serveNtp", m_serveNtp);
+    field("ntpFastPath", m_ntpFastPath);
     field("ptpMode", m_ptpMode);
     field("ptpDomain", m_ptpDomain);
     field("ptpPriority1", m_ptpPriority1);
@@ -211,11 +212,11 @@ bool Settings::validDscp(const char *key, const std::string &value)
  * stops the PTP task, {"timeSource":"GPS"} stops the clock being disciplined. */
 bool Settings::validEnum(const char *key, const std::string &value)
 {
-    if (std::strcmp(key, "serveNtp") == 0) {
+    if (std::strcmp(key, "serveNtp") == 0 || std::strcmp(key, "ntpFastPath") == 0) {
         if (value == "on" || value == "off") {
             return true;
         }
-        ESP_LOGW(TAG, "serveNtp '%s' rejected: expected on or off", value.c_str());
+        ESP_LOGW(TAG, "%s '%s' rejected: expected on or off", key, value.c_str());
         return false;
     }
     if (std::strcmp(key, "ptpMode") == 0) {
