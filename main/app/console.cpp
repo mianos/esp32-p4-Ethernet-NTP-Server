@@ -701,6 +701,15 @@ int cmdNetstat(void *, int, char **)
                 static_cast<unsigned long>(server.limited()),
                 static_cast<unsigned long>(server.malformed()));
     const ntp_fastpath::Counters fast = ntp_fastpath::counters();
+    const NtpServer::Profile prof = server.profile();
+    std::printf("prof n %llu avg total %u ref %u build %u send %u us | max total %u send %u\n",
+                static_cast<unsigned long long>(prof.count),
+                static_cast<unsigned>(prof.totalAvgUs),
+                static_cast<unsigned>(prof.refAvgUs),
+                static_cast<unsigned>(prof.buildAvgUs),
+                static_cast<unsigned>(prof.sendAvgUs),
+                static_cast<unsigned>(prof.totalMaxUs),
+                static_cast<unsigned>(prof.sendMaxUs));
     std::printf("fast on %u depth %lu max %lu pushed %lu popped %lu dropped %lu serverDrops %lu\n",
                 server.fastPathActive() ? 1u : 0u,
                 static_cast<unsigned long>(ntp_fastpath::depth()),

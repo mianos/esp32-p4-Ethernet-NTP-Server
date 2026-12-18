@@ -1076,6 +1076,11 @@ The fast path runs the responder at priority 4, below HTTP and the web
 server, so management still runs. With `ntpFastPath=off` the responder runs
 at 17 and uses the socket path.
 
+`netstat` and `/healthz` report the responder's per-reply timings: average
+total, receive-stamp reference, reply build and send time, plus the two
+maxima. They are cumulative since boot. At 10,000/s the average total was
+48 us.
+
 Before the fast path, an 8,000/s flood filled the 20-entry RX ring. The EMAC
 receive task now runs at 18, above the responder, so the ring drains. Receive
 overflow had left the MAC with overflow and receive-buffer-unavailable set.

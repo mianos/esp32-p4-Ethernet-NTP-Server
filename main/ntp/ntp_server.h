@@ -101,6 +101,21 @@ public:
     };
     Counters counters() const;
 
+    /* Per-request timings in the responder task, cumulative since boot.
+     * `total` includes the receive-stamp conversion, the reference reads,
+     * the reply build and the send. Averages are microseconds per answered
+     * or KoD reply; maxima catch scheduling or transmit spikes. */
+    struct Profile {
+        uint64_t count        = 0;
+        uint32_t totalAvgUs   = 0;
+        uint32_t refAvgUs     = 0;
+        uint32_t buildAvgUs   = 0;
+        uint32_t sendAvgUs    = 0;
+        uint32_t totalMaxUs   = 0;
+        uint32_t sendMaxUs    = 0;
+    };
+    Profile profile() const;
+
     /* What a reply would claim right now (also what /healthz reports). */
     TimeReference reference() const;
 
@@ -163,6 +178,13 @@ private:
     std::atomic<uint32_t>    m_limited{0};
     std::atomic<uint32_t>    m_v4{0};
     std::atomic<uint32_t>    m_fastDrops{0};
+    std::atomic<uint64_t>    m_profCount{0};
+    std::atomic<uint64_t>    m_profTotalUs{0};
+    std::atomic<uint64_t>    m_profRefUs{0};
+    std::atomic<uint64_t>    m_profBuildUs{0};
+    std::atomic<uint64_t>    m_profSendUs{0};
+    std::atomic<uint32_t>    m_profMaxTotalUs{0};
+    std::atomic<uint32_t>    m_profMaxSendUs{0};
     std::atomic<uint32_t>    m_ratePerMin{0};
     std::atomic<int64_t>     m_lastServedUs{-1};
     std::atomic<uint8_t>     m_clients{0};

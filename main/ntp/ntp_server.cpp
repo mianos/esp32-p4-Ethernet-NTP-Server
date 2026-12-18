@@ -812,6 +812,25 @@ NtpServer::Counters NtpServer::counters() const
     return c;
 }
 
+NtpServer::Profile NtpServer::profile() const
+{
+    Profile p;
+    p.count = m_profCount.load(std::memory_order_relaxed);
+    if (p.count != 0) {
+        p.totalAvgUs = static_cast<uint32_t>(m_profTotalUs.load(std::memory_order_relaxed) /
+                                             p.count);
+        p.refAvgUs   = static_cast<uint32_t>(m_profRefUs.load(std::memory_order_relaxed) /
+                                           p.count);
+        p.buildAvgUs = static_cast<uint32_t>(m_profBuildUs.load(std::memory_order_relaxed) /
+                                             p.count);
+        p.sendAvgUs  = static_cast<uint32_t>(m_profSendUs.load(std::memory_order_relaxed) /
+                                            p.count);
+    }
+    p.totalMaxUs = m_profMaxTotalUs.load(std::memory_order_relaxed);
+    p.sendMaxUs  = m_profMaxSendUs.load(std::memory_order_relaxed);
+    return p;
+}
+
 NtpServer::RootFigures NtpServer::wireRootFigures() const
 {
     const RootUncertainty uncertainty = rootUncertainty(reference(), std::time(nullptr));
@@ -985,8 +1004,32 @@ void NtpServer::serveLoop()
     uint32_t    answered = 0, kodSent = 0, dropped = 0;      /* cumulative */
     uint32_t    winAnswered = 0, winKod = 0, winDropped = 0; /* since report */
     uint32_t    reportAt  = pdTICKS_TO_MS(xTaskGetTickCount()) + kReportEveryMs;
+    uint32_t    profAt    = pdTICKS_TO_MS(xTaskGetTickCount()) + 1000;
     bool        firstSeen = false;
     bool        toldStamp = false;
+
+    uint64_t profTotalUs = 0, profRefUs = 0, profBuildUs = 0, profSendUs = 0;
+    uint32_t profCount = 0, profMaxTotalUs = 0, profMaxSendUs = 0;
+    const auto bumpMax = [](std::atomic<uint32_t> &slot, uint32_t value) {
+        uint32_t seen = slot.load(std::memory_order_relaxed);
+        while (seen < value &&
+               !slot.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
+        }
+    };
+    const auto publishProfile = [&]() {
+        if (profCount == 0) {
+            return;
+        }
+        m_profCount.fetch_add(profCount, std::memory_order_relaxed);
+        m_profTotalUs.fetch_add(profTotalUs, std::memory_order_relaxed);
+        m_profRefUs.fetch_add(profRefUs, std::memory_order_relaxed);
+        m_profBuildUs.fetch_add(profBuildUs, std::memory_order_relaxed);
+        m_profSendUs.fetch_add(profSendUs, std::memory_order_relaxed);
+        bumpMax(m_profMaxTotalUs, profMaxTotalUs);
+        bumpMax(m_profMaxSendUs, profMaxSendUs);
+        profTotalUs = profRefUs = profBuildUs = profSendUs = 0;
+        profCount = profMaxTotalUs = profMaxSendUs = 0;
+    };
 
     /* Distinct source addresses (not ports) over the last kRecentSources
      * answers. */
@@ -1025,8 +1068,11 @@ void NtpServer::serveLoop()
     const auto serveClient = [&](const uint8_t *packet, int len, const sockaddr_storage &from,
                                  socklen_t fromLen, const uint8_t *peer, size_t peerLen,
                                  uint16_t peerPort, const ptp::Rx &hwRx, bool hardware,
-                                 const struct timespec &received, uint32_t nowMs) {
-        Request req;
+                                 const struct timespec &received, uint32_t nowMs,
+                                 uint32_t rxRefUs) {
+        const int64_t profStart = esp_timer_get_time();
+        int64_t       profRef   = static_cast<int64_t>(rxRefUs);
+        Request       req;
         if (!parseRequest(packet, len, req)) {
             ++dropped;
             ++winDropped;
@@ -1054,9 +1100,11 @@ void NtpServer::serveLoop()
             recordServePath(from, received, req.transmit);
         }
 
+        const int64_t       refStart    = esp_timer_get_time();
         const TimeReference ref         = m_ref->reference();
         struct timespec     transmitted = {};
         m_ref->now(transmitted);
+        profRef += esp_timer_get_time() - refStart;
         /* On the sendto() path, move the transmit stamp later by the
          * measured send delay. Not on the raw path, which is much faster than
          * sendto(). */
@@ -1106,6 +1154,7 @@ void NtpServer::serveLoop()
         uint8_t       measuredStamp[kStampBytes] = {};
         const int64_t replySent                  = esp_timer_get_time();
         int           replyRc                    = -1;
+        int64_t       profSend                   = 0;
         if (kRawSend && hardware &&
             ptp::sendUdp(peer, peerLen, peerPort, hwRx.mac, reply, sizeof(reply),
                          mayInterleave ? &measuredTx : nullptr,
@@ -1115,7 +1164,9 @@ void NtpServer::serveLoop()
             replyRc = sendto(sock, reply, sizeof(reply), 0,
                              reinterpret_cast<const sockaddr *>(&from), fromLen);
         }
-        const int64_t replyCost = (esp_timer_get_time() - replySent) * 1000;
+        const int64_t replyDone = esp_timer_get_time();
+        const int64_t replyCost = (replyDone - replySent) * 1000;
+        profSend                = replyDone - replySent;
         if (replyRc < 0) {
             ESP_LOGW(TAG, "sendto: errno %d", errno);
         } else if (kod) {
@@ -1129,11 +1180,13 @@ void NtpServer::serveLoop()
              * the build. */
             bool haveMeasured = false;
             if (measuredTx != 0) {
-                struct timespec measured = {};
+                const int64_t   refMeasured = esp_timer_get_time();
+                struct timespec measured    = {};
                 if (m_ref->fromCounter(measuredTx, measured)) {
                     writeTimestamp(measuredStamp, measured);
                     haveMeasured = true;
                 }
+                profRef += esp_timer_get_time() - refMeasured;
             }
             pairs.save(from, receiveStamp, haveMeasured ? measuredStamp : liveStamp, nowMs);
             TxLag::instance().recordReply(replyCost);
@@ -1152,6 +1205,27 @@ void NtpServer::serveLoop()
                 firstSeen = true;
                 ESP_LOGI(TAG, "first request from %s: stratum %u%s", sourceText(from).c_str(),
                          ref.stratum, ref.locked ? "" : " (not locked)");
+            }
+        }
+        if (replyRc >= 0) {
+            const int64_t total = esp_timer_get_time() - profStart +
+                                  static_cast<int64_t>(rxRefUs);
+            int64_t build = total - profRef - profSend;
+            if (build < 0) {
+                build = 0;
+            }
+            ++profCount;
+            profTotalUs += static_cast<uint64_t>(total);
+            profRefUs += static_cast<uint64_t>(profRef);
+            profBuildUs += static_cast<uint64_t>(build);
+            profSendUs += static_cast<uint64_t>(profSend);
+            const uint32_t total32 = static_cast<uint32_t>(total);
+            const uint32_t send32  = static_cast<uint32_t>(profSend);
+            if (total32 > profMaxTotalUs) {
+                profMaxTotalUs = total32;
+            }
+            if (send32 > profMaxSendUs) {
+                profMaxSendUs = send32;
             }
         }
     };
@@ -1206,15 +1280,18 @@ void NtpServer::serveLoop()
             hwRx.ns      = fr.rxNs;
             std::memcpy(hwRx.mac, fr.mac, 6);
             struct timespec received = {};
+            const int64_t   rxStart  = esp_timer_get_time();
             const bool      hardware =
                 fr.hardware != 0 && m_ref->fromCounter(fr.rxNs, received);
             if (!hardware) {
                 m_ref->now(received);
             }
+            const uint32_t rxRefUs =
+                static_cast<uint32_t>(esp_timer_get_time() - rxStart);
 
             const uint32_t nowMs = pdTICKS_TO_MS(xTaskGetTickCount());
             serveClient(fr.packet, static_cast<int>(ntp_fastpath::kRequestBytes), from, fromLen,
-                        peer, peerLen, peerPort, hwRx, hardware, received, nowMs);
+                        peer, peerLen, peerPort, hwRx, hardware, received, nowMs, rxRefUs);
             work = true;
             if (!m_running.load(std::memory_order_relaxed)) {
                 break;
@@ -1300,6 +1377,7 @@ void NtpServer::serveLoop()
             }
 
             struct timespec received = {};
+            const int64_t   rxStart  = esp_timer_get_time();
             /* The MAC's stamp is counter time, and the reference maps that to
              * served time off the anchor it already holds. Deriving the offset
              * per packet instead -- read the served clock, then read the
@@ -1309,6 +1387,8 @@ void NtpServer::serveLoop()
             if (!(hardware && m_ref->fromCounter(hwRx.ns, received))) {
                 m_ref->now(received);
             }
+            const uint32_t rxRefUs =
+                static_cast<uint32_t>(esp_timer_get_time() - rxStart);
 
             const uint32_t nowMs = pdTICKS_TO_MS(xTaskGetTickCount());
 
@@ -1356,7 +1436,7 @@ void NtpServer::serveLoop()
                 }
             } else {
                 serveClient(packet, len, from, fromLen, peer, peerLen, peerPort, hwRx, hardware,
-                            received, nowMs);
+                            received, nowMs, rxRefUs);
             }
             work = true;
             if (!m_running.load(std::memory_order_relaxed)) {
@@ -1365,6 +1445,11 @@ void NtpServer::serveLoop()
         }
 
         const uint32_t nowMs = pdTICKS_TO_MS(xTaskGetTickCount());
+        if (static_cast<int32_t>(nowMs - profAt) >= 0) {
+            publishProfile();
+            profAt = nowMs + 1000;
+        }
+
         if (static_cast<int32_t>(nowMs - reportAt) >= 0) {
             /* Publish the completed window's rate before clearing it. */
             m_ratePerMin.store((winAnswered * 60000u) / kReportEveryMs,
