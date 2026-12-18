@@ -1063,35 +1063,27 @@ requests into a 256-entry ring and frees the frame. The responder task
 builds the raw reply and sends it through the 1588 path. Mode 6, HTTP, ARP,
 IPv6 and every other frame still go to lwIP.
 
-At 10,000 requests per second for 60 seconds the board answered 597,660
-of 597,684 requests, about 9,961 a second. HTTP answered 235 of 235 polls,
-worst 11 ms. It dropped 16 requests, 0.003%. The GPS stayed at stratum 1,
-and DMA reported receive overflow clear throughout.
+The offered rate is the test load. The answered rate is lower when the ring
+or the rate limiter drops requests.
 
-### Workable rate
+| Offered | Duration | Answered | HTTP polls | Result |
+|---|---:|---:|---|---|
+| 10,000/s | 60 s | 597,660/597,684 = 9,961/s | 235/235, worst 11 ms | 16 dropped, 0.003% |
+| 20,000/s | 30 s | 593,724/593,849 = 19,791/s | 118/118, worst 31 ms | 85 dropped; offset SD 40 us, worst 213 us |
+| 25,000/s | 5 s | 123,309/123,413 = 24,662/s | 22/22 | 94 dropped |
+| 30,000/s | 5 s | 123,588/148,132 = 24,718/s | 22/22 | 24,480 dropped; saturates near 24.7k |
 
-With the responder on core 1, 20,000 requests per second for 30 seconds
-answered 593,724 of 593,849, about 19,791 a second. HTTP answered 118 of 118
-polls, worst 31 ms. It dropped 85 requests. The NTP client's offset spread
-had a standard deviation of 40 us and stayed within 213 us.
-
-At 25,000 offered it answered about 24,660 a second. At 30,000 offered it
-topped out near 24,720 and dropped the excess. **20,000/s is the workable
-sustained rate. 25,000/s is the short-burst ceiling.**
+**The workable sustained rate is 20,000/s.** The 10,000/s row is the lighter
+60 s tail check. 25,000/s is the short-burst ceiling. 30,000/s tops out near
+24,720/s and drops the excess.
 
 At 20,000/s the GPS/PPS loop stayed locked. PPS latency peaked at 9.1 us
-with no dropped samples, and the servo rate stayed near -30.62 ppm.
-
-### Tail at 10,000/s
-
-With HTTP polling during a 60 s run, the NTP client offset p99 was 204 us
-and the maximum was 226 us. Before the responder moved to core 1, the same
-run had a 13 ms maximum.
+with no dropped samples, and the servo rate stayed near -30.62 ppm. At
+10,000/s for 60 s the client offset p99 was 204 us and the maximum 226 us.
 
 The fast path pins the responder to core 1 with the PPS interrupt. HTTP and
 lwIP stay on core 0. The responder runs at priority 4, below HTTP, with
-`ntpFastPath=off` at 17 on the socket path. A 60 s 10,000/s run with HTTP
-polling kept client offset p99 at 204 us and max at 226 us.
+`ntpFastPath=off` at 17 on the socket path.
 
 `netstat` and `/healthz` report the responder's per-reply timings: average
 total, receive-stamp reference, reply build and send time, plus the two
