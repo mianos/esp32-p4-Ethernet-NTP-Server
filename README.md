@@ -410,7 +410,8 @@ RAM. Those two want the token too.
 It also reports the clock source, the responder's live claim, the receiver's fix
 and the servo. The hardware stamp path has its own group: `phc` (the 1588
 counter is running), `hw_rx_stamps`, `hw_tx_stamps` and `hw_tx_missing`. A zero
-that is not moving is the answer.
+that is not moving is the answer. The fast ring is reported as `ntp_fast_*`.
+The responder's per-reply profile is reported as `ntp_serve_prof_*`.
 
 Some fields appear only when they apply, because a healthy box has nothing to
 say about them: `gps_tp5_rejected`, `gps_ant_cfg_rejected`, `gps_ant_short`,
@@ -454,7 +455,8 @@ stands for the part of the prefix already written.
 | the upstream | `ntpbox_upstream_locked`, `..._reachable`, `..._last_sync_seconds` |
 | hardware stamps | `ntpbox_phc_hardware`, `ntpbox_hw_rx_stamps_total`, `ntpbox_hw_tx_stamps_total`, `ntpbox_hw_tx_missing_total`, `ntpbox_hw_tx_errors_total` |
 | PTP | `ntpbox_ptp_info{mode=...}`, `ntpbox_ptp_frames_total`, `..._sync_sent_total`, `..._announce_sent_total`, `..._delay_resp_total`, `ntpbox_ptp_slave_offset_seconds`, `..._slave_measured_total` |
-| serving | `ntpbox_ntp_serving`, `..._stratum`, `..._leap`, `..._demoted`, `..._root_delay_seconds`, `..._root_dispersion_seconds`, `..._requests_total`, `..._answered_total`, `..._kod_total`, `..._dropped_total`, `..._clients`, `..._rate_per_minute`, `..._tx_lag_seconds`, `..._tx_scatter_seconds`, `..._tx_corrected_total`, `..._serve_bound_seconds`, `..._malformed_total`, `..._limited_total`, `..._interleaved_*` |
+| serving | `ntpbox_ntp_serving`, `..._stratum`, `..._leap`, `..._demoted`, `..._root_delay_seconds`, `..._root_dispersion_seconds`, `..._requests_total`, `..._answered_total`, `..._kod_total`, `..._dropped_total`, `..._clients`, `..._rate_per_minute`, `..._tx_lag_seconds`, `..._tx_scatter_seconds`, `..._tx_corrected_total`, `..._serve_bound_seconds`, `..._malformed_total`, `..._limited_total`, `..._interleaved_*`, `..._fast_dropped_total`, `..._fast_depth`, `..._fast_pushed_total`, `..._fast_popped_total`, `..._fast_max_depth` |
+| responder profile | `ntpbox_ntp_serve_prof_requests_total`, `..._total_avg_us`, `..._ref_avg_us`, `..._build_avg_us`, `..._send_avg_us`, `..._total_max_us`, `..._send_max_us` |
 
 The families that only apply sometimes are absent rather than zero. So are the
 receiver's. Each waits for the message that answers it:
@@ -886,11 +888,11 @@ Reading the same counter a step finer took the fit residual from about 293 ns
 rms to 48-72 ns rms. The worst case went from 568 ns to 139-176 ns. Both over
 four windows (2026-11-23). The first pair is the size uniform truncation to a
 microsecond predicts.
-- That interrupt has core 1 to itself. Every task, and so every other driver
-interrupt, is on core 0. A masked stretch in the network stack or the heap
-therefore cannot hold the edge off. IDF's tick, idle task and flash-write
-parking still run on core 1. `tasks` and `intr` on the console show who is
-where.
+- The PPS interrupt runs on core 1, and the NTP responder shares core 1 with
+  it. Every other task and driver interrupt is on core 0. A masked stretch in
+  the network stack therefore cannot hold the edge off. IDF's tick, idle task
+  and flash-write parking still run on core 1. `tasks` and `intr` on the
+  console show who is where.
 - A GPTimer capture, latched by the edge through the ETM, is read beside each
 clock read in the handler. The fixed path to the systimer stamp
 (`pps_stamp_floor_ns`, about 2.7 µs) is absorbed by the fit. The excess over it
@@ -1007,8 +1009,8 @@ Replies that fall back to `sendto()` have no hardware transmit stamp. Their
 transmit stamp is moved later by `ntp_tx_lag_us`: the median duration of a
 `sendto()` to the device's own address, probed every 5 s. It is a lower bound,
 since the driver and wire come after the call. `ntp_tx_corrected` counts the
-replies it was added to, and is 0 while every frame gets a hardware stamp, which
-is the case on this board. `POST /ntp/txlag {"enabled":false}` turns it off.
+replies it was added to. It is normally 0 on the fast path. `POST /ntp/txlag
+{"enabled":false}` turns it off.
 
 The saved-pair table is 24 entries, keyed by address, dropped after two minutes.
 A client further behind than that gets a basic reply.
@@ -1060,8 +1062,9 @@ With `timeSource=off`, `sntp` should say `Server not synchronized` while
 
 With `ntpFastPath=on`, the EMAC receive hook copies client-mode v3/v4
 requests into a 256-entry ring and frees the frame. The responder task
-builds the raw reply and sends it through the 1588 path. Mode 6, HTTP, ARP,
-IPv6 and every other frame still go to lwIP.
+builds the raw reply and sends it through the 1588 path. Mode 6, HTTP, ARP
+and all other frames still go to lwIP. IPv6 client requests use the same
+fast path.
 
 The offered rate is the test load. The answered rate is lower when the ring
 or the rate limiter drops requests.
@@ -1074,16 +1077,16 @@ or the rate limiter drops requests.
 | 30,000/s | 5 s | 123,588/148,132 = 24,718/s | 22/22 | 24,480 dropped; saturates near 24.7k |
 
 **The workable sustained rate is 20,000/s.** The 10,000/s row is the lighter
-60 s tail check. 25,000/s is the short-burst ceiling. 30,000/s tops out near
-24,720/s and drops the excess.
+60 s tail check. The short-burst ceiling is about 24,700/s. At 30,000/s offered
+the ring drops the excess.
 
 At 20,000/s the GPS/PPS loop stayed locked. PPS latency peaked at 9.1 us
 with no dropped samples, and the servo rate stayed near -30.62 ppm. At
 10,000/s for 60 s the client offset p99 was 204 us and the maximum 226 us.
 
 The fast path pins the responder to core 1 with the PPS interrupt. HTTP and
-lwIP stay on core 0. The responder runs at priority 4, below HTTP, with
-`ntpFastPath=off` at 17 on the socket path.
+lwIP stay on core 0. The responder runs at priority 4. With `ntpFastPath=off`
+it uses the socket path at 17.
 
 `netstat` and `/healthz` report the responder's per-reply timings: average
 total, receive-stamp reference, reply build and send time, plus the two
@@ -1096,15 +1099,15 @@ those replies stay on the raw path. Before that, about 11,000 replies in a
 30 s run fell back to `sendto()`.
 
 Before the fast path, an 8,000/s flood filled the 20-entry RX ring. The EMAC
-receive task now runs at 18, above the responder, so the ring drains. Receive
-overflow had left the MAC with overflow and receive-buffer-unavailable set.
+receive task runs at 18 on core 0 and the responder on core 1, so the ring
+drains. Receive overflow had left the MAC with overflow and
+receive-buffer-unavailable set.
 No frame arrived until a full MAC re-initialisation. `eth hardreset` does
 that reset. `netstat` prints the DMA state, the fast ring and the frame
 counts.
 
 The build uses `CONFIG_COMPILER_OPTIMIZATION_PERF`, which compiles the main
-code at `-O2`. The debug default, `-Og`, answered about 13,400 a second at
-15,000 offered.
+code at `-O2`.
 
 The figures come from `tools/ntp_load.py`. It uses one socket per source
 address. Those addresses must be assigned to the interface first. `--ipv6`
