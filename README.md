@@ -1063,14 +1063,14 @@ requests into a 256-entry ring and frees the frame. The responder task
 builds the raw reply and sends it through the 1588 path. Mode 6, HTTP, ARP,
 IPv6 and every other frame still go to lwIP.
 
-At 10,000 requests per second for 30 seconds the board answered 298,000 of
-298,346 requests, about 9,933 a second. HTTP answered 118 of 118 polls,
-worst 32 ms. The responder dropped 335 requests, 0.11%. It then answered
-49,600 of 49,749 IPv6 requests in five seconds. The GPS stayed at stratum 1,
-and DMA reported receive overflow clear throughout.
+At 10,000 requests per second for 30 seconds the board answered 299,088 of
+299,132 requests, about 9,970 a second. HTTP answered 119 of 119 polls,
+worst 10 ms. It dropped 44 requests, 0.015%. It then answered 49,874 of
+49,874 IPv6 requests in five seconds. The GPS stayed at stratum 1, and DMA
+reported receive overflow clear throughout.
 
-At 15,000 offered it answered about 13,400 a second. At 20,000 it answered
-about 12,100 a second. The excess is dropped by the full ring.
+At 15,000 offered it answered about 14,900 a second. At 20,000 it answered
+about 16,200 a second. The excess is dropped by the full ring.
 
 The fast path runs the responder at priority 4, below HTTP and the web
 server, so management still runs. With `ntpFastPath=off` the responder runs
@@ -1082,6 +1082,10 @@ overflow had left the MAC with overflow and receive-buffer-unavailable set.
 No frame arrived until a full MAC re-initialisation. `eth hardreset` does
 that reset. `netstat` prints the DMA state, the fast ring and the frame
 counts.
+
+The build uses `CONFIG_COMPILER_OPTIMIZATION_PERF`, which compiles the main
+code at `-O2`. The debug default, `-Og`, answered about 13,400 a second at
+15,000 offered.
 
 The figures come from `tools/ntp_load.py`. It uses one socket per source
 address. Those addresses must be assigned to the interface first. `--ipv6`
