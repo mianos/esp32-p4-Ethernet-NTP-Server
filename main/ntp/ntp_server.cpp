@@ -711,7 +711,7 @@ esp_err_t NtpServer::begin()
     TaskHandle_t task = nullptr;
     if (xTaskCreatePinnedToCore(&NtpServer::taskEntry, "ntp_serve", kTaskStack, this,
                                 fast ? kFastTaskPriority : kSocketTaskPriority, &task,
-                                cores::kWork) != pdPASS) {
+                                cores::kTiming) != pdPASS) {
         m_running.store(false, std::memory_order_relaxed);
         m_sock = -1;
         close(sock);

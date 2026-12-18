@@ -1072,14 +1072,15 @@ answered 49,779 of 49,814.
 At 15,000 offered it answered about 14,900 a second. At 20,000 it answered
 about 16,200 a second. The excess is dropped by the full ring.
 
-The fast path runs the responder at priority 4, below HTTP and the web
-server, so management still runs. With `ntpFastPath=off` the responder runs
-at 17 and uses the socket path.
+The fast path pins the responder to core 1 with the PPS interrupt. HTTP and
+lwIP stay on core 0. The responder runs at priority 4, below HTTP, with
+`ntpFastPath=off` at 17 on the socket path. A 60 s 10,000/s run with HTTP
+polling kept client offset p99 at 204 us and max at 226 us.
 
 `netstat` and `/healthz` report the responder's per-reply timings: average
 total, receive-stamp reference, reply build and send time, plus the two
-maxima. They are cumulative since boot. At 10,000/s the average total was
-44 us.
+maxima. They are cumulative since boot. At 10,000/s, with the responder on
+core 1, the average total was 39 us.
 
 The PPS edge moves the PHC anchor while requests stamped just before it are
 still queued. A small negative offset from the new anchor is now accepted, so
