@@ -4,7 +4,23 @@ A local page for the P4 timing box: satellite sky plot, receiver health, signal
 and framing counters, and long-term charts. It reads the box's own JSON and draws
 it; it does not configure anything.
 
-![the page: sky plot, satellite table, and the logged charts](preview.png)
+![the full page: sky plot, satellite table, stability, long-term charts, health and receiver](preview.png)
+
+The top of the page against a live box:
+
+![the top of the page: sky plot, satellites and stability](preview-top.png)
+
+Long-term offset, rate and phase charts (24 h):
+
+![long-term charts over 24 hours](long-term.png)
+
+Health, signal and antenna, and the NTP responder:
+
+![health, signal and antenna, and the NTP responder](health.png)
+
+Receiver, servo and sparkline detail:
+
+![receiver and servo detail](receiver.png)
 
 It lives here rather than in its own repository because it reads this firmware's
 JSON: a field renamed in `web_server.cpp` breaks it.

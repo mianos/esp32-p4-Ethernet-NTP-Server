@@ -1314,7 +1314,19 @@ and restarts the viewer only when the checkout moved. Without it the copy servin
 sat six commits behind for two weeks. A bug was fixed and stayed on the screen
 it was fixed for.
 
-![the page against a live box](viewer/preview.png)
+![the live sky view: sky plot, satellites, stability and long-term charts](viewer/preview-top.png)
+
+Long-term offset, rate and phase charts (24 h):
+
+![long-term charts over 24 hours](viewer/long-term.png)
+
+Health, signal and antenna, and the NTP responder:
+
+![health, signal and antenna, and the NTP responder](viewer/health.png)
+
+The full page also carries hardware stamps, the Ethernet link and the receiver/servo detail:
+
+![the full viewer page](viewer/preview.png)
 
 ## Troubleshooting
 
