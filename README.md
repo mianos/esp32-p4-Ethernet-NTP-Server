@@ -64,10 +64,11 @@ and `kPpsPin` at the top of `main/gps/gps_internal.h`:
 
 The UART says which second it is. The PPS says when that second started. Neither
 alone is a clock. A NAV-PVT frame arrives tens of milliseconds after the second
-starts, and the pulse has no date in it. They are paired. A frame within 900 ms
-of an unpaired edge becomes an anchor. Every timestamp served is that anchor
-plus the time elapsed on the 1588 counter. The system clock is not used. An
-`adjtime()` in flight never reaches a reply.
+starts, and the pulse has no date in it. They are paired.
+
+A frame within 900 ms of an unpaired edge becomes an anchor. Every timestamp
+served is that anchor plus the time elapsed on the 1588 counter. The system
+clock is not used. An `adjtime()` in flight never reaches a reply.
 
 The module's timepulse is asserted at every boot: 1 Hz, `alignToTow`, rising
 edge, UTC grid, 100 ms wide. A change made in `u-center` is undone at the next
@@ -426,6 +427,7 @@ The output is Prometheus text: one `# TYPE` line per family, then the sample,
 all prefixed `ntpbox_`. Values are in base units, so seconds, bytes and parts per
 billion. A duration is a float with nine significant digits. A count stays an
 integer.
+
 `2^24` reads as a count, not as `1.6777216e+07`. Counters are `_total` and only
 climb. Gauges are the state at this scrape.
 
@@ -520,9 +522,11 @@ the same fact, without needing the token to read it.
 The bootstrap is deliberate. While no token is set, `POST /auth` needs none,
 because that is how the first one gets there. Once one exists, setting,
 replacing or clearing it needs the current token. No network path can drop it
-without presenting it. It lives in its own NVS namespace. `GET /config` never
-prints it, and `config reset` never clears it. When it is lost, `token clear` on
-the console is the way back in.
+without presenting it.
+
+It lives in its own NVS namespace. `GET /config` never prints it, and `config
+reset` never clears it. When it is lost, `token clear` on the console is the way
+back in.
 
 The token is a plain string in NVS. Anyone with console access has it.
 
@@ -532,10 +536,12 @@ The firmware's own log is mirrored into an 8 KB ring in internal RAM by the
 `esp_log` hook. The lines that explain a fault survive the network going away
 with them. A UDP sink needs the network that just failed. `GET /logs` and `logs`
 on the console serve the same tail, oldest line first. The first line says how
-many bytes have been dropped since boot. A full ring costs one old line per new
-one, and 256-byte lines mean about a hundred of them. That first line is
-`ntpbox_log_dropped_bytes_total` on `/metrics`, which needs no token. A monitor
-can watch the history disappear without being allowed to read it.
+many bytes have been dropped since boot.
+
+A full ring costs one old line per new one, and 256-byte lines mean about a
+hundred of them. That first line is `ntpbox_log_dropped_bytes_total` on
+`/metrics`, which needs no token. A monitor can watch the history disappear
+without being allowed to read it.
 
 `console on` silences the log at the level check. The ring stops recording while
 the prompt is up and starts again at `console off`. A box left at the prompt has
@@ -761,10 +767,11 @@ a minute after every three-second gap. The latch costs the boot once.
 The counter gate is hard for a different reason. A voted gate only demotes. A
 box that has never been in lock would claim after two bad votes. The boot has
 exactly those two edges between the fit and the step. It is also a measurement
-of the clock the replies carry rather than a judgement about one edge. It reads
-`m_phcPhaseNs`, and only while that reading is current: a counter read inside
-the lock window, with PTP steering the counter. Before PTP steers, served time
-is `esp_timer` and the phase says nothing about a reply.
+of the clock the replies carry rather than a judgement about one edge.
+
+It reads `m_phcPhaseNs`, and only while that reading is current: a counter read
+inside the lock window, with PTP steering the counter. Before PTP steers, served
+time is `esp_timer` and the phase says nothing about a reply.
 
 The offset gate reads the system clock, not the counter. That clock has no rate
 control: `adjtime()` moves `CLOCK_REALTIME` and leaves its rate alone. Between
@@ -1295,8 +1302,9 @@ minutes, it rolls itself back. While an image is unconfirmed the endpoint
 answers `409`.
 - **Trust.** The token, when one is set. `POST /firmware` is a write like any
 other. A box with a token refuses an upload that does not present it. Without
-one, anything on the LAN can install firmware. A token is not a signature. An
-upload with the token is trusted as far as the image verifies, and no further.
+one, anything on the LAN can install firmware.
+- **Signature.** A token is not a signature. An upload with the token is
+trusted as far as the image verifies, and no further.
 
 `"ota": false` at `GET /firmware` means the flashed partition table has no
 second slot. `POST /firmware` then answers `500` and updating needs the cable.
