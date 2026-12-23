@@ -2,6 +2,8 @@
  *
  *   GET  /healthz        health summary
  *   GET  /metrics        the same counters in Prometheus text format
+ *   GET  /clients        bounded hot client table and distinct estimate
+ *   GET  /clients/events newly seen client sources since a sequence number
  *   GET  /logs           the tail of the log, kept in RAM
  *   GET  /auth           whether writes need a token, and how long it is
  *   POST /auth           set, rotate or clear the token
@@ -100,6 +102,8 @@ private:
     static esp_err_t gps_reset_post_handler(httpd_req_t *req);
     static esp_err_t gps_baud_post_handler(httpd_req_t *req);
     static esp_err_t eth_restart_post_handler(httpd_req_t *req);
+    static esp_err_t clients_get_handler(httpd_req_t *req);
+    static esp_err_t clients_events_get_handler(httpd_req_t *req);
     static esp_err_t firmware_get_handler(httpd_req_t *req);
     static esp_err_t reboot_post_handler(httpd_req_t *req);
     static esp_err_t firmware_post_handler(httpd_req_t *req);

@@ -103,6 +103,14 @@
   .spark svg { width: 100%; height: 32px; display: block; }
   .spark polyline { fill: none; stroke-width: 1.5; stroke-linejoin: round; }
   .foot { color: var(--faint); font-size: 11px; margin-top: 12px; font-family: var(--mono); }
+  .clientwrap { margin-top: 8px; max-height: 390px; overflow: auto; }
+  .clienttable td { vertical-align: top; }
+  .clienttable td.ip { color: var(--ink); font-weight: 600; }
+  .clienttable td.net { max-width: 330px; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+  .clienttable td.ptr { max-width: 230px; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+  .clienttable td.bad { color: var(--warn); }
+  .clienttable td.num { text-align: right; }
+  .clienttable th.num { text-align: right; }
   .surveyline { display: flex; align-items: baseline; gap: 8px; font-family: var(--mono); font-size: 12px; }
   .surveyline .state { font-weight: 600; text-transform: uppercase; font-size: 10px; letter-spacing: .7px; }
 </style>
@@ -220,6 +228,19 @@
     </div>
   </div>
 </div>
+
+<section class="panel" id="clients-panel" style="margin-top:12px">
+  <h2>Clients <span class="muted" id="clientnote"></span></h2>
+  <div class="strip" id="clientstrip"></div>
+  <div class="clientwrap">
+    <table class="clienttable">
+      <thead><tr><th>Source</th><th>Network / ASN</th><th>PTR</th>
+        <th class="num">q/min</th><th class="num">Total</th><th>Outcome</th><th>Last seen</th></tr></thead>
+      <tbody id="clienttable"></tbody>
+    </table>
+  </div>
+  <div class="foot" id="clientfoot">—</div>
+</section>
 
 <div class="foot" id="foot">connecting…</div>
 
@@ -387,6 +408,98 @@ function renderSky(body) {
   }
 }
 
+function ago(seconds) {
+  if (seconds == null) return '—';
+  if (seconds < 90) return `${Math.round(seconds)}s ago`;
+  return `${duration(seconds)} ago`;
+}
+
+function renderClients(body) {
+  const c = body.clients || {};
+  const tbody = $('clienttable');
+  tbody.replaceChildren();
+  const note = $('clientnote');
+  const foot = $('clientfoot');
+
+  if (!c.available) {
+    const why = c.error ? `Client table unavailable (${c.error})` : 'Waiting for client table';
+    fill('clientstrip', [cell('Clients', c.error ? 'unavailable' : 'waiting', c.error ? 'warn' : '')]);
+    note.textContent = '';
+    foot.textContent = why;
+    return;
+  }
+
+  const t = c.totals || {};
+  const stale = c.stale ? 'warn' : '';
+  fill('clientstrip', [
+    cell('Distinct ≈', fmt(c.distinct), c.evictions > 0 ? 'warn' : 'good'),
+    cell('Active', fmt(c.active)),
+    cell('Hot table', `${fmt(c.tracked)}/${fmt(c.table_slots)}`),
+    cell('Queries', fmt(t.requests)),
+    cell('Answered', fmt(t.answered), 'good'),
+    cell('Limited', fmt(t.limited), (t.limited || 0) > 0 ? 'warn' : ''),
+    cell('Malformed', fmt(t.malformed), (t.malformed || 0) > 0 ? 'warn' : ''),
+    cell('Evictions', fmt(c.evictions), (c.evictions || 0) > 0 ? 'warn' : ''),
+  ]);
+  note.textContent = `${duration(c.window_s || 300)} · seq ${c.seq ?? '—'} · epoch ${c.epoch || '—'}`;
+
+  for (const row of (c.clients || [])) {
+    const tr = document.createElement('tr');
+    const source = document.createElement('td');
+    source.className = 'ip';
+    source.textContent = row.ip || '—';
+    source.title = row.prefix || '';
+    tr.appendChild(source);
+
+    const net = document.createElement('td');
+    net.className = 'net';
+    const netParts = [row.asn, row.as_name || row.prefix, row.country].filter(Boolean);
+    net.textContent = netParts.length ? netParts.join(' · ') : '—';
+    if (netParts.length) net.title = netParts.join(' · ');
+    tr.appendChild(net);
+
+    const ptr = document.createElement('td');
+    ptr.className = 'ptr';
+    ptr.textContent = row.ptr || '—';
+    if (row.ptr) ptr.title = row.ptr;
+    tr.appendChild(ptr);
+
+    const perm = document.createElement('td');
+    perm.className = 'num';
+    perm.textContent = fmt(row.per_minute);
+    tr.appendChild(perm);
+
+    const total = document.createElement('td');
+    total.className = 'num';
+    total.textContent = fmt(row.queries);
+    tr.appendChild(total);
+
+    const outcome = document.createElement('td');
+    const bits = [];
+    if (row.answered) bits.push(`${row.answered} ok`);
+    if (row.kod) bits.push(`${row.kod} KoD`);
+    if (row.limited) bits.push(`${row.limited} limited`);
+    if (row.malformed) bits.push(`${row.malformed} malformed`);
+    if (row.control) bits.push(`${row.control} ctl`);
+    outcome.textContent = bits.length ? bits.join(' · ') : '—';
+    if (row.limited || row.malformed) outcome.className = 'bad';
+    tr.appendChild(outcome);
+
+    const seen = document.createElement('td');
+    seen.textContent = ago(row.last_seen_age_s);
+    tr.appendChild(seen);
+    tbody.appendChild(tr);
+  }
+
+  const bits = [];
+  if (c.age_s != null) bits.push(`updated ${ago(c.age_s)}`);
+  if (c.evictions) bits.push(`${c.evictions} evictions; distinct is approximate`);
+  if (c.fetched > (c.top || 0)) bits.push(`showing top ${c.top} of ${c.fetched}`);
+  if (c.stale) bits.push('stale');
+  if (c.error) bits.push(c.error);
+  foot.textContent = bits.length ? bits.join(' · ') : '—';
+}
+
 function render(body) {
   /* The verdict is the server's, including "Box unreachable" -- one place
    * decides the words so the pill and the notes cannot disagree. */
@@ -413,6 +526,7 @@ function render(body) {
   }
 
   renderSky(body);
+  renderClients(body);
 
   if (!haveData) {
     fill('healthstrip', []);

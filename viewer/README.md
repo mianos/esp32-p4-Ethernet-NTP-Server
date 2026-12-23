@@ -25,6 +25,31 @@ Receiver, servo and sparkline detail:
 It lives here rather than in its own repository because it reads this firmware's
 JSON: a field renamed in `web_server.cpp` breaks it.
 
+## Clients
+
+The Clients panel reads `/clients` from the box on the same poll as the other
+views. It lists the hot table sorted by current-minute rate, then total queries.
+The summary strip shows the approximate distinct count, active and tracked
+entries, cumulative outcomes and evictions. Each row adds the announcing ASN,
+country and prefix, plus reverse DNS, beside the address and its NTP outcome
+counts.
+
+Enrichment is optional and cached per address. It uses Team Cymru's DNS origin
+service and a reverse lookup. Without `dnspython` or without network access the
+counts and addresses still render and the network columns stay empty. A slow
+lookup never delays the snapshot. No client address is sent anywhere except
+those DNS lookups.
+
+The board endpoint is read-only and reports `epoch`, `seq` and the snapshot
+time. If the box still runs firmware without `/clients`, the page keeps the
+other panels and says the client table is unavailable. The event ring at
+`/clients/events` is intended for a catch-up reader. The page uses the snapshot
+for now.
+
+The full address is shown by default. When the page is public, set
+`CLIENT_IPS=masked` to show the IPv4 `/24` or IPv6 `/64` prefix in the panel.
+The full address stays in memory for enrichment and in `/clients`.
+
     ./setup.sh          # once
     ./run.sh            # http://127.0.0.1:8765/
 
@@ -54,3 +79,20 @@ the cost against the box is constant.
 
 The last good answer is kept and its age shown when a poll fails, so a dropped
 poll dims a label instead of blanking the page.
+
+## Environment
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `BOX_HOST` | `esp32p4-ntp` | board host to poll |
+| `BOX_PORT` | `80` | board HTTP port |
+| `POLL_S` | `2` | seconds between polls |
+| `DB` | `viewer/samples.db` | SQLite history file |
+| `RETENTION_D` | `90` | days of samples kept |
+| `CLIENT_ENRICH` | `1` | set to `0` to skip ASN and PTR lookups |
+| `CLIENT_IPS` | `full` | set to `masked` on a public page |
+| `CLIENT_TOP` | `40` | client rows sent to the page |
+
+`setup.sh` installs `dnspython` with the other dependencies. It is only needed
+for ASN enrichment. Reverse DNS uses the system resolver. Both lookups cache
+successes for six hours and failures for ten minutes.

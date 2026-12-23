@@ -23,6 +23,7 @@
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "lwip/inet.h"
@@ -236,6 +237,38 @@ std::string sourceText(const sockaddr_storage &src)
     }
 #endif
     return "?";
+}
+
+client_table::Address clientAddress(const sockaddr_storage &src)
+{
+    client_table::Address out{};
+    if (src.ss_family == AF_INET) {
+        const auto *v4 = reinterpret_cast<const sockaddr_in *>(&src);
+        out.family    = 4;
+        std::memcpy(out.bytes, &v4->sin_addr, 4);
+        return out;
+    }
+#if CONFIG_LWIP_IPV6
+    if (src.ss_family == AF_INET6) {
+        const auto    *v6 = reinterpret_cast<const sockaddr_in6 *>(&src);
+        const uint8_t *a  = v6->sin6_addr.s6_addr;
+        bool           mapped = true;
+        for (int i = 0; i < 10; ++i) {
+            if (a[i] != 0) {
+                mapped = false;
+                break;
+            }
+        }
+        if (mapped && a[10] == 0xff && a[11] == 0xff) {
+            out.family = 4;
+            std::memcpy(out.bytes, a + 12, 4);
+        } else {
+            out.family = 6;
+            std::memcpy(out.bytes, a, 16);
+        }
+    }
+#endif
+    return out;
 }
 
 /* ---- Interleaved mode (RFC 9769) --------------------------------------
@@ -702,6 +735,7 @@ esp_err_t NtpServer::begin()
     if (!m_ref) {
         m_ref = makeTimeRef();
     }
+    m_client_table.reset(static_cast<uint32_t>(esp_random()));
 
     m_sock = sock;
     const bool fast = Settings::instance().ntpFastPath();
@@ -1005,6 +1039,7 @@ void NtpServer::serveLoop()
     uint32_t    winAnswered = 0, winKod = 0, winDropped = 0; /* since report */
     uint32_t    reportAt  = pdTICKS_TO_MS(xTaskGetTickCount()) + kReportEveryMs;
     uint32_t    profAt    = pdTICKS_TO_MS(xTaskGetTickCount()) + 1000;
+    uint32_t    clientAt  = pdTICKS_TO_MS(xTaskGetTickCount()) + 1000;
     bool        firstSeen = false;
     bool        toldStamp = false;
 
@@ -1070,14 +1105,20 @@ void NtpServer::serveLoop()
                                  uint16_t peerPort, const ptp::Rx &hwRx, bool hardware,
                                  const struct timespec &received, uint32_t nowMs,
                                  uint32_t rxRefUs) {
-        const int64_t profStart = esp_timer_get_time();
-        int64_t       profRef   = static_cast<int64_t>(rxRefUs);
-        Request       req;
+        const int64_t        profStart = esp_timer_get_time();
+        int64_t              profRef   = static_cast<int64_t>(rxRefUs);
+        Request              req;
+        const client_table::Address caddr     = clientAddress(from);
+        const bool                   haveClient = caddr.family != 0;
+        const uint32_t               clientNowS = nowMs / 1000;
         if (!parseRequest(packet, len, req)) {
             ++dropped;
             ++winDropped;
             m_dropped.fetch_add(1, std::memory_order_relaxed);
             m_malformed.fetch_add(1, std::memory_order_relaxed);
+            if (haveClient) {
+                m_client_table.observe(caddr, client_table::Outcome::Malformed, 0, 0, clientNowS);
+            }
             return;
         }
         if (req.version == 4) {
@@ -1089,6 +1130,10 @@ void NtpServer::serveLoop()
             ++winDropped;
             m_dropped.fetch_add(1, std::memory_order_relaxed);
             m_limited.fetch_add(1, std::memory_order_relaxed);
+            if (haveClient) {
+                m_client_table.observe(caddr, client_table::Outcome::Limited, req.version, req.poll,
+                                  clientNowS);
+            }
             return;
         }
 
@@ -1169,10 +1214,18 @@ void NtpServer::serveLoop()
         profSend                = replyDone - replySent;
         if (replyRc < 0) {
             ESP_LOGW(TAG, "sendto: errno %d", errno);
+            if (haveClient) {
+                m_client_table.observe(caddr, client_table::Outcome::Failed, req.version, req.poll,
+                                  clientNowS);
+            }
         } else if (kod) {
             ++kodSent;
             ++winKod;
             m_kod.store(kodSent, std::memory_order_relaxed);
+            if (haveClient) {
+                m_client_table.observe(caddr, client_table::Outcome::Kod, req.version, req.poll,
+                                  clientNowS);
+            }
         } else {
             /* The measured transmit stamp is counter time too, and is mapped
              * the same way -- it is taken after the send, so converting it
@@ -1193,6 +1246,10 @@ void NtpServer::serveLoop()
             ++answered;
             ++winAnswered;
             m_answered.store(answered, std::memory_order_relaxed);
+            if (haveClient) {
+                m_client_table.observe(caddr, client_table::Outcome::Answered, req.version, req.poll,
+                                  clientNowS);
+            }
             /* Counted only where the correction reached the wire: a zero lag
              * adds nothing, and an interleaved reply sends the measured stamp
              * instead of `transmitted`. */
@@ -1396,6 +1453,9 @@ void NtpServer::serveLoop()
              * KoD, dropped and mode 6 all count here, so this is the only total
              * that matches what a client sees on the wire. */
             m_requests.fetch_add(1, std::memory_order_relaxed);
+            const client_table::Address caddr     = clientAddress(from);
+            const bool                   haveClient = caddr.family != 0;
+            const uint32_t               clientNowS = nowMs / 1000;
 
             if ((packet[0] & 0x07) == kModeControl &&
                 limiter.check(from, nowMs) != Action::Answer) {
@@ -1406,11 +1466,17 @@ void NtpServer::serveLoop()
                 ++winDropped;
                 m_dropped.fetch_add(1, std::memory_order_relaxed);
                 m_limited.fetch_add(1, std::memory_order_relaxed);
+                if (haveClient) {
+                    m_client_table.observe(caddr, client_table::Outcome::Limited, 0, 0, clientNowS);
+                }
             } else if ((packet[0] & 0x07) == kModeControl) {
                 const TimeReference ref = m_ref->reference();
                 ControlFacts        facts;
                 fillControlFacts(facts, ref);
                 m_control.fetch_add(1, std::memory_order_relaxed);
+                if (haveClient) {
+                    m_client_table.observe(caddr, client_table::Outcome::Control, 0, 0, clientNowS);
+                }
 
                 /* Fragments are sent back to back; ntpq gives up on holes. */
                 uint8_t  control[kControlReplyBytes] = {};
@@ -1448,6 +1514,10 @@ void NtpServer::serveLoop()
         if (static_cast<int32_t>(nowMs - profAt) >= 0) {
             publishProfile();
             profAt = nowMs + 1000;
+        }
+        if (static_cast<int32_t>(nowMs - clientAt) >= 0) {
+            m_client_table.publish(nowMs / 1000);
+            clientAt = nowMs + 1000;
         }
 
         if (static_cast<int32_t>(nowMs - reportAt) >= 0) {

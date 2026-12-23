@@ -373,6 +373,8 @@ wrong methods get the same JSON shape.
 |---|---|---|
 | GET | `/healthz` | uptime, clock, build, heap, link, addresses, clock source, servo, responder |
 | GET | `/metrics` | the same state as Prometheus text |
+| GET | `/clients` | bounded hot client table, totals and approximate distinct sources |
+| GET | `/clients/events` | newly seen client sources after a sequence number |
 | GET | `/config` | current settings |
 | POST | `/config` | apply any subset of the keys, persist, echo back |
 | POST | `/config/reset` | compiled-in defaults, keeping the unit's calibration |
@@ -413,6 +415,10 @@ and the servo. The hardware stamp path has its own group: `phc` (the 1588
 counter is running), `hw_rx_stamps`, `hw_tx_stamps` and `hw_tx_missing`. A zero
 that is not moving is the answer. The fast ring is reported as `ntp_fast_*`.
 The responder's per-reply profile is reported as `ntp_serve_prof_*`.
+
+The client table adds `ntp_clients_tracked`, `ntp_clients_distinct` and
+`ntp_client_evictions`. The old `ntp_clients` field remains the distinct sources
+among the last 16 answers.
 
 Some fields appear only when they apply, because a healthy box has nothing to
 say about them: `gps_tp5_rejected`, `gps_ant_cfg_rejected`, `gps_ant_short`,
@@ -459,6 +465,7 @@ stands for the part of the prefix already written.
 | PTP | `ntpbox_ptp_info{mode=...}`, `ntpbox_ptp_frames_total`, `..._sync_sent_total`, `..._announce_sent_total`, `..._delay_resp_total`, `ntpbox_ptp_slave_offset_seconds`, `..._slave_measured_total` |
 | serving | `ntpbox_ntp_serving`, `..._stratum`, `..._leap`, `..._demoted`, `..._root_delay_seconds`, `..._root_dispersion_seconds`, `..._requests_total`, `..._answered_total`, `..._kod_total`, `..._dropped_total`, `..._clients`, `..._rate_per_minute`, `..._tx_lag_seconds`, `..._tx_scatter_seconds`, `..._tx_corrected_total`, `..._serve_bound_seconds`, `..._malformed_total`, `..._limited_total`, `..._interleaved_*`, `..._fast_dropped_total`, `..._fast_depth`, `..._fast_pushed_total`, `..._fast_popped_total`, `..._fast_max_depth` |
 | responder profile | `ntpbox_ntp_serve_prof_requests_total`, `..._total_avg_us`, `..._ref_avg_us`, `..._build_avg_us`, `..._send_avg_us`, `..._total_max_us`, `..._send_max_us` |
+| clients | `ntpbox_ntp_clients_tracked`, `ntpbox_ntp_clients_distinct`, `ntpbox_ntp_client_evictions_total`, `ntpbox_ntp_client_events_dropped_total` |
 
 The families that only apply sometimes are absent rather than zero. So are the
 receiver's. Each waits for the message that answers it:
@@ -1123,6 +1130,41 @@ runs the same test over IPv6.
 The GPS task runs at 18. At 7 an 8,000/s burst starved the UART for two
 seconds and lost the lock.
 
+### Clients and query origins
+
+The responder keeps a bounded table of the 256 most recently useful source
+addresses in RAM. Every answered, KoD, limited, malformed, failed or mode 6
+request updates its entry. The update runs in the responder task and uses the
+source address the fast path already carries. There is no allocation, no flash
+write and no per-request log line.
+
+The table is a hot set, not a census. An entry holds the source address and
+first and last seen uptime. It also carries query and outcome counts, NTP
+versions, the last poll exponent and requests in the current minute. When the
+table is full, the least recently seen probe is evicted. A small HyperLogLog
+over five one-minute bins estimates distinct sources when eviction makes the
+table an incomplete count. The estimate is exposed as `distinct` and is
+approximate.
+
+Once a second the responder copies the table to the other snapshot buffer.
+`GET /clients?top=64` returns a consistent cut of that snapshot, plus `epoch`,
+`seq`, totals, tracked and active counts, evictions and the approximate
+distinct count. `epoch` changes when the responder starts. `seq` climbs within
+an epoch on every observation. A reader that cannot take the hot table for a
+census should use `distinct` and the totals, not `tracked`.
+
+New table insertions also go into a 64-entry ring. `GET /clients/events?since=N`
+returns entries with `seq` greater than `N`, plus `event_oldest_seq`,
+`event_dropped` and a `gap` flag. A gap means the reader was away long enough
+that some new-source events were overwritten. It should refresh `/clients` and
+treat the event stream as sampled. The ring is optional for the viewer. The
+authoritative counts stay on the box.
+
+The board reports addresses only. ASN, country, prefix and reverse DNS belong
+to the viewer, which caches them and looks them up without delaying a poll.
+`/clients` is a read like `/healthz`, so it stays open on the LAN. The viewer is
+the place to mask addresses when the page is public: `CLIENT_IPS=masked`.
+
 ## PTP
 
 `ptpMode` makes the box speak IEEE 1588 on the same wire, from the same counter.
@@ -1312,9 +1354,10 @@ second slot. `POST /firmware` then answers `500` and updating needs the cable.
 ## Viewer
 
 `viewer/` is a local page for the box: sky plot, receiver health, signal, and
-long-term charts read from the box's own JSON. One process polls on a timer and
-every tab reads the same snapshot. Opening tabs does not change the load on the
-box. See `viewer/README.md`.
+long-term charts read from the box's own JSON. It also polls the client table
+and shows live query origins, ASN and reverse DNS. One process polls on a timer
+and every tab reads the same snapshot. Opening tabs does not change the load on
+the box. See `viewer/README.md`.
 
 Where it runs as a service, `viewer/update.sh` and the units in
 `viewer/systemd/` keep it on the tip of `main`. A timer pulls every 15 minutes
@@ -1457,6 +1500,7 @@ once with network.
 | `ntp_time.{cpp,h}` | upstream SNTP client |
 | **`main/ntp/`** | **serving NTP** |
 | `ntp_server.{cpp,h}` | the UDP/123 responder, reply builder, rate limiter, interleaved mode |
+| `client_table.h` | bounded hot client table, HLL distinct estimate, snapshots and new-source ring |
 | `ntp_control.{cpp,h}` | the mode 6 control queries |
 | `tx_lag.{cpp,h}` | the `sendto()` transmit delay, for replies without a hardware stamp |
 | `serve_path.{cpp,h}` | the dispersion term measured from clients' timestamps |

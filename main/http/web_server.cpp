@@ -39,6 +39,7 @@
 #include "clock/ntp_time.h"
 #include "ntp/serve_path.h"
 #include "ntp/tx_lag.h"
+#include "lwip/ip6_addr.h"
 #include "app/settings.h"
 #include "app/text.h"
 
@@ -64,6 +65,19 @@ constexpr const char *kNotAnImage = "not a valid app image for this chip";
 
 /* WebServer needs a non-null context; the handlers use singletons. */
 WebContext s_web_context;
+
+std::string clientAddressText(const client_table::Address &addr)
+{
+    if (addr.family == 4) {
+        return std::format("{}.{}.{}.{}", addr.bytes[0], addr.bytes[1], addr.bytes[2],
+                           addr.bytes[3]);
+    }
+    ip6_addr_t ip6 = {};
+    std::memcpy(ip6.addr, addr.bytes, sizeof(ip6.addr));
+    char text[IP6ADDR_STRLEN_MAX] = {};
+    ip6addr_ntoa_r(&ip6, text, sizeof(text));
+    return text;
+}
 
 const char *resetReasonText()
 {
@@ -194,6 +208,8 @@ void NtpWebServer::register_routes()
     // clang-format off
     static constexpr Route routes[] = {
         {"/metrics",      HTTP_GET,  metrics_get_handler, Access::Open},
+        {"/clients",      HTTP_GET,  clients_get_handler, Access::Open},
+        {"/clients/events", HTTP_GET, clients_events_get_handler, Access::Open},
         {"/logs",         HTTP_GET,  logs_get_handler,    Access::Token},
         {"/auth",         HTTP_GET,  auth_get_handler,    Access::Open},
         {"/auth",         HTTP_POST, auth_post_handler,   Access::TokenOptional},
@@ -606,6 +622,11 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
         json.AddItem("ntp_limited", static_cast<double>(server.limited()));
         json.AddItem("ntp_dscp", static_cast<double>(server.dscp()));
         json.AddItem("ntp_clients", static_cast<double>(counters.clients));
+        if (const client_table::Snapshot *clients = NtpServer::instance().clientsSnapshot()) {
+            json.AddItem("ntp_clients_tracked", static_cast<double>(clients->tracked));
+            json.AddItem("ntp_clients_distinct", static_cast<double>(clients->distinct));
+            json.AddItem("ntp_client_evictions", static_cast<double>(clients->evictions));
+        }
         if (counters.lastServedS >= 0) {
             json.AddItem("ntp_last_served_s", counters.lastServedS);
         }
@@ -849,6 +870,12 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
         m.counter("ntpbox_ntp_kod_total", counters.kod);
         m.counter("ntpbox_ntp_dropped_total", counters.dropped);
         m.gaugeInt("ntpbox_ntp_clients", counters.clients);
+        if (const client_table::Snapshot *clients = NtpServer::instance().clientsSnapshot()) {
+            m.gaugeInt("ntpbox_ntp_clients_tracked", clients->tracked);
+            m.gaugeInt("ntpbox_ntp_clients_distinct", clients->distinct);
+            m.counter("ntpbox_ntp_client_evictions_total", clients->evictions);
+            m.counter("ntpbox_ntp_client_events_dropped_total", clients->event_dropped);
+        }
         m.gauge("ntpbox_ntp_rate_per_minute", counters.perMinute);
         /* The transmit correction, and the ServePath term in dispersion. */
         m.micros("ntpbox_ntp_tx_lag_seconds", server.txLagUs());
@@ -866,6 +893,139 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
     httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, m.out.c_str(), static_cast<ssize_t>(m.out.size()));
+}
+
+esp_err_t NtpWebServer::clients_get_handler(httpd_req_t *req)
+{
+    const client_table::Snapshot *snap = NtpServer::instance().clientsSnapshot();
+    if (snap == nullptr) {
+        return sendJsonError(req, 503, "client table not available");
+    }
+
+    unsigned top = 64;
+    char     query[96];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        char value[16];
+        if (httpd_query_key_value(query, "top", value, sizeof(value)) == ESP_OK) {
+            if (const auto asked = text::toNumber<unsigned>(value);
+                asked && *asked <= client_table::kSlots) {
+                top = *asked;
+            }
+        }
+    }
+    if (top == 0) {
+        top = static_cast<unsigned>(client_table::kSlots);
+    }
+
+    const client_table::Entry *rows[client_table::kSlots];
+    size_t                     count = 0;
+    for (size_t i = 0; i < client_table::kSlots; ++i) {
+        if (snap->entries[i].used) {
+            rows[count++] = &snap->entries[i];
+        }
+    }
+    std::sort(rows, rows + count, [](const client_table::Entry *a, const client_table::Entry *b) {
+        if (a->minute_requests != b->minute_requests) {
+            return a->minute_requests > b->minute_requests;
+        }
+        if (a->requests != b->requests) {
+            return a->requests > b->requests;
+        }
+        return a->last_s > b->last_s;
+    });
+    if (count > top) {
+        count = top;
+    }
+
+    std::string body;
+    body.reserve(256 + count * 180);
+    body += std::format(
+        "{{\"epoch\":\"{:08x}\",\"seq\":{},\"uptime_s\":{},\"window_s\":{},"
+        "\"table_slots\":{},\"tracked\":{},\"active\":{},\"distinct\":{},\"evictions\":{},"
+        "\"top\":{},\"totals\":{{\"requests\":{},\"answered\":{},\"kod\":{},\"limited\":{},"
+        "\"malformed\":{},\"failed\":{},\"control\":{}}},\"clients\":[",
+        snap->epoch, snap->seq, snap->uptime_s, client_table::kWindowS,
+        static_cast<unsigned>(client_table::kSlots), snap->tracked, snap->active, snap->distinct,
+        snap->evictions, top, snap->totals.requests, snap->totals.answered, snap->totals.kod,
+        snap->totals.limited, snap->totals.malformed, snap->totals.failed, snap->totals.control);
+    const uint32_t minute = snap->uptime_s / 60;
+    for (size_t i = 0; i < count; ++i) {
+        const client_table::Entry &e = *rows[i];
+        if (i != 0) {
+            body += ',';
+        }
+        const uint32_t perMinute = e.minute == minute ? e.minute_requests : 0;
+        body += std::format(
+            "{{\"ip\":\"{}\",\"family\":{},\"requests\":{},\"answered\":{},\"kod\":{},"
+            "\"limited\":{},\"malformed\":{},\"failed\":{},\"control\":{},\"v3\":{},\"v4\":{},"
+            "\"per_minute\":{},\"last_poll\":{},\"first_seen_s\":{},\"last_seen_s\":{}}}",
+            clientAddressText(e.addr), static_cast<unsigned>(e.addr.family), e.requests, e.answered,
+            e.kod, e.limited, e.malformed, e.failed, e.control, e.v3, e.v4, perMinute,
+            static_cast<unsigned>(e.last_poll), e.first_s, e.last_s);
+    }
+    body += "]}";
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, body.c_str(), body.size());
+}
+
+esp_err_t NtpWebServer::clients_events_get_handler(httpd_req_t *req)
+{
+    const client_table::Snapshot *snap = NtpServer::instance().clientsSnapshot();
+    if (snap == nullptr) {
+        return sendJsonError(req, 503, "client table not available");
+    }
+
+    uint64_t since = 0;
+    char     query[96];
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        char value[32];
+        if (httpd_query_key_value(query, "since", value, sizeof(value)) == ESP_OK) {
+            if (const auto asked = text::toNumber<uint64_t>(value)) {
+                since = *asked;
+            }
+        }
+    }
+
+    const uint32_t inRing = snap->event_total < client_table::kEventSlots
+                                ? snap->event_total
+                                : static_cast<uint32_t>(client_table::kEventSlots);
+    const uint32_t start = (snap->event_total - inRing) % client_table::kEventSlots;
+    bool           gap = false;
+    if (since > 0 && since > snap->seq) {
+        gap = true;
+    }
+    if (since > 0 && snap->event_oldest_seq > 0 && since + 1 < snap->event_oldest_seq) {
+        gap = true;
+    }
+
+    std::string body;
+    std::string events;
+    unsigned    n = 0;
+    for (uint32_t i = 0; i < inRing; ++i) {
+        const client_table::NewClient &e = snap->events[(start + i) % client_table::kEventSlots];
+        if (e.seq == 0 || e.seq <= since) {
+            continue;
+        }
+        if (n++ != 0) {
+            events += ',';
+        }
+        events += std::format(
+            "{{\"seq\":{},\"ip\":\"{}\",\"family\":{},\"first_seen_s\":{}}}", e.seq,
+            clientAddressText(e.addr), static_cast<unsigned>(e.addr.family), e.seen_s);
+    }
+
+    body = std::format(
+        "{{\"epoch\":\"{:08x}\",\"seq\":{},\"uptime_s\":{},\"since\":{},"
+        "\"events_total\":{},\"event_dropped\":{},\"event_last_seq\":{},"
+        "\"event_oldest_seq\":{},\"gap\":{},\"events\":[{}]}}",
+        snap->epoch, snap->seq, snap->uptime_s, since, snap->event_total, snap->event_dropped,
+        snap->event_last_seq, snap->event_oldest_seq, gap, events);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, body.c_str(), body.size());
 }
 
 esp_err_t NtpWebServer::config_get_handler(httpd_req_t *req)

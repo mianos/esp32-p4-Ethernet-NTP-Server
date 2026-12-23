@@ -19,6 +19,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "ntp/client_table.h"
 #include "ntp/ntp_control.h"
 #include "ntp/tx_lag.h"
 #include "clock/time_ref.h"
@@ -68,6 +69,11 @@ public:
 
     /* Fast-path ring drops since boot. */
     uint32_t fastDrops() const { return m_fastDrops.load(std::memory_order_relaxed); }
+
+    /* Last published client table (bounded hot sources + approximate distinct
+     * count). The HTTP task reads this while the responder writes the other
+     * snapshot buffer; callers must not hold the pointer across a poll. */
+    const client_table::Snapshot *clientsSnapshot() const { return m_client_table.latest(); }
 
     /* Counters for /healthz. `requests` is every datagram that arrived, so it
      * is answered + kod + dropped + mode 6, and it can differ from `answered`. */
@@ -162,6 +168,7 @@ private:
     void     reportServePath(int64_t nowUs);
 
     std::unique_ptr<TimeRef> m_ref;
+    client_table::ClientTable m_client_table;
     std::atomic<bool>        m_running{false};
     std::atomic<bool>        m_fastPath{false};
     std::atomic<uint8_t>     m_dscp{0};

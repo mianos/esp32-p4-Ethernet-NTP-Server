@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import math
 import os
@@ -31,6 +32,7 @@ from typing import Any
 
 import adev as analysis
 import httpx
+from enrich import Enricher
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
@@ -39,6 +41,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BOX_HOST = os.environ.get("BOX_HOST", "esp32p4-ntp")
 BOX_PORT = int(os.environ.get("BOX_PORT", "80"))
 POLL_S = float(os.environ.get("POLL_S", "2"))
+# Client origins are personal data in the live table. Set CLIENT_IPS=masked
+# when the viewer is exposed publicly; the board table and history keep the
+# full address for enrichment.
+CLIENT_IPS = os.environ.get("CLIENT_IPS", "full").strip().lower()
+CLIENT_ENRICH = os.environ.get("CLIENT_ENRICH", "1").strip().lower() not in ("0", "false", "no")
+CLIENT_TOP = int(os.environ.get("CLIENT_TOP", "40"))
 HISTORY_S = 300  # seconds of sparkline, ~150 samples at the default interval
 RECENT_S = 300  # window over which a cumulative fault counter is judged
 MIN_BASELINE_S = 30  # below this much history, claim nothing
@@ -237,6 +245,10 @@ class Poller:
     task: asyncio.Task[None] | None = None
     recorder: Recorder = field(default_factory=lambda: Recorder(DB_PATH))
     boot: int = -1
+    clients: dict[str, Any] | None = None
+    clients_last_ok: float = 0.0
+    clients_error: str | None = "not polled yet"
+    enricher: Enricher = field(default_factory=lambda: Enricher(CLIENT_ENRICH))
 
     async def _get(self, path: str) -> dict[str, Any]:
         """GET through httpx.
@@ -301,14 +313,22 @@ class Poller:
             if len(rows) < 120 or cursor >= last:
                 break
 
+    async def _get_clients(self) -> tuple[dict[str, Any] | None, str | None]:
+        """Optional endpoint: a box without /clients still polls everything else."""
+        try:
+            return await self._get("/clients?top=128"), None
+        except RuntimeError as exc:
+            return None, str(exc)
+
     async def once(self) -> None:
         self.polls += 1
         self.last_try = time.time()
         try:
             # Concurrent: the three are independent, and the box's httpd has a
             # single worker, so serialising them only adds latency.
-            health, info, sats = await asyncio.gather(
-                self._get("/healthz"), self._get("/gps/info"), self._get("/gps/sats")
+            health, info, sats, (clients_doc, clients_err) = await asyncio.gather(
+                self._get("/healthz"), self._get("/gps/info"), self._get("/gps/sats"),
+                self._get_clients(),
             )
             await self.drain(health)
         except RuntimeError as exc:
@@ -324,6 +344,14 @@ class Poller:
         self.consecutive_failures = 0
         self.error = None
         self.last_ok = time.time()
+        if clients_doc is not None:
+            self.clients = clients_doc
+            self.clients_last_ok = self.last_ok
+            self.clients_error = clients_err
+            self.enricher.schedule([row.get("ip") for row in clients_doc.get("clients", [])
+                                    if isinstance(row, dict) and row.get("ip")])
+        else:
+            self.clients_error = clients_err
         self.doc = {"health": health, "info": info, "sats": sats}
         self.history.append(
             {
@@ -555,6 +583,89 @@ def verdict(doc: dict[str, Any], healthy: bool, recent: dict[str, Any]) -> tuple
     return "good", "Locked", notes
 
 
+def _mask_ip(ip: str) -> str:
+    try:
+        addr = ipaddress.ip_address(ip)
+        if addr.version == 4:
+            parts = ip.split(".")
+            return ".".join(parts[:3] + ["x"])
+        net = ipaddress.ip_network((addr, 64), strict=False)
+        return f"{net.network_address}/64"
+    except ValueError:
+        return ip
+
+
+def build_clients(poller: Poller) -> dict[str, Any]:
+    raw = poller.clients
+    now = time.time()
+    if raw is None:
+        return {
+            "available": False,
+            "error": poller.clients_error,
+            "age_s": None if not poller.clients_last_ok else round(now - poller.clients_last_ok, 1),
+            "stale": True,
+        }
+
+    uptime = integer(raw.get("uptime_s")) or 0
+    rows: list[dict[str, Any]] = []
+    for row in raw.get("clients") or []:
+        if not isinstance(row, dict):
+            continue
+        ip = text(row.get("ip"))
+        if not ip:
+            continue
+        origin = poller.enricher.get(ip) or {}
+        first = integer(row.get("first_seen_s"))
+        last = integer(row.get("last_seen_s"))
+        rows.append({
+            "ip": _mask_ip(ip) if CLIENT_IPS == "masked" else ip,
+            "family": integer(row.get("family")),
+            "queries": integer(row.get("requests")) or 0,
+            "answered": integer(row.get("answered")) or 0,
+            "kod": integer(row.get("kod")) or 0,
+            "limited": integer(row.get("limited")) or 0,
+            "malformed": integer(row.get("malformed")) or 0,
+            "failed": integer(row.get("failed")) or 0,
+            "control": integer(row.get("control")) or 0,
+            "v3": integer(row.get("v3")) or 0,
+            "v4": integer(row.get("v4")) or 0,
+            "per_minute": integer(row.get("per_minute")) or 0,
+            "last_poll": integer(row.get("last_poll")),
+            "first_seen_age_s": None if first is None else max(0, uptime - first),
+            "last_seen_age_s": None if last is None else max(0, uptime - last),
+            "asn": origin.get("asn"),
+            "as_name": origin.get("as_name"),
+            "prefix": origin.get("prefix"),
+            "country": origin.get("country"),
+            "ptr": origin.get("ptr"),
+        })
+    rows.sort(key=lambda r: (-r["per_minute"], -r["queries"],
+                            r["last_seen_age_s"] if r["last_seen_age_s"] is not None else 1e9))
+    fetched = len(rows)
+    rows = rows[:max(1, CLIENT_TOP)]
+    age = None if not poller.clients_last_ok else round(now - poller.clients_last_ok, 1)
+    stale = poller.clients_last_ok == 0 or (now - poller.clients_last_ok) > max(10.0, POLL_S * 4)
+    return {
+        "available": True,
+        "error": poller.clients_error,
+        "age_s": age,
+        "stale": stale,
+        "epoch": text(raw.get("epoch")),
+        "seq": integer(raw.get("seq")),
+        "uptime_s": uptime,
+        "window_s": integer(raw.get("window_s")),
+        "table_slots": integer(raw.get("table_slots")) or 256,
+        "tracked": integer(raw.get("tracked")) or 0,
+        "active": integer(raw.get("active")) or 0,
+        "distinct": integer(raw.get("distinct")) or 0,
+        "evictions": integer(raw.get("evictions")) or 0,
+        "totals": raw.get("totals") if isinstance(raw.get("totals"), dict) else {},
+        "fetched": fetched,
+        "top": len(rows),
+        "clients": rows,
+    }
+
+
 def build(poller: Poller) -> dict[str, Any]:
     # `have_data` is "there is something to draw"; `ok` is "the box answered just
     # now". They differ while a poll is failing: the numbers are then real but
@@ -571,6 +682,7 @@ def build(poller: Poller) -> dict[str, Any]:
             "failures": poller.failures,
             "consecutive_failures": poller.consecutive_failures,
             "verdict": {"state": "bad", "headline": "Box unreachable", "notes": [poller.error or "no response"]},
+            "clients": build_clients(poller),
         }
 
     health = poller.doc["health"]
@@ -783,6 +895,7 @@ def build(poller: Poller) -> dict[str, Any]:
         # from software timestamps; `tx_corrected` counts the replies that took
         # the software transmit lag instead of a hardware stamp, so it stays 0
         # on a clean path.
+        "clients": build_clients(poller),
         "stamps": {
             "hardware": health.get("phc"),
             "mode": text(health.get("ptp_mode")),
@@ -928,6 +1041,11 @@ def build_long(span: int) -> dict[str, Any]:
             m *= 2
 
     return {"span": span, "series": series, "adev": deviation, "rows": len(rows)}
+
+
+@app.get("/api/clients")
+async def clients_view() -> JSONResponse:
+    return JSONResponse(build_clients(poller), headers={"cache-control": "no-store"})
 
 
 @app.get("/api/long")
