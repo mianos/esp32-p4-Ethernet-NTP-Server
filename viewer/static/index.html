@@ -43,6 +43,7 @@
          border: 1px solid var(--line); border-radius: 7px; padding: 7px 11px; cursor: pointer; }
   .btn:hover { border-color: var(--faint); }
   .btn.on { color: var(--accent); border-color: var(--accent); }
+  a.btn { text-decoration: none; display: inline-block; }
   .grid { display: grid; grid-template-columns: 430px minmax(0, 1fr); gap: 12px; align-items: start; }
   @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
@@ -120,6 +121,7 @@
 <header>
   <div><h1>Sky view <span class="sub" id="boxname">—</span></h1></div>
   <div class="grow"></div>
+  <a class="btn" href="/clients">Client usage</a>
   <span class="pill" id="verdict">starting</span>
   <span class="pill" id="age">—</span>
   <button class="btn on" id="live">Live</button>
@@ -230,7 +232,7 @@
 </div>
 
 <section class="panel" id="clients-panel" style="margin-top:12px">
-  <h2>Clients <span class="muted" id="clientnote"></span></h2>
+  <h2>Clients <span class="muted" id="clientnote"></span> <a class="muted" href="/clients" style="float:right;text-transform:none;letter-spacing:0">usage history →</a></h2>
   <div class="strip" id="clientstrip"></div>
   <div class="clientwrap">
     <table class="clienttable">

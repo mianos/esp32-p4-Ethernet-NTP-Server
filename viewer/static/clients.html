@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>esp32p4-ntp — client usage</title>
+<style>
+  :root {
+    --bg: #0c1014;
+    --panel: #141b21;
+    --panel2: #1a232b;
+    --line: #26333d;
+    --ink: #dfe8ee;
+    --dim: #7b8b98;
+    --faint: #4d5d69;
+    --good: #3ddc84;
+    --warn: #f5b83d;
+    --bad: #ff5d5d;
+    --accent: #57c7ff;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 16px; max-width: 1280px; margin-inline: auto;
+  }
+  h1 { font-size: 16px; margin: 0; font-weight: 650; }
+  h1 .sub { color: var(--dim); font-weight: 400; font-family: var(--mono); font-size: 12px; }
+  h2 { font-size: 10px; text-transform: uppercase; letter-spacing: 1.1px; color: var(--dim);
+       margin: 0 0 8px; font-weight: 600; }
+  header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  .grow { flex: 1; }
+  .pill {
+    font: 600 12px/1 var(--mono); letter-spacing: .6px; text-transform: uppercase;
+    padding: 6px 10px; border-radius: 999px; border: 1px solid var(--line);
+    background: var(--panel2); color: var(--dim); white-space: nowrap;
+  }
+  .pill.good { color: #06280f; background: var(--good); border-color: var(--good); }
+  .pill.warn { color: #2a1c00; background: var(--warn); border-color: var(--warn); }
+  .pill.bad  { color: #2a0000; background: var(--bad);  border-color: var(--bad); }
+  .btn { font: 500 12px/1 inherit; color: var(--ink); background: var(--panel2);
+         border: 1px solid var(--line); border-radius: 7px; padding: 7px 11px; cursor: pointer;
+         text-decoration: none; display: inline-block; }
+  .btn:hover { border-color: var(--faint); }
+  .btn.on { color: var(--accent); border-color: var(--accent); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .panel + .panel { margin-top: 12px; }
+  .panelhead { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+  .panelhead h2 { margin: 0; }
+  .panelhead .grow { flex: 1; }
+  .ranges { display: flex; gap: 6px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+  .strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr));
+           gap: 1px; background: var(--line); border-radius: 7px; overflow: hidden; }
+  .cell { background: var(--panel2); padding: 5px 8px 6px; min-width: 0; }
+  .cell .k { font-size: 9px; text-transform: uppercase; letter-spacing: .7px; color: var(--dim);
+             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cell .v { font: 600 13px/1.3 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .cell.bad .v { color: var(--bad); }
+  .cell.warn .v { color: var(--warn); }
+  .cell.good .v { color: var(--good); }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+  @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
+  .grid2 .panel + .panel { margin-top: 0; }
+  @media (max-width: 900px) { .grid2 .panel + .panel { margin-top: 12px; } }
+  .chart { width: 100%; min-height: 188px; margin-top: 8px; overflow: hidden; }
+  .chart svg { width: 100%; height: auto; display: block; }
+  .chart .empty { color: var(--faint); font-family: var(--mono); font-size: 12px; padding: 26px 4px; }
+  .chart text { fill: var(--dim); font: 10px var(--mono); }
+  .chart .gridline { stroke: var(--line); stroke-width: 1; }
+  .chart .axis { stroke: #33424e; stroke-width: 1; }
+  .chart rect:hover { opacity: .78; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--dim); font-family: var(--mono); }
+  .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .tablewrap { max-height: 420px; overflow: auto; margin-top: 6px; }
+  table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+  th { text-align: left; color: var(--dim); font-weight: 500; text-transform: uppercase;
+       font-size: 9px; letter-spacing: .7px; border-bottom: 1px solid var(--line); padding: 0 4px 6px; white-space: nowrap; }
+  td { padding: 5px 4px; border-bottom: 1px solid #1d262d; white-space: nowrap; vertical-align: top; }
+  td.ip { color: var(--ink); font-weight: 600; }
+  td.net { max-width: 300px; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+  td.ptr { max-width: 220px; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
+  td.num { text-align: right; }
+  th.num { text-align: right; }
+  td.bad { color: var(--warn); }
+  .muted { color: var(--faint); }
+  .foot { color: var(--faint); font-size: 11px; margin-top: 12px; font-family: var(--mono); }
+  .share { width: 64px; height: 5px; background: #232e37; border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-left: 6px; }
+  .share > i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+  .empty { color: var(--faint); font-family: var(--mono); font-size: 12px; padding: 10px 4px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div><h1>Client usage <span class="sub" id="boxname">—</span></h1></div>
+  <a class="btn" href="/">← status</a>
+  <div class="ranges" id="ranges">
+    <button class="btn" data-span="3600">1h</button>
+    <button class="btn" data-span="21600">6h</button>
+    <button class="btn on" data-span="86400">24h</button>
+    <button class="btn" data-span="604800">7d</button>
+  </div>
+  <span class="pill" id="verdict">connecting</span>
+</header>
+
+<section class="panel">
+  <div class="panelhead">
+    <h2>Summary <span class="muted" id="range-note"></span></h2>
+  </div>
+  <div class="strip" id="summary"></div>
+</section>
+
+<section class="panel">
+  <div class="panelhead">
+    <h2>Queries per bucket</h2>
+    <div class="grow"></div>
+    <div class="legend">
+      <span><i style="background:#3ddc84"></i>answered</span>
+      <span><i style="background:#57c7ff"></i>KoD</span>
+      <span><i style="background:#f5b83d"></i>limited</span>
+      <span><i style="background:#ff5d5d"></i>malformed</span>
+      <span><i style="background:#c084fc"></i>failed</span>
+      <span><i style="background:#8a98a4"></i>control</span>
+    </div>
+  </div>
+  <div id="queries-chart" class="chart"></div>
+</section>
+
+<section class="panel">
+  <div class="panelhead">
+    <h2>Distinct clients</h2>
+    <div class="grow"></div>
+    <div class="legend">
+      <span><i style="background:#3ddc84"></i>active in hot table</span>
+      <span><i style="background:#57c7ff"></i>5-min distinct estimate</span>
+    </div>
+  </div>
+  <div id="clients-chart" class="chart"></div>
+</section>
+
+<div class="grid2" style="margin-top:12px">
+  <section class="panel">
+    <div class="panelhead"><h2>Top clients <span class="muted" id="topclients-note"></span></h2></div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Source</th><th>Network / ASN</th><th>PTR</th>
+          <th class="num">Queries</th><th class="num">Answered</th>
+          <th class="num">Limited</th><th class="num">Malformed</th><th>Last seen</th></tr></thead>
+        <tbody id="topclients"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panelhead"><h2>Top networks</h2></div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>ASN / organisation</th><th>Country</th><th class="num">Clients</th><th class="num">Queries</th><th></th></tr></thead>
+        <tbody id="topasns"></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<section class="panel" style="margin-top:12px">
+  <div class="panelhead"><h2>Clients now <span class="muted" id="livenote"></span></h2></div>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>Source</th><th>Network / ASN</th><th>PTR</th>
+        <th class="num">q/min</th><th class="num">Total</th><th>Outcome</th><th>Last seen</th></tr></thead>
+      <tbody id="liveclients"></tbody>
+    </table>
+  </div>
+</section>
+
+<div class="foot" id="foot">connecting…</div>
+
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+let SPAN = 86400;
+let loading = false;
+
+function fmt(value, digits = 0) {
+  if (value == null || Number.isNaN(Number(value))) return '—';
+  const n = Number(value);
+  return digits ? n.toFixed(digits) : String(Math.round(n));
+}
+
+function duration(seconds) {
+  if (seconds == null) return '—';
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 90) return `${s}s`;
+  if (s < 5400) return `${Math.round(s / 60)}m`;
+  if (s < 172800) return `${(s / 3600).toFixed(1)}h`;
+  return `${(s / 86400).toFixed(1)}d`;
+}
+
+function ago(seconds) {
+  if (seconds == null) return '—';
+  if (seconds < 90) return `${Math.round(seconds)}s ago`;
+  return `${duration(seconds)} ago`;
+}
+
+function clock(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function stamp(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  const mon = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${mon}-${day} ${clock(ts)}`;
+}
+
+function cell(key, value, cls) {
+  const d = document.createElement('div');
+  d.className = 'cell' + (cls ? ' ' + cls : '');
+  const k = document.createElement('div'); k.className = 'k'; k.textContent = key;
+  const v = document.createElement('div'); v.className = 'v'; v.textContent = value;
+  d.append(k, v);
+  return d;
+}
+
+function fill(id, cells) {
+  const host = $(id);
+  host.replaceChildren();
+  host.append(...cells);
+}
+
+function svgEl(name, attrs) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', name);
+  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
+  return el;
+}
+
+function td(text, cls) {
+  const el = document.createElement('td');
+  if (cls) el.className = cls;
+  el.textContent = text == null || text === '' ? '—' : String(text);
+  return el;
+}
+
+function networkText(row) {
+  const parts = [row.asn, row.as_name || row.prefix, row.country].filter(Boolean);
+  return parts.length ? parts.join(' · ') : '—';
+}
+
+function outcomeText(row) {
+  const bits = [];
+  if (row.answered) bits.push(`${row.answered} ok`);
+  if (row.kod) bits.push(`${row.kod} KoD`);
+  if (row.limited) bits.push(`${row.limited} limited`);
+  if (row.malformed) bits.push(`${row.malformed} malformed`);
+  if (row.failed) bits.push(`${row.failed} failed`);
+  if (row.control) bits.push(`${row.control} ctl`);
+  return bits.length ? bits.join(' · ') : '—';
+}
+
+function emptyChart(host, text) {
+  host.replaceChildren();
+  const div = document.createElement('div');
+  div.className = 'empty';
+  div.textContent = text;
+  host.appendChild(div);
+}
+
+function axes(svg, plot, max, t0, t1, bucketS) {
+  const { x, y, w, h } = plot;
+  for (let i = 0; i <= 4; i++) {
+    const yy = y + h - (h * i / 4);
+    svg.appendChild(svgEl('line', { x1: x, y1: yy, x2: x + w, y2: yy, class: 'gridline' }));
+    const label = svgEl('text', { x: x - 6, y: yy + 3, 'text-anchor': 'end' });
+    label.textContent = fmt(Math.round(max * i / 4) >= 1000 ? `${(max * i / 4 / 1000).toFixed(1)}k` : Math.round(max * i / 4));
+    svg.appendChild(label);
+  }
+  svg.appendChild(svgEl('line', { x1: x, y1: y + h, x2: x + w, y2: y + h, class: 'axis' }));
+  const ticks = 4;
+  for (let i = 0; i <= ticks; i++) {
+    const ts = t0 + (t1 - t0) * i / ticks;
+    const tx = x + w * i / ticks;
+    const l = svgEl('text', { x: tx, y: y + h + 17, 'text-anchor': i === 0 ? 'start' : (i === ticks ? 'end' : 'middle') });
+    l.textContent = t1 - t0 > 2 * 86400 ? stamp(ts) : clock(ts);
+    svg.appendChild(l);
+  }
+}
+
+function renderQueries(payload) {
+  const host = $('queries-chart');
+  const buckets = payload.buckets || [];
+  if (!buckets.length) {
+    emptyChart(host, 'No history yet — the viewer writes a client sample every few seconds. Check back shortly.');
+    return;
+  }
+  const W = 1000, H = 190, plot = { x: 46, y: 10, w: 942, h: 142 };
+  const t0 = buckets[0].t;
+  const t1 = Math.max(buckets[buckets.length - 1].t + payload.bucket_s, t0 + payload.bucket_s);
+  const max = Math.max(1, ...buckets.map((b) => b.queries || 0));
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'client queries per bucket' });
+  axes(svg, plot, max, t0, t1, payload.bucket_s);
+  const keys = [
+    ['answered', '#3ddc84'], ['kod', '#57c7ff'], ['limited', '#f5b83d'],
+    ['malformed', '#ff5d5d'], ['failed', '#c084fc'], ['control', '#8a98a4'],
+  ];
+  const step = plot.w / buckets.length;
+  const barW = Math.max(1, step - 1.2);
+  for (const b of buckets) {
+    const x = plot.x + ((b.t - t0) / (t1 - t0)) * plot.w;
+    let base = plot.y + plot.h;
+    for (const [key, color] of keys) {
+      const value = b[key] || 0;
+      if (!value) continue;
+      const hh = (value / max) * plot.h;
+      const rect = svgEl('rect', { x: x.toFixed(2), y: (base - hh).toFixed(2), width: barW.toFixed(2), height: Math.max(0.7, hh).toFixed(2), fill: color, rx: barW > 3 ? 1 : 0 });
+      const title = svgEl('title', {});
+      title.textContent = `${stamp(b.t)}: ${fmt(value)} ${key} (${fmt(b.queries)} total)`;
+      rect.appendChild(title);
+      svg.appendChild(rect);
+      base -= hh;
+    }
+  }
+  host.replaceChildren(svg);
+}
+
+function renderClients(payload) {
+  const host = $('clients-chart');
+  const buckets = payload.buckets || [];
+  if (!buckets.length) {
+    emptyChart(host, 'No history yet.');
+    return;
+  }
+  const W = 1000, H = 190, plot = { x: 46, y: 10, w: 942, h: 142 };
+  const t0 = buckets[0].t;
+  const t1 = Math.max(buckets[buckets.length - 1].t + payload.bucket_s, t0 + payload.bucket_s);
+  const series = [
+    ['active', '#3ddc84', 'active in hot table'],
+    ['distinct', '#57c7ff', '5-min distinct estimate'],
+  ];
+  let max = 1;
+  for (const b of buckets) for (const [key] of series) if (b[key] != null) max = Math.max(max, b[key]);
+  max = Math.ceil(max * 1.1);
+  const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'distinct clients over time' });
+  axes(svg, plot, max, t0, t1, payload.bucket_s);
+  for (const [key, color, label] of series) {
+    let d = '';
+    let open = false;
+    for (const b of buckets) {
+      if (b[key] == null) { open = false; continue; }
+      const x = plot.x + ((b.t + payload.bucket_s / 2 - t0) / (t1 - t0)) * plot.w;
+      const y = plot.y + plot.h - (b[key] / max) * plot.h;
+      d += `${open ? 'L' : 'M'}${x.toFixed(2)},${y.toFixed(2)} `;
+      open = true;
+    }
+    if (d) {
+      const path = svgEl('path', { d, fill: 'none', stroke: color, 'stroke-width': 1.8, 'stroke-linejoin': 'round' });
+      const title = svgEl('title', {});
+      title.textContent = label;
+      path.appendChild(title);
+      svg.appendChild(path);
+    }
+  }
+  host.replaceChildren(svg);
+}
+
+function renderSummary(payload) {
+  const s = payload.summary || {};
+  const live = payload.live || {};
+  fill('summary', [
+    cell('Queries', fmt(s.queries)),
+    cell('Clients seen', fmt(s.clients)),
+    cell('Peak distinct ≈', fmt(s.distinct_peak), (s.distinct_peak || 0) > 0 ? 'good' : ''),
+    cell('Avg / min', fmt(s.avg_per_min, 1)),
+    cell('Active now', fmt(live.active)),
+    cell('Tracked now', `${fmt(live.tracked)}/${fmt(live.table_slots)}`),
+    cell('Answered', fmt(s.answered), 'good'),
+    cell('Limited', fmt(s.limited), (s.limited || 0) > 0 ? 'warn' : ''),
+    cell('Malformed', fmt(s.malformed), (s.malformed || 0) > 0 ? 'bad' : ''),
+    cell('Top ASN', s.top_asn || '—', ''),
+  ]);
+  $('range-note').textContent = `${duration(payload.span)} window = ${payload.buckets.length} buckets${payload.masked ? ' · addresses masked' : ''}`;
+}
+
+function renderTopClients(payload) {
+  const tbody = $('topclients');
+  tbody.replaceChildren();
+  const rows = payload.top_clients || [];
+  $('topclients-note').textContent = rows.length ? `${duration(payload.span)}` : '';
+  if (!rows.length) {
+    const tr = document.createElement('tr');
+    const tdEl = td('No client usage recorded in this window yet.');
+    tdEl.colSpan = 8; tdEl.className = 'empty'; tr.appendChild(tdEl); tbody.appendChild(tr);
+    return;
+  }
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    tr.appendChild(td(row.ip, 'ip'));
+    const net = td(networkText(row), 'net'); net.title = networkText(row); tr.appendChild(net);
+    const ptr = td(row.ptr, 'ptr'); if (row.ptr) ptr.title = row.ptr; tr.appendChild(ptr);
+    tr.appendChild(td(fmt(row.queries), 'num'));
+    tr.appendChild(td(fmt(row.answered), 'num'));
+    tr.appendChild(td(fmt(row.limited), 'num'));
+    tr.appendChild(td(fmt(row.malformed), 'num'));
+    tr.appendChild(td(ago(row.last_seen_age_s)));
+    tbody.appendChild(tr);
+  }
+}
+
+function renderAsns(payload) {
+  const tbody = $('topasns');
+  tbody.replaceChildren();
+  const rows = payload.top_asns || [];
+  if (!rows.length) {
+    const tr = document.createElement('tr');
+    const tdEl = td('No ASN usage yet. Enrichment is scheduled for live clients.');
+    tdEl.colSpan = 5; tdEl.className = 'empty'; tr.appendChild(tdEl); tbody.appendChild(tr);
+    return;
+  }
+  const total = Math.max(1, ...rows.map((r) => r.queries || 0));
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    const name = td(row.asn === 'unknown' ? 'unknown' : `${row.asn}${row.as_name ? ' · ' + row.as_name : ''}`);
+    name.className = 'net'; tr.appendChild(name);
+    tr.appendChild(td(row.country || '—'));
+    tr.appendChild(td(fmt(row.clients), 'num'));
+    tr.appendChild(td(fmt(row.queries), 'num'));
+    const bar = document.createElement('td');
+    const share = document.createElement('span');
+    share.className = 'share';
+    const fillEl = document.createElement('i');
+    fillEl.style.width = `${Math.max(1, (row.queries / total) * 100).toFixed(1)}%`;
+    share.appendChild(fillEl);
+    bar.appendChild(share);
+    tr.appendChild(bar);
+    tbody.appendChild(tr);
+  }
+}
+
+function renderLive(payload) {
+  const tbody = $('liveclients');
+  tbody.replaceChildren();
+  const live = payload.live || {};
+  const rows = (live.clients || []).slice(0, 25);
+  $('livenote').textContent = live.available === false
+    ? `unavailable${live.error ? ' (' + live.error + ')' : ''}`
+    : `${fmt(live.tracked)} tracked · ${fmt(live.active)} active`;
+  if (!live.available) {
+    const tr = document.createElement('tr');
+    const tdEl = td('Live table unavailable until the board publishes /clients.');
+    tdEl.colSpan = 7; tdEl.className = 'empty'; tr.appendChild(tdEl); tbody.appendChild(tr);
+    return;
+  }
+  if (!rows.length) {
+    const tr = document.createElement('tr');
+    const tdEl = td('No live clients in the table yet.');
+    tdEl.colSpan = 7; tdEl.className = 'empty'; tr.appendChild(tdEl); tbody.appendChild(tr);
+    return;
+  }
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    tr.appendChild(td(row.ip, 'ip'));
+    const net = td(networkText(row), 'net'); net.title = networkText(row); tr.appendChild(net);
+    const ptr = td(row.ptr, 'ptr'); if (row.ptr) ptr.title = row.ptr; tr.appendChild(ptr);
+    tr.appendChild(td(fmt(row.per_minute), 'num'));
+    tr.appendChild(td(fmt(row.queries), 'num'));
+    const out = td(outcomeText(row)); if (row.limited || row.malformed) out.className = 'bad'; tr.appendChild(out);
+    tr.appendChild(td(ago(row.last_seen_age_s)));
+    tbody.appendChild(tr);
+  }
+}
+
+async function load() {
+  if (loading) return;
+  loading = true;
+  try {
+    const response = await fetch(`/api/client-usage?span=${SPAN}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = await response.json();
+    $('boxname').textContent = payload.box || '';
+    $('verdict').className = 'pill good';
+    $('verdict').textContent = 'live';
+    renderSummary(payload);
+    renderQueries(payload);
+    renderClients(payload);
+    renderTopClients(payload);
+    renderAsns(payload);
+    renderLive(payload);
+    const live = payload.live || {};
+    const parts = [];
+    if (live.age_s != null) parts.push(`live table ${ago(live.age_s)}`);
+    if (live.stale) parts.push('stale');
+    if (payload.masked) parts.push('addresses masked');
+    parts.push(`history: ${payload.summary.samples} samples, ${payload.buckets.length} buckets`);
+    $('foot').textContent = parts.join(' · ');
+  } catch (err) {
+    $('verdict').className = 'pill bad';
+    $('verdict').textContent = 'error';
+    $('foot').textContent = `could not load client usage: ${err.message || err}`;
+  } finally {
+    loading = false;
+  }
+}
+
+for (const button of document.querySelectorAll('#ranges [data-span]')) {
+  button.addEventListener('click', () => {
+    SPAN = Number(button.dataset.span) || 86400;
+    for (const other of document.querySelectorAll('#ranges [data-span]')) other.classList.toggle('on', other === button);
+    load();
+  });
+}
+
+load();
+setInterval(load, 10000);
+</script>
+</body>
+</html>

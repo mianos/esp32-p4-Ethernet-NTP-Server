@@ -55,6 +55,32 @@ The full address stays in memory for enrichment and in `/clients`.
 
 `BOX_HOST` points it at another box; see [Environment](#environment).
 
+## Client usage page
+
+`/clients` is the dedicated client usage page. It shows queries per bucket with
+outcome colours, active and approximate distinct clients, the top clients and
+top ASNs in the selected window, and the live table. The range buttons cover
+1 hour, 6 hours, 24 hours and 7 days. The main page's Clients panel has a link
+to it.
+
+The page reads `/api/client-usage`, which is built from the viewer's own
+history. Every `CLIENT_RECORD_S` seconds the viewer writes a cumulative summary
+row to `client_samples` and compares each live source with `client_state`.
+Only the increase is added to the current 5-minute `client_usage` bin. A new
+source starts at its first seen count. A board reboot, which changes the
+`epoch`, is kept as new usage, and a source that was evicted and came back is
+recognised by its counters going backwards. This avoids turning a long-lived
+client into a fake burst after a viewer restart.
+
+The tables retain full source addresses and enrichment for
+`CLIENT_RETENTION_D` days. The page respects `CLIENT_IPS=masked` for display,
+but masking does not delete the stored address or the enrichment.
+
+History only covers the sources present in the board's hot table while the
+viewer polls it. The top 256 table entries are fetched on every poll. A source
+that came and went entirely between two polls and never entered the table is
+visible only in the board's approximate distinct estimate and totals.
+
 ## Running as a service
 
 Where it serves a page for other people, run it from a checkout that keeps
@@ -91,7 +117,9 @@ poll dims a label instead of blanking the page.
 | `RETENTION_D` | `90` | days of samples kept |
 | `CLIENT_ENRICH` | `1` | set to `0` to skip ASN and PTR lookups |
 | `CLIENT_IPS` | `full` | set to `masked` on a public page |
-| `CLIENT_TOP` | `40` | client rows sent to the page |
+| `CLIENT_TOP` | `40` | client rows sent to the main page |
+| `CLIENT_RECORD_S` | `30` | seconds between client history samples |
+| `CLIENT_RETENTION_D` | `30` | days of client summary and usage history |
 
 `setup.sh` installs `dnspython` with the other dependencies. It is only needed
 for ASN enrichment. Reverse DNS uses the system resolver. Both lookups cache

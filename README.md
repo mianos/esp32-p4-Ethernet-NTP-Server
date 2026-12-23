@@ -1359,6 +1359,13 @@ and shows live query origins, ASN and reverse DNS. One process polls on a timer
 and every tab reads the same snapshot. Opening tabs does not change the load on
 the box. See `viewer/README.md`.
 
+The dedicated `/clients` page shows client usage over time. It has queries per
+bucket, active and distinct clients, top clients and top ASNs, and the current
+hot table. The history lives in the viewer's SQLite file, not on the board.
+The board still keeps only its bounded RAM table and one-second snapshot. The
+viewer records summary samples every 30 seconds and per-source deltas in
+5-minute bins.
+
 Where it runs as a service, `viewer/update.sh` and the units in
 `viewer/systemd/` keep it on the tip of `main`. A timer pulls every 15 minutes
 and restarts the viewer only when the checkout moved. Without it the copy serving the page

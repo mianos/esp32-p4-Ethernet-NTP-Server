@@ -47,6 +47,13 @@ POLL_S = float(os.environ.get("POLL_S", "2"))
 CLIENT_IPS = os.environ.get("CLIENT_IPS", "full").strip().lower()
 CLIENT_ENRICH = os.environ.get("CLIENT_ENRICH", "1").strip().lower() not in ("0", "false", "no")
 CLIENT_TOP = int(os.environ.get("CLIENT_TOP", "40"))
+# Client usage history: one summary sample and per-client delta rollup every
+# CLIENT_RECORD_S, with per-client rows kept in 5-minute bins. Full addresses
+# stay in the board's RAM only; the viewer's history is its own copy.
+CLIENT_RECORD_S = float(os.environ.get("CLIENT_RECORD_S", "30"))
+CLIENT_RETENTION_D = int(os.environ.get("CLIENT_RETENTION_D", "30"))
+CLIENT_USAGE_BIN_S = 300
+CLIENT_USAGE_SPANS = {3600: 60, 21600: 180, 86400: 300, 604800: 1800}
 HISTORY_S = 300  # seconds of sparkline, ~150 samples at the default interval
 RECENT_S = 300  # window over which a cumulative fault counter is judged
 MIN_BASELINE_S = 30  # below this much history, claim nothing
@@ -91,6 +98,7 @@ class Recorder:
         self.db: sqlite3.Connection | None = None
         self.last_t = 0.0
         self.next_prune = time.time() + PRUNE_S
+        self.last_client_t = 0.0
         # The last polled tie, stamped onto whatever epoch is written next.
         self.phase_ns: int | None = None
         self.tie_ns: int | None = None
@@ -118,6 +126,36 @@ class Recorder:
             " t REAL PRIMARY KEY, noise_dbm REAL, agc REAL, cn0_mean REAL, cn0_used REAL)"
         )
         self.db.execute("CREATE TABLE IF NOT EXISTS cursor (id INTEGER PRIMARY KEY, seq INTEGER)")
+        # Client usage history. The board reports a bounded hot table; these
+        # tables remember what each source did over time. client_state is the
+        # last cumulative count seen per source, so a viewer restart does not
+        # turn one long-lived client into a fake burst of its whole lifetime.
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS client_samples ("
+            " t INTEGER PRIMARY KEY, epoch TEXT,"
+            " distinct_est INTEGER, tracked INTEGER, active INTEGER, evictions INTEGER,"
+            " requests INTEGER, answered INTEGER, kod INTEGER, limited INTEGER,"
+            " malformed INTEGER, failed INTEGER, control INTEGER)"
+        )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS client_state ("
+            " ip TEXT PRIMARY KEY, epoch TEXT,"
+            " queries INTEGER, answered INTEGER, kod INTEGER, limited INTEGER,"
+            " malformed INTEGER, failed INTEGER, control INTEGER,"
+            " v3 INTEGER, v4 INTEGER, last_t REAL)"
+        )
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS client_usage ("
+            " bin INTEGER NOT NULL, ip TEXT NOT NULL, family INTEGER,"
+            " queries INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0,"
+            " kod INTEGER NOT NULL DEFAULT 0, limited INTEGER NOT NULL DEFAULT 0,"
+            " malformed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,"
+            " control INTEGER NOT NULL DEFAULT 0, v3 INTEGER NOT NULL DEFAULT 0,"
+            " v4 INTEGER NOT NULL DEFAULT 0, first_t REAL, last_t REAL,"
+            " asn TEXT, as_name TEXT, prefix TEXT, country TEXT, ptr TEXT,"
+            " PRIMARY KEY (bin, ip))"
+        )
+        self.db.execute("CREATE INDEX IF NOT EXISTS client_usage_ip ON client_usage(ip)")
         # The receiver statistics were added after the table existed, so bring
         # an older file up rather than dropping the history in it.
         have = {row[1] for row in self.db.execute("PRAGMA table_info(samples)")}
@@ -142,6 +180,10 @@ class Recorder:
         horizon = time.time() - RETENTION_D * 86400.0
         self.db.execute("DELETE FROM samples WHERE epoch < ?", (int(horizon),))
         self.db.execute("DELETE FROM rx WHERE t < ?", (horizon,))
+        client_horizon = time.time() - CLIENT_RETENTION_D * 86400.0
+        self.db.execute("DELETE FROM client_samples WHERE t < ?", (int(client_horizon),))
+        self.db.execute("DELETE FROM client_usage WHERE bin < ?", (int(client_horizon),))
+        self.db.execute("DELETE FROM client_state WHERE last_t < ?", (client_horizon,))
 
     def put(self, epoch: int, row: tuple[Any, ...]) -> None:
         """One device record. epoch is the primary key, so a re-fetch is free.
@@ -205,6 +247,129 @@ class Recorder:
             "INSERT OR REPLACE INTO rx VALUES (?,?,?,?,?)",
             (now, num(info.get("noise_dbm")), num(info.get("agc")),
              num(info.get("cn0_mean")), num(info.get("cn0_used"))))
+        self._prune()
+
+    def record_clients(self, clients: dict[str, Any], enricher: Any) -> None:
+        """Roll the board's hot table into history without double counting.
+
+        Every CLIENT_RECORD_S this compares each source with its last known
+        cumulative counts and adds only the delta to the current 5-minute bin.
+        A new source, an evicted-and-reappeared source, or a board reboot makes
+        the counters jump backwards; that jump is treated as the new baseline
+        rather than as a negative delta. The summary row keeps cumulative totals
+        so the page can draw queries per bucket by differencing them.
+        """
+        if self.db is None or not isinstance(clients, dict):
+            return
+        now = time.time()
+        if now - self.last_client_t < CLIENT_RECORD_S:
+            return
+        self.last_client_t = now
+        epoch = str(clients.get("epoch") or "")
+        bin_t = int(now // CLIENT_USAGE_BIN_S * CLIENT_USAGE_BIN_S)
+        rows = clients.get("clients") or []
+        totals = clients.get("totals") if isinstance(clients.get("totals"), dict) else {}
+        try:
+            self.db.execute("BEGIN")
+            self.db.execute(
+                "INSERT OR REPLACE INTO client_samples"
+                " (t, epoch, distinct_est, tracked, active, evictions, requests, answered,"
+                "  kod, limited, malformed, failed, control)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (int(now), epoch,
+                 integer(clients.get("distinct")) or 0,
+                 integer(clients.get("tracked")) or 0,
+                 integer(clients.get("active")) or 0,
+                 integer(clients.get("evictions")) or 0,
+                 integer(totals.get("requests")) or 0,
+                 integer(totals.get("answered")) or 0,
+                 integer(totals.get("kod")) or 0,
+                 integer(totals.get("limited")) or 0,
+                 integer(totals.get("malformed")) or 0,
+                 integer(totals.get("failed")) or 0,
+                 integer(totals.get("control")) or 0),
+            )
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                ip = text(row.get("ip"))
+                if not ip:
+                    continue
+                family = integer(row.get("family")) or 0
+                counts = (
+                    integer(row.get("requests")) or 0,
+                    integer(row.get("answered")) or 0,
+                    integer(row.get("kod")) or 0,
+                    integer(row.get("limited")) or 0,
+                    integer(row.get("malformed")) or 0,
+                    integer(row.get("failed")) or 0,
+                    integer(row.get("control")) or 0,
+                    integer(row.get("v3")) or 0,
+                    integer(row.get("v4")) or 0,
+                )
+                prev = self.db.execute(
+                    "SELECT epoch, queries, answered, kod, limited, malformed, failed, control,"
+                    " v3, v4 FROM client_state WHERE ip = ?", (ip,)
+                ).fetchone()
+                if prev is None:
+                    # The first time this viewer sees a source, its counts are
+                    # the board's whole lifetime for that entry. Use them as the
+                    # baseline rather than pretending the whole lifetime happened
+                    # in this one bin. A later epoch change is real new usage.
+                    delta = (0, 0, 0, 0, 0, 0, 0, 0, 0)
+                elif prev[0] == epoch and counts[0] >= prev[1]:
+                    delta = tuple(max(0, count - old) for count, old in zip(counts, prev[1:]))
+                else:
+                    delta = counts
+                self.db.execute(
+                    "INSERT INTO client_state"
+                    " (ip, epoch, queries, answered, kod, limited, malformed, failed, control,"
+                    "  v3, v4, last_t)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+                    " ON CONFLICT(ip) DO UPDATE SET epoch = excluded.epoch,"
+                    "  queries = excluded.queries, answered = excluded.answered,"
+                    "  kod = excluded.kod, limited = excluded.limited,"
+                    "  malformed = excluded.malformed, failed = excluded.failed,"
+                    "  control = excluded.control, v3 = excluded.v3, v4 = excluded.v4,"
+                    "  last_t = excluded.last_t",
+                    (ip, epoch) + counts + (now,),
+                )
+                if not any(delta):
+                    continue
+                origin = enricher.get(ip) if enricher is not None else None
+                origin = origin if isinstance(origin, dict) else {}
+                self.db.execute(
+                    "INSERT INTO client_usage"
+                    " (bin, ip, family, queries, answered, kod, limited, malformed, failed,"
+                    "  control, v3, v4, first_t, last_t, asn, as_name, prefix, country, ptr)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    " ON CONFLICT(bin, ip) DO UPDATE SET"
+                    "  family = excluded.family,"
+                    "  queries = client_usage.queries + excluded.queries,"
+                    "  answered = client_usage.answered + excluded.answered,"
+                    "  kod = client_usage.kod + excluded.kod,"
+                    "  limited = client_usage.limited + excluded.limited,"
+                    "  malformed = client_usage.malformed + excluded.malformed,"
+                    "  failed = client_usage.failed + excluded.failed,"
+                    "  control = client_usage.control + excluded.control,"
+                    "  v3 = client_usage.v3 + excluded.v3,"
+                    "  v4 = client_usage.v4 + excluded.v4,"
+                    "  first_t = COALESCE(client_usage.first_t, excluded.first_t),"
+                    "  last_t = excluded.last_t,"
+                    "  asn = COALESCE(excluded.asn, client_usage.asn),"
+                    "  as_name = COALESCE(excluded.as_name, client_usage.as_name),"
+                    "  prefix = COALESCE(excluded.prefix, client_usage.prefix),"
+                    "  country = COALESCE(excluded.country, client_usage.country),"
+                    "  ptr = COALESCE(excluded.ptr, client_usage.ptr)",
+                    (bin_t, ip, family) + delta[:7] + delta[7:9]
+                    + (now, now, origin.get("asn"), origin.get("as_name"),
+                       origin.get("prefix"), origin.get("country"), origin.get("ptr")),
+                )
+            self.db.execute("COMMIT")
+        except sqlite3.Error:
+            with contextlib.suppress(sqlite3.Error):
+                self.db.execute("ROLLBACK")
+            return
         self._prune()
 
     def cursor(self) -> int:
@@ -316,7 +481,7 @@ class Poller:
     async def _get_clients(self) -> tuple[dict[str, Any] | None, str | None]:
         """Optional endpoint: a box without /clients still polls everything else."""
         try:
-            return await self._get("/clients?top=128"), None
+            return await self._get("/clients?top=256"), None
         except RuntimeError as exc:
             return None, str(exc)
 
@@ -350,6 +515,7 @@ class Poller:
             self.clients_error = clients_err
             self.enricher.schedule([row.get("ip") for row in clients_doc.get("clients", [])
                                     if isinstance(row, dict) and row.get("ip")])
+            self.recorder.record_clients(clients_doc, self.enricher)
         else:
             self.clients_error = clients_err
         self.doc = {"health": health, "info": info, "sats": sats}
@@ -666,6 +832,172 @@ def build_clients(poller: Poller) -> dict[str, Any]:
     }
 
 
+def _usage_delta(row: tuple[Any, ...], prev: tuple[Any, ...] | None) -> list[int]:
+    counters = [int(value or 0) for value in row[6:13]]
+    if prev is None:
+        return [0] * 6 + [0]
+    if prev[1] == row[1] and counters[0] >= int(prev[6] or 0):
+        return [max(0, value - int(old or 0)) for value, old in zip(counters, prev[6:13])]
+    return counters
+
+
+def build_client_usage(span: int) -> dict[str, Any]:
+    """Bucketed client usage from the viewer's own samples and usage bins.
+
+    The board's hot table is authoritative for live state. This function reads
+    the viewer's history: 1-minute-ish summary samples for the overall charts,
+    and 5-minute per-source deltas for the top-clients and top-ASN tables. It
+    never touches the board.
+    """
+    if span not in CLIENT_USAGE_SPANS:
+        span = min(CLIENT_USAGE_SPANS, key=lambda candidate: abs(candidate - span))
+    bucket_s = CLIENT_USAGE_SPANS[span]
+    now = time.time()
+    since = int(now - span)
+    samples: list[tuple[Any, ...]] = []
+    usage: list[tuple[Any, ...]] = []
+    previous: tuple[Any, ...] | None = None
+    try:
+        db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        previous = db.execute(
+            "SELECT t, epoch, distinct_est, tracked, active, evictions, requests, answered,"
+            " kod, limited, malformed, failed, control FROM client_samples"
+            " WHERE t < ? ORDER BY t DESC LIMIT 1", (since,)
+        ).fetchone()
+        samples = db.execute(
+            "SELECT t, epoch, distinct_est, tracked, active, evictions, requests, answered,"
+            " kod, limited, malformed, failed, control FROM client_samples"
+            " WHERE t >= ? ORDER BY t", (since,)
+        ).fetchall()
+        usage = db.execute(
+            "SELECT ip, family, SUM(queries), SUM(answered), SUM(kod), SUM(limited),"
+            " SUM(malformed), SUM(failed), SUM(control), SUM(v3), SUM(v4),"
+            " MIN(first_t), MAX(last_t), MAX(asn), MAX(as_name), MAX(prefix),"
+            " MAX(country), MAX(ptr) FROM client_usage WHERE bin >= ? GROUP BY ip"
+            " ORDER BY SUM(queries) DESC", (since - CLIENT_USAGE_BIN_S,)
+        ).fetchall()
+        db.close()
+    except sqlite3.Error:
+        samples = []
+        usage = []
+
+    grouped: dict[int, dict[str, Any]] = {}
+    for row in samples:
+        deltas = _usage_delta(row, previous)
+        previous = row
+        key = int(row[0] // bucket_s * bucket_s)
+        bucket = grouped.setdefault(key, {
+            "t": key, "queries": 0, "answered": 0, "kod": 0, "limited": 0,
+            "malformed": 0, "failed": 0, "control": 0,
+            "distinct": None, "active": None, "tracked": None,
+        })
+        for name, value in zip(("queries", "answered", "kod", "limited", "malformed", "failed", "control"), deltas):
+            bucket[name] += value
+        for name, index in (("distinct", 2), ("tracked", 3), ("active", 4)):
+            value = integer(row[index])
+            if value is not None:
+                bucket[name] = value if bucket[name] is None else max(bucket[name], value)
+
+    buckets: list[dict[str, Any]] = []
+    if grouped:
+        start = min(grouped)
+        end = int(now // bucket_s * bucket_s)
+        for key in range(start, end + bucket_s, bucket_s):
+            bucket = grouped.get(key)
+            if bucket is None:
+                bucket = {"t": key, "queries": 0, "answered": 0, "kod": 0, "limited": 0,
+                          "malformed": 0, "failed": 0, "control": 0,
+                          "distinct": None, "active": None, "tracked": None}
+            buckets.append(bucket)
+
+    clients: list[dict[str, Any]] = []
+    for row in usage:
+        full_ip = text(row[0]) or ""
+        if not full_ip:
+            continue
+        origin = poller.enricher.get(full_ip) or {}
+        clients.append({
+            "ip": _mask_ip(full_ip) if CLIENT_IPS == "masked" else full_ip,
+            "family": integer(row[1]),
+            "queries": integer(row[2]) or 0,
+            "answered": integer(row[3]) or 0,
+            "kod": integer(row[4]) or 0,
+            "limited": integer(row[5]) or 0,
+            "malformed": integer(row[6]) or 0,
+            "failed": integer(row[7]) or 0,
+            "control": integer(row[8]) or 0,
+            "v3": integer(row[9]) or 0,
+            "v4": integer(row[10]) or 0,
+            "first_t": num(row[11]),
+            "last_t": num(row[12]),
+            "last_seen_age_s": None if row[12] is None else max(0, round(now - float(row[12]), 1)),
+            "asn": origin.get("asn") or text(row[13]),
+            "as_name": origin.get("as_name") or text(row[14]),
+            "prefix": origin.get("prefix") or text(row[15]),
+            "country": origin.get("country") or text(row[16]),
+            "ptr": origin.get("ptr") or text(row[17]),
+        })
+
+    groups: dict[str, dict[str, Any]] = {}
+    for client in clients:
+        asn = client.get("asn") or "unknown"
+        group = groups.setdefault(asn, {
+            "asn": client.get("asn") or "unknown",
+            "as_name": client.get("as_name"),
+            "country": client.get("country"),
+            "clients": 0,
+            "queries": 0,
+            "answered": 0,
+            "limited": 0,
+            "malformed": 0,
+        })
+        group["clients"] += 1
+        group["queries"] += client["queries"]
+        group["answered"] += client["answered"]
+        group["limited"] += client["limited"]
+        group["malformed"] += client["malformed"]
+        if not group.get("as_name") and client.get("as_name"):
+            group["as_name"] = client["as_name"]
+        if not group.get("country") and client.get("country"):
+            group["country"] = client["country"]
+    top_asns = sorted(groups.values(), key=lambda item: -item["queries"])[:20]
+
+    live = build_clients(poller)
+    totals = {
+        name: sum(bucket[name] for bucket in buckets)
+        for name in ("queries", "answered", "kod", "limited", "malformed", "failed", "control")
+    }
+    distinct_peak = max((integer(row[2]) or 0 for row in samples), default=0)
+    summary = {
+        "queries": totals["queries"],
+        "answered": totals["answered"],
+        "kod": totals["kod"],
+        "limited": totals["limited"],
+        "malformed": totals["malformed"],
+        "failed": totals["failed"],
+        "control": totals["control"],
+        "clients": len(clients),
+        "distinct_peak": distinct_peak,
+        "avg_per_min": round(totals["queries"] / (span / 60.0), 2),
+        "top_asn": top_asns[0]["asn"] if top_asns else None,
+        "active_now": live.get("active"),
+        "tracked_now": live.get("tracked"),
+        "samples": len(samples),
+    }
+    return {
+        "box": BOX_HOST,
+        "generated": now,
+        "span": span,
+        "bucket_s": bucket_s,
+        "masked": CLIENT_IPS == "masked",
+        "summary": summary,
+        "buckets": buckets,
+        "top_clients": clients[:20],
+        "top_asns": top_asns,
+        "live": live,
+    }
+
+
 def build(poller: Poller) -> dict[str, Any]:
     # `have_data` is "there is something to draw"; `ok` is "the box answered just
     # now". They differ while a poll is failing: the numbers are then real but
@@ -940,6 +1272,7 @@ app = FastAPI(title="esp32p4-ntp sky view", docs_url=None, redoc_url=None, lifes
 
 
 PAGE = os.path.join(HERE, "static", "index.html")
+CLIENTS_PAGE = os.path.join(HERE, "static", "clients.html")
 
 
 def not_modified(request: Request, etag: str) -> bool:
@@ -947,22 +1280,26 @@ def not_modified(request: Request, etag: str) -> bool:
     return etag in [tag.strip() for tag in request.headers.get("if-none-match", "").split(",")]
 
 
-@app.get("/")
-async def index(request: Request) -> Response:
-    """The page, cached by the browser but always revalidated.
-
-    It never changes while the process runs, so it is loaded once and served
-    with an ETag: a refresh is a 304 instead of a file read, and clients do not
-    stampede it.
-    """
-    stat = os.stat(PAGE)
+def serve_page(request: Request, path: str) -> Response:
+    """A static HTML page, cached by the browser but always revalidated."""
+    stat = os.stat(path)
     etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
     if not_modified(request, etag):
         return Response(status_code=304, headers={"etag": etag})
-    with open(PAGE, "rb") as handle:
+    with open(path, "rb") as handle:
         body = handle.read()
     return Response(body, media_type="text/html",
                     headers={"etag": etag, "cache-control": "no-cache"})
+
+
+@app.get("/")
+async def index(request: Request) -> Response:
+    return serve_page(request, PAGE)
+
+
+@app.get("/clients")
+async def clients_page(request: Request) -> Response:
+    return serve_page(request, CLIENTS_PAGE)
 
 
 @app.get("/api/snapshot")
@@ -1046,6 +1383,12 @@ def build_long(span: int) -> dict[str, Any]:
 @app.get("/api/clients")
 async def clients_view() -> JSONResponse:
     return JSONResponse(build_clients(poller), headers={"cache-control": "no-store"})
+
+
+@app.get("/api/client-usage")
+async def client_usage(span: int = 86400) -> JSONResponse:
+    payload = await asyncio.to_thread(build_client_usage, span)
+    return JSONResponse(payload, headers={"cache-control": "no-store"})
 
 
 @app.get("/api/long")
