@@ -968,6 +968,7 @@ def build_client_usage(span: int) -> dict[str, Any]:
         for name in ("queries", "answered", "kod", "limited", "malformed", "failed", "control")
     }
     distinct_peak = max((integer(row[2]) or 0 for row in samples), default=0)
+    observed_s = max(1, samples[-1][0] - samples[0][0]) if len(samples) > 1 else 0
     summary = {
         "queries": totals["queries"],
         "answered": totals["answered"],
@@ -978,7 +979,8 @@ def build_client_usage(span: int) -> dict[str, Any]:
         "control": totals["control"],
         "clients": len(clients),
         "distinct_peak": distinct_peak,
-        "avg_per_min": round(totals["queries"] / (span / 60.0), 2),
+        "avg_per_min": round(totals["queries"] / (observed_s / 60.0), 2) if observed_s else 0.0,
+        "observed_s": observed_s,
         "top_asn": top_asns[0]["asn"] if top_asns else None,
         "active_now": live.get("active"),
         "tracked_now": live.get("tracked"),

@@ -382,7 +382,8 @@ function renderSummary(payload) {
     cell('Malformed', fmt(s.malformed), (s.malformed || 0) > 0 ? 'bad' : ''),
     cell('Top ASN', s.top_asn || '—', ''),
   ]);
-  $('range-note').textContent = `${duration(payload.span)} window = ${payload.buckets.length} buckets${payload.masked ? ' · addresses masked' : ''}`;
+  const observed = s.observed_s ? ` · observing ${duration(s.observed_s)}` : '';
+  $('range-note').textContent = `${duration(payload.span)} window = ${payload.buckets.length} buckets${observed}${payload.masked ? ' · addresses masked' : ''}`;
 }
 
 function renderTopClients(payload) {
