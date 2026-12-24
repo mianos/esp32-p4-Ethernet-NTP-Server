@@ -28,7 +28,10 @@ JSON: a field renamed in `web_server.cpp` breaks it.
 ## Clients
 
 The Clients panel reads `/clients` from the box on the same poll as the other
-views. It lists the hot table sorted by current-minute rate, then total queries.
+views. It lists active hot-table rows first, then current-minute rate and total
+queries. A row unseen for `CLIENT_IDLE_S` seconds is idle: it is faded and sorted
+below active rows. Its frozen mirror per-minute counter is treated as zero once
+the row has not been observed in the current minute.
 The summary strip shows the approximate distinct count, active and tracked
 entries, cumulative outcomes and evictions. Each row adds the announcing ASN,
 country and prefix, plus reverse DNS, beside the address and its NTP outcome
@@ -41,6 +44,14 @@ live table: the reason split (NTPv1 non-client, other bad version, wrong mode, t
 the (version, mode) pairs seen and the last rejected packet's length and
 leading bytes. The block is rebuilt on every poll with the row, so it is
 recycled whenever the viewer pulls the mirror.
+
+The board's malformed counter is lifetime, so the viewer computes a recent
+count from its 5-minute usage bins over the rolling window (`malformed_15m`).
+The malformed flag and red detail block stay lit only while recent malformed
+traffic is present. A row with only lifetime malformed is muted and says "none
+recent". If the history cannot be read, the lifetime count is used rather than
+hiding the fault. The detail reason split and sample remain the board's
+lifetime evidence.
 
 Enrichment is optional and cached per address. It uses Team Cymru's DNS origin
 service and a reverse lookup. Without `dnspython` or without network access the
@@ -91,7 +102,8 @@ The main page shows the top `CLIENT_TOP` rows. The full mirror is available at
 `/clients` page shows every row. `/api/clients?top=40` returns a slice. The
 mirror metadata carries `epoch`, `seq` (the applied cursor), `observed_at`,
 `age_s`, `stale`, `rows`, `restored`, `reset`, `coalesced`, `last_events` and
-`last_updates`.
+`last_updates`. Each row adds `idle`, `malformed_15m` and a `per_minute` value
+zeroed when the row is idle or was not seen in the current minute.
 
 The latest full mirror is persisted in the `client_mirror` table at most every
 `MIRROR_SAVE_S` seconds. On viewer startup the saved mirror is restored before
@@ -114,7 +126,8 @@ row to `client_samples` and compares each live source with `client_state`.
 Only the increase is added to the current 5-minute `client_usage` bin. A new
 source's counts are spread across the bins its first and last seen uptime
 cover. That keeps a short burst in the history and stops a long-lived source
-becoming a fake burst. A board reboot, which changes the `epoch`, is kept as
+becoming a fake burst. The same bins supply the recent malformed count used to
+separate active malformed traffic from a lifetime count. A board reboot, which changes the `epoch`, is kept as
 new usage. A source that was evicted and came back is recognised by its
 counters going backwards.
 
@@ -167,7 +180,8 @@ poll dims a label instead of blanking the page.
 | `CLIENT_TOP` | `40` | client rows sent to the main page |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |
 | `CLIENT_RETENTION_D` | `30` | days of client summary and usage history |
-| `CLIENT_QPM_WINDOW_S` | `900` | rolling rate window, aligned to 5-minute bins (15–20 min) |
+| `CLIENT_QPM_WINDOW_S` | `900` | rolling window for rate and recent malformed, aligned to 5-minute bins (15–20 min) |
+| `CLIENT_IDLE_S` | `300` | seconds unseen before a hot-table row is faded and sorted as idle |
 | `CLIENT_FAST_QPM` | `1.5` | floor queries per minute for the fast flag when no poll exponent explains the rate |
 | `CLIENT_BURST_PEAK` | `8` | busiest minute in the current five-minute block for the burst flag |
 | `MIRROR_SAVE_S` | `30` | seconds between persisted full mirror saves |

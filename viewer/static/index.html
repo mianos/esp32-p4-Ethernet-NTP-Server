@@ -114,6 +114,7 @@
   .clienttable td.rate { color: var(--warn); }
   .clienttable td.num { text-align: right; }
   .clienttable th.num { text-align: right; }
+  .clienttable tr.idle td { opacity: .45; }
   .surveyline { display: flex; align-items: baseline; gap: 8px; font-family: var(--mono); font-size: 12px; }
   .surveyline .state { font-weight: 600; text-transform: uppercase; font-size: 10px; letter-spacing: .7px; }
 </style>
@@ -447,6 +448,13 @@ function flagDetails(row) {
   return { text: flags.join(' · '), cls: faults.length ? 'fault' : 'rate' };
 }
 
+/* Lifetime board count vs recent rolling window; null means the history
+ * could not be read, so keep treating the lifetime fault as active. */
+function malformedRecent(row) {
+  if (!row.malformed) return false;
+  return row.malformed_15m == null || Number(row.malformed_15m) > 0;
+}
+
 function renderClients(body) {
   const c = body.clients || {};
   const tbody = $('clienttable');
@@ -478,6 +486,7 @@ function renderClients(body) {
 
   for (const row of (c.clients || [])) {
     const tr = document.createElement('tr');
+    if (row.idle) tr.className = 'idle';
     const source = document.createElement('td');
     source.className = 'ip';
     source.textContent = row.ip || '—';
@@ -505,7 +514,7 @@ function renderClients(body) {
     const perm = document.createElement('td');
     perm.className = 'num';
     perm.textContent = qpmText(row);
-    perm.title = `15-min rolling rate · current minute ${fmt(row.per_minute)} · peak minute ${fmt(row.peak_minute)}`;
+    perm.title = `15-min rolling rate · current minute ${fmt(row.per_minute)}${row.idle ? ' (idle)' : ''} · peak minute ${fmt(row.peak_minute)}`;
     tr.appendChild(perm);
 
     const total = document.createElement('td');
@@ -524,11 +533,11 @@ function renderClients(body) {
     if (row.answered) bits.push(`${row.answered} ok`);
     if (row.kod) bits.push(`${row.kod} KoD`);
     if (row.limited) bits.push(`${row.limited} limited`);
-    if (row.malformed) bits.push(`${row.malformed} malformed`);
+    if (row.malformed) bits.push(`${row.malformed} malformed${row.malformed_15m === 0 ? ' (lifetime)' : ''}`);
     if (row.failed) bits.push(`${row.failed} failed`);
     if (row.control) bits.push(`${row.control} ctl`);
     outcome.textContent = bits.length ? bits.join(' · ') : '—';
-    if (row.limited || row.malformed || row.failed) outcome.className = 'bad';
+    if (row.limited || row.failed || malformedRecent(row)) outcome.className = 'bad';
     tr.appendChild(outcome);
 
     const seen = document.createElement('td');
@@ -541,6 +550,8 @@ function renderClients(body) {
   if (c.age_s != null) bits.push(`updated ${ago(c.age_s)}`);
   if (c.evictions) bits.push(`${c.evictions} evictions; distinct is approximate`);
   if (c.fetched > (c.top || 0)) bits.push(`showing top ${c.top} of ${c.fetched}; full mirror on /clients`);
+  const idleRows = (c.clients || []).filter((row) => row.idle).length;
+  if (idleRows) bits.push(`${idleRows} idle faded (>${duration(c.idle_s || 300)})`);
   if (c.stale) bits.push('stale');
   if (c.error) bits.push(c.error);
   foot.textContent = bits.length ? bits.join(' · ') : '—';

@@ -1407,11 +1407,16 @@ the main page, and persists the mirror in its SQLite file. `/api/clients` and
 The live client table on both pages shows the poll exponent range, a rolling
 15-minute queries-per-minute rate and behaviour flags. Flags mark KoD, rate
 limiting, malformed, failed and control requests. They also mark sustained fast
-polling and bursty minutes. On the `/clients` page a malformed row also shows a
-detail block built from each pull. It lists the reason split, the (version,
-mode) pairs seen and the last rejected packet's length and leading bytes. The
-block is rebuilt on every poll with the rest of the row, so it never outlives
-the data the viewer pulled.
+polling and bursty minutes. Rows unseen for 300 seconds are faded and sorted
+below active rows. Their stale per-minute counter is treated as zero.
+
+A malformed row on the `/clients` page shows a detail block built from each
+pull. It lists the reason split, the (version, mode) pairs seen and the last
+rejected packet's length and leading bytes. The block is rebuilt on every poll
+with the rest of the row, so it never outlives the data the viewer pulled. The
+board's malformed count is lifetime. The viewer flags malformed and lights the
+detail block only while recent usage bins show malformed traffic. A
+lifetime-only row is muted.
 
 The history lives in the viewer's SQLite file, not on the board. The board still
 keeps only its bounded RAM table and change queue. Its queue is bounded to

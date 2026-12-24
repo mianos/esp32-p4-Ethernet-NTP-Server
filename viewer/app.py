@@ -61,6 +61,14 @@ CLIENT_USAGE_SPANS = {3600: 60, 21600: 180, 86400: 300, 604800: 1800}
 # average is over the recent usage bins, not the board's per-minute counter
 # (which resets every minute and is 0 for most of it).
 CLIENT_QPM_WINDOW_S = int(os.environ.get("CLIENT_QPM_WINDOW_S", "900"))
+# A hot-table row the board has not observed for longer than this is idle.
+# The mirror keeps it until the board evicts it, so the viewer fades it and
+# does not let a frozen per-minute counter sort it above active clients.
+# Matches the board's active window (kWindowS).
+CLIENT_IDLE_S = int(os.environ.get("CLIENT_IDLE_S", "300"))
+# The board's per-minute counter resets every minute. A mirror row carries
+# the value from its last event, so it is only current if seen this recently.
+CLIENT_CURRENT_MINUTE_S = 60
 CLIENT_FAST_QPM = float(os.environ.get("CLIENT_FAST_QPM", "1.5"))
 # Headroom over the rate a client's own poll exponent explains. A poll of 4
 # asks for 16 s, or 3.75 queries/min, and is legitimate traffic.
@@ -966,39 +974,51 @@ def _mask_ip(ip: str) -> str:
         return ip
 
 
-_qpm_cache: dict[str, Any] = {"t": 0.0, "qpm": {}}
+_rates_cache: dict[str, Any] = {"t": 0.0, "qpm": {}, "malformed": {}}
 
 
-def rolling_qpm(now: float) -> dict[str, float]:
-    """Recent queries per minute per source, from the usage bins.
+def rolling_rates(now: float) -> tuple[dict[str, float], dict[str, int] | None]:
+    """Recent queries per minute and malformed count per source.
 
-    Bins are 5 minutes wide, so the window is aligned to the bin grid and is
-    between 15 and 20 minutes long; dividing the sum by the actual elapsed
-    time keeps the rate honest. Cached briefly so a 2-second snapshot build
-    does not hit sqlite on every poll.
+    Both come from the usage bins. Bins are 5 minutes wide, so the window is
+    aligned to the bin grid and is between 15 and 20 minutes long; dividing
+    the query sum by the actual elapsed time keeps the rate honest. The
+    malformed count over the same window is what separates recent malformed
+    traffic from the board's lifetime counter. Cached briefly so a 2-second
+    snapshot build does not hit sqlite on every poll. malformed is None when
+    the history could not be read, so callers can fall back to the lifetime
+    count instead of claiming zero recent malformed requests.
     """
-    if now - _qpm_cache["t"] < QPM_CACHE_S:
-        return _qpm_cache["qpm"]
-    out: dict[str, float] = {}
+    if now - _rates_cache["t"] < QPM_CACHE_S:
+        return _rates_cache["qpm"], _rates_cache["malformed"]
+    qpm: dict[str, float] = {}
+    malformed: dict[str, int] | None = {}
     try:
         bin_s = CLIENT_USAGE_BIN_S
         start = int((now - CLIENT_QPM_WINDOW_S) // bin_s * bin_s)
         minutes = max(1.0, (now - start) / 60.0)
         db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
         rows = db.execute(
-            "SELECT ip, SUM(queries) FROM client_usage WHERE bin >= ? GROUP BY ip",
+            "SELECT ip, SUM(queries), SUM(malformed)"
+            " FROM client_usage WHERE bin >= ? GROUP BY ip",
             (start,),
         ).fetchall()
         db.close()
-        for ip_value, queries in rows:
+        for ip_value, queries, malformed_count in rows:
             ip = text(ip_value)
-            if ip and queries and queries > 0:
-                out[ip] = float(queries) / minutes
+            if not ip:
+                continue
+            if queries and queries > 0:
+                qpm[ip] = float(queries) / minutes
+            if malformed_count and malformed_count > 0:
+                malformed[ip] = int(malformed_count)
     except sqlite3.Error:
-        out = {}
-    _qpm_cache["t"] = now
-    _qpm_cache["qpm"] = out
-    return out
+        qpm = {}
+        malformed = None
+    _rates_cache["t"] = now
+    _rates_cache["qpm"] = qpm
+    _rates_cache["malformed"] = malformed
+    return qpm, malformed
 
 
 def client_flags(row: dict[str, Any]) -> list[str]:
@@ -1013,7 +1033,12 @@ def client_flags(row: dict[str, Any]) -> list[str]:
         flags.append("kod")
     if row.get("limited"):
         flags.append("limited")
-    if row.get("malformed"):
+    # The board's malformed counter is lifetime. Only flag it while there is
+    # recent malformed traffic; an old rejected packet should not stay red for
+    # the life of the table entry. If the history window is unavailable
+    # (None), keep the lifetime fault rather than silently hiding it.
+    recent_malformed = row.get("malformed_15m")
+    if row.get("malformed") and (recent_malformed is None or recent_malformed > 0):
         flags.append("malformed")
     if row.get("failed"):
         flags.append("failed")
@@ -1038,7 +1063,7 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         }
 
     uptime = integer(raw.get("uptime_s")) or 0
-    qpm_by_ip = rolling_qpm(now)
+    qpm_by_ip, malformed_by_ip = rolling_rates(now)
     rows: list[dict[str, Any]] = []
     for row in raw.get("clients") or []:
         if not isinstance(row, dict):
@@ -1049,6 +1074,15 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         origin = poller.enricher.get(ip) or {}
         first = integer(row.get("first_seen_s"))
         last = integer(row.get("last_seen_s"))
+        last_age = None if last is None else max(0, uptime - last)
+        idle = last_age is not None and last_age > CLIENT_IDLE_S
+        # The mirror holds the row's last event snapshot, including a
+        # per-minute counter that resets on the board every minute. Zero it
+        # once the row has gone a minute without an observation or is idle.
+        per_minute = integer(row.get("per_minute")) or 0
+        if idle or (last_age is not None and last_age >= CLIENT_CURRENT_MINUTE_S):
+            per_minute = 0
+        malformed_15m = None if malformed_by_ip is None else int(malformed_by_ip.get(ip, 0))
         shapes = row.get("malformed_shapes")
         shapes = [text(shape, 8) for shape in shapes if isinstance(shape, str)] \
             if isinstance(shapes, list) else []
@@ -1079,14 +1113,16 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
             "control": integer(row.get("control")) or 0,
             "v3": integer(row.get("v3")) or 0,
             "v4": integer(row.get("v4")) or 0,
-            "per_minute": integer(row.get("per_minute")) or 0,
+            "per_minute": per_minute,
+            "idle": idle,
             "last_poll": integer(row.get("last_poll")),
             "poll_min": integer(row.get("poll_min")),
             "poll_max": integer(row.get("poll_max")),
             "peak_minute": integer(row.get("peak_minute")) or 0,
             "qpm_15m": round(qpm_by_ip.get(ip, 0.0), 2),
+            "malformed_15m": malformed_15m,
             "first_seen_age_s": None if first is None else max(0, uptime - first),
-            "last_seen_age_s": None if last is None else max(0, uptime - last),
+            "last_seen_age_s": last_age,
             "asn": origin.get("asn"),
             "as_name": origin.get("as_name"),
             "prefix": origin.get("prefix"),
@@ -1095,7 +1131,7 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         }
         entry["flags"] = client_flags(entry)
         rows.append(entry)
-    rows.sort(key=lambda r: (-r["per_minute"], -r["queries"],
+    rows.sort(key=lambda r: (1 if r["idle"] else 0, -r["per_minute"], -r["queries"],
                             r["last_seen_age_s"] if r["last_seen_age_s"] is not None else 1e9))
     fetched = len(rows)
     if limit is not None and limit > 0:
@@ -1111,6 +1147,8 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         "seq": integer(raw.get("seq")),
         "uptime_s": uptime,
         "window_s": integer(raw.get("window_s")),
+        "idle_s": CLIENT_IDLE_S,
+        "malformed_window_s": CLIENT_QPM_WINDOW_S,
         "table_slots": integer(raw.get("table_slots")) or 256,
         "tracked": integer(raw.get("tracked")) or 0,
         "active": integer(raw.get("active")) or 0,

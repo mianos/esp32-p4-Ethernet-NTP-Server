@@ -86,11 +86,15 @@
   td.fault { color: var(--bad); }
   td.rate { color: var(--warn); }
   td.detail { white-space: normal; min-width: 150px; max-width: 280px; }
+  tr.idle td { opacity: .45; }
   .flagblock { display: flex; flex-direction: column; gap: 1px; font-size: 11px; line-height: 1.35; }
   .flagblock .flaghead { color: var(--bad); font-weight: 600; }
   .flagblock .reason { color: var(--ink); }
   .flagblock .shape { color: var(--dim); }
   .flagblock .sample { color: var(--warn); }
+  .flagblock.stale { opacity: .6; }
+  .flagblock.stale .flaghead { color: var(--dim); }
+  .flagblock.stale .sample { color: var(--dim); }
   .muted { color: var(--faint); }
   .foot { color: var(--faint); font-size: 11px; margin-top: 12px; font-family: var(--mono); }
   .share { width: 64px; height: 5px; background: #232e37; border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-left: 6px; }
@@ -265,7 +269,7 @@ function outcomeText(row) {
   if (row.answered) bits.push(`${row.answered} ok`);
   if (row.kod) bits.push(`${row.kod} KoD`);
   if (row.limited) bits.push(`${row.limited} limited`);
-  if (row.malformed) bits.push(`${row.malformed} malformed`);
+  if (row.malformed) bits.push(`${row.malformed} malformed${row.malformed_15m === 0 ? ' (lifetime)' : ''}`);
   if (row.failed) bits.push(`${row.failed} failed`);
   if (row.control) bits.push(`${row.control} ctl`);
   return bits.length ? bits.join(' · ') : '—';
@@ -491,6 +495,14 @@ function headHex(head) {
   return String(head || '').replace(/(..)/g, '$1 ').trim();
 }
 
+/* Whether a malformed row is still happening. The board counter is lifetime;
+ * the recent count comes from the viewer's rolling usage window. A null recent
+ * count means the history could not be read, so keep the lifetime fault. */
+function malformedRecent(row) {
+  if (!row.malformed) return false;
+  return row.malformed_15m == null || Number(row.malformed_15m) > 0;
+}
+
 /* The malformed row block is rebuilt from the board payload on every poll;
  * renderLive() replaces the whole table body, so nothing is cached in DOM. */
 function malformedCell(row) {
@@ -500,11 +512,19 @@ function malformedCell(row) {
     return cell;
   }
   cell.textContent = '';
+  const recent = row.malformed_15m == null ? null : Number(row.malformed_15m);
+  const active = recent == null || recent > 0;
   const block = document.createElement('div');
-  block.className = 'flagblock';
+  block.className = 'flagblock' + (active ? '' : ' stale');
   const head = document.createElement('div');
   head.className = 'flaghead';
-  head.textContent = `${fmt(row.malformed)} malformed`;
+  if (recent == null) {
+    head.textContent = `${fmt(row.malformed)} malformed lifetime`;
+  } else if (recent > 0) {
+    head.textContent = `${fmt(recent)} malformed recent · ${fmt(row.malformed)} lifetime`;
+  } else {
+    head.textContent = `${fmt(row.malformed)} malformed lifetime · none recent`;
+  }
   block.appendChild(head);
   const reasons = [];
   if (row.malformed_v1) reasons.push(`${fmt(row.malformed_v1)} NTPv1 non-client mode`);
@@ -515,13 +535,14 @@ function malformedCell(row) {
     const line = document.createElement('div');
     line.className = 'reason';
     line.textContent = reason;
+    line.title = 'lifetime count';
     block.appendChild(line);
   }
   const shapes = row.malformed_shapes || [];
   if (shapes.length) {
     const line = document.createElement('div');
     line.className = 'shape';
-    line.textContent = `seen: ${shapes.slice(0, 6).map(shapeLabel).join(', ')}${shapes.length > 6 ? ' …' : ''}`;
+    line.textContent = `seen (lifetime): ${shapes.slice(0, 6).map(shapeLabel).join(', ')}${shapes.length > 6 ? ' …' : ''}`;
     block.appendChild(line);
   }
   const last = row.malformed_last;
@@ -548,9 +569,10 @@ function renderLive(payload) {
   tbody.replaceChildren();
   const live = payload.live || {};
   const rows = live.clients || [];
+  const idleRows = rows.filter((row) => row.idle).length;
   $('livenote').textContent = live.available === false
     ? `unavailable${live.error ? ' (' + live.error + ')' : ''}`
-    : `${fmt(rows.length)} rows · ${fmt(live.active)} active${live.stale ? ' · stale' : ''}${live.mirror?.coalesced ? ' · ' + fmt(live.mirror.coalesced) + ' updates coalesced' : ''}`;
+    : `${fmt(rows.length)} rows · ${fmt(live.active)} active${idleRows ? ` · ${fmt(idleRows)} idle faded (>${duration(live.idle_s || 300)})` : ''}${live.stale ? ' · stale' : ''}${live.mirror?.coalesced ? ' · ' + fmt(live.mirror.coalesced) + ' updates coalesced' : ''}`;
   if (!live.available) {
     const tr = document.createElement('tr');
     const tdEl = td('Live table unavailable until the board publishes /clients.');
@@ -565,6 +587,7 @@ function renderLive(payload) {
   }
   for (const row of rows) {
     const tr = document.createElement('tr');
+    if (row.idle) tr.className = 'idle';
     tr.appendChild(td(row.ip, 'ip'));
     const net = td(networkText(row), 'net'); net.title = networkText(row); tr.appendChild(net);
     const ptr = td(row.ptr, 'ptr'); if (row.ptr) ptr.title = row.ptr; tr.appendChild(ptr);
@@ -572,13 +595,15 @@ function renderLive(payload) {
     if (row.last_poll != null) poll.title = `last poll exponent ${row.last_poll}`;
     tr.appendChild(poll);
     const qpm = td(qpmText(row), 'num');
-    qpm.title = `15-min rolling rate · current minute ${fmt(row.per_minute)} · peak minute ${fmt(row.peak_minute)}`;
+    qpm.title = `15-min rolling rate · current minute ${fmt(row.per_minute)}${row.idle ? ' (idle)' : ''} · peak minute ${fmt(row.peak_minute)}`;
     tr.appendChild(qpm);
     tr.appendChild(td(fmt(row.queries), 'num'));
     const flagInfo = flagDetails(row);
     tr.appendChild(td(flagInfo.text, flagInfo.cls));
     tr.appendChild(malformedCell(row));
-    const out = td(outcomeText(row)); if (row.limited || row.malformed || row.failed) out.className = 'bad'; tr.appendChild(out);
+    const out = td(outcomeText(row));
+    if (row.limited || row.failed || malformedRecent(row)) out.className = 'bad';
+    tr.appendChild(out);
     tr.appendChild(td(ago(row.last_seen_age_s)));
     tbody.appendChild(tr);
   }
