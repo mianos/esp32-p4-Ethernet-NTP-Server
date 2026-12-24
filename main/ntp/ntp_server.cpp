@@ -1039,7 +1039,6 @@ void NtpServer::serveLoop()
     uint32_t    winAnswered = 0, winKod = 0, winDropped = 0; /* since report */
     uint32_t    reportAt  = pdTICKS_TO_MS(xTaskGetTickCount()) + kReportEveryMs;
     uint32_t    profAt    = pdTICKS_TO_MS(xTaskGetTickCount()) + 1000;
-    uint32_t    clientAt  = pdTICKS_TO_MS(xTaskGetTickCount()) + 1000;
     bool        firstSeen = false;
     bool        toldStamp = false;
 
@@ -1514,10 +1513,6 @@ void NtpServer::serveLoop()
         if (static_cast<int32_t>(nowMs - profAt) >= 0) {
             publishProfile();
             profAt = nowMs + 1000;
-        }
-        if (static_cast<int32_t>(nowMs - clientAt) >= 0) {
-            m_client_table.publish(nowMs / 1000);
-            clientAt = nowMs + 1000;
         }
 
         if (static_cast<int32_t>(nowMs - reportAt) >= 0) {

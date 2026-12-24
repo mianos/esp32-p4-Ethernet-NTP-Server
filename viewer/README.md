@@ -40,11 +40,10 @@ counts and addresses still render and the network columns stay empty. A slow
 lookup never delays the snapshot. No client address is sent anywhere except
 those DNS lookups.
 
-The board endpoint is read-only and reports `epoch`, `seq` and the snapshot
-time. If the box still runs firmware without `/clients`, the page keeps the
-other panels and says the client table is unavailable. The event ring at
-`/clients/events` is intended for a catch-up reader. The page uses the snapshot
-for now.
+The board endpoint is read-only and reports `epoch`, `seq` and its age. If the
+box still runs firmware without `/clients`, the page keeps the other panels and
+says the client table is unavailable. The viewer uses `/clients` for its
+bootstrap and resync and `/clients/events` for normal incremental updates.
 
 The full address is shown by default. When the page is public, set
 `CLIENT_IPS=masked` to show the IPv4 `/24` or IPv6 `/64` prefix in the panel.
@@ -57,7 +56,7 @@ The full address stays in memory for enrichment and in `/clients`.
 
 ## Hot table mirror
 
-The viewer keeps a full mirror of the board's current 256-entry hot table in
+The viewer keeps a full mirror of the board's current 1,000-entry hot table in
 memory. Normal polling is incremental. The consumer sends the last sequence it
 applied, the device clears events up to that cursor and returns the next page of
 sequenced table changes. Each event carries the complete row after the update
@@ -71,12 +70,13 @@ Repeated updates for one source are coalesced on the board. The event exposes
 coalescing or an eviction; `gap` means the cursor is ahead or an unacknowledged
 event was overwritten.
 
-The full table is fetched only on startup, after an epoch change or after a
-`gap`. The board's change queue holds 512 events and at most one pending event
-per source. If the viewer falls behind farther than that, the response reports
-a gap and the viewer resynchronises with `/clients?top=0`. The same snapshot
-path is used for a box running older firmware that only has the old event
-endpoint.
+The full table is read only on startup, after an epoch change or after a `gap`.
+The board has no published snapshot copy; `/clients?top=0` reads the live table
+under its lock and streams the JSON. The change queue holds 1,000 events and at
+most one pending event per source. If the viewer falls behind farther than
+that, the response reports a gap and the viewer resynchronises with
+`/clients?top=0`. The same full-table path is used for a box running older
+firmware that only has the old event endpoint.
 
 The main page shows the top `CLIENT_TOP` rows. The full mirror is available at
 `/api/clients` and `/api/hot-table`, and the `Hot table mirror` section on the
@@ -85,7 +85,7 @@ mirror metadata carries `epoch`, `seq` (the applied cursor), `observed_at`,
 `age_s`, `stale`, `rows`, `restored`, `reset`, `coalesced`, `last_events` and
 `last_updates`.
 
-The latest full snapshot is persisted in the `client_mirror` table at most every
+The latest full mirror is persisted in the `client_mirror` table at most every
 `MIRROR_SAVE_S` seconds. On viewer startup the saved mirror is restored before
 the first poll, then the cursor is used to fetch only events since that point.
 A source inserted and evicted entirely while the viewer is disconnected is not
@@ -113,10 +113,11 @@ The tables retain full source addresses and enrichment for
 `CLIENT_RETENTION_D` days. The page respects `CLIENT_IPS=masked` for display,
 but masking does not delete the stored address or the enrichment.
 
-History only covers the sources present in the board's hot table while the
-viewer polls it. The top 256 table entries are fetched on every poll. A source
-that came and went entirely between two polls and never entered the table is
-visible only in the board's approximate distinct estimate and totals.
+History only covers the sources present in the board's 1,000-entry hot table
+while the viewer polls it. The mirror follows all table entries through the
+change queue. A source that came and went entirely between two polls and never
+entered the table is visible only in the board's approximate distinct estimate
+and totals.
 
 ## Running as a service
 
@@ -157,7 +158,7 @@ poll dims a label instead of blanking the page.
 | `CLIENT_TOP` | `40` | client rows sent to the main page |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |
 | `CLIENT_RETENTION_D` | `30` | days of client summary and usage history |
-| `MIRROR_SAVE_S` | `30` | seconds between persisted full hot-table snapshots |
+| `MIRROR_SAVE_S` | `30` | seconds between persisted full mirror saves |
 
 `setup.sh` installs `dnspython` with the other dependencies. It is only needed
 for ASN enrichment. Reverse DNS uses the system resolver. Both lookups cache

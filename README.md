@@ -1132,7 +1132,7 @@ seconds and lost the lock.
 
 ### Clients and query origins
 
-The responder keeps a bounded table of the 256 most recently useful source
+The responder keeps a bounded table of the 1,000 most recently useful source
 addresses in RAM. Every answered, KoD, limited, malformed, failed or mode 6
 request updates its entry. The update runs in the responder task and uses the
 source address the fast path already carries. There is no allocation, no flash
@@ -1146,13 +1146,14 @@ over five one-minute bins estimates distinct sources when eviction makes the
 table an incomplete count. The estimate is exposed as `distinct` and is
 approximate.
 
-Once a second the responder copies the table to the other snapshot buffer.
-`GET /clients?top=64` returns a consistent cut of that snapshot, plus `epoch`,
-`seq`, totals, tracked and active counts, evictions and the approximate
-distinct count. `top=0` returns the whole table. The snapshot is the bootstrap
+There is no published snapshot copy. `GET /clients` reads the live table under
+its table lock and streams the JSON. The table copy blocks updates only for one
+copy of the entry array. `GET /clients?top=64` returns the requested rows plus
+`epoch`, `seq`, totals, tracked and active counts, evictions and the approximate
+distinct count. `top=0` returns the whole table. The full read is the bootstrap
 and resync path, not the normal poll.
 
-Every observation also appends one event to a 512-entry sequenced change queue.
+Every observation also appends one event to a 1,000-entry sequenced change queue.
 An event carries its `seq`, the complete row after the update and the address
 of any entry it evicted. `GET /clients/events?since=N` treats `N` as the last
 sequence the consumer processed. The device clears events at or below `N` and
@@ -1165,7 +1166,7 @@ The event keeps the first observation's sequence in `first_seq`, the latest in
 `seq` and the number folded in `updates`. Its row is the complete latest state,
 so the consumer can apply it directly. An eviction removes the victim's older
 queued event and is carried by the new source's event. The queue therefore
-holds at most one pending event per source, which keeps it far below 512 slots.
+holds at most one pending event per source, which keeps it below the 1,000 slots.
 
 `epoch` changes when the responder starts. `seq` climbs within an epoch on every
 observation. Coalescing and evictions leave normal gaps in the returned
@@ -1376,15 +1377,15 @@ the box. See `viewer/README.md`.
 
 The dedicated `/clients` page shows client usage over time. It has queries per
 bucket, active and distinct clients, top clients and top ASNs, and the full
-hot-table mirror. The viewer mirrors all table rows, not only the 40 shown on
+hot-table mirror. The viewer mirrors all 1,000 table rows, not only the 40 shown on
 the main page, and persists the mirror in its SQLite file. `/api/clients` and
 `/api/hot-table` return the full mirror with `epoch`, `seq` and its age.
 
 The history lives in the viewer's SQLite file, not on the board. The board still
-keeps only its bounded RAM table and one-second snapshot. Its change queue is
-bounded to 512 events, so a consumer that falls far behind sees a gap and
-resyncs from the snapshot. The viewer records summary samples every 30 seconds
-and per-source deltas in 5-minute bins.
+keeps only its bounded RAM table and change queue. Its queue is bounded to
+1,000 events, so a consumer that falls far behind sees a gap and resyncs from
+the live table. The viewer records summary samples every 30 seconds and
+per-source deltas in 5-minute bins.
 
 Where it runs as a service, `viewer/update.sh` and the units in
 `viewer/systemd/` keep it on the tip of `main`. A timer pulls every 15 minutes
@@ -1527,7 +1528,7 @@ once with network.
 | `ntp_time.{cpp,h}` | upstream SNTP client |
 | **`main/ntp/`** | **serving NTP** |
 | `ntp_server.{cpp,h}` | the UDP/123 responder, reply builder, rate limiter, interleaved mode |
-| `client_table.h` | bounded hot client table, HLL distinct estimate, snapshots and new-source ring |
+| `client_table.h` | bounded hot client table, HLL distinct estimate, live reads and sequenced change queue |
 | `ntp_control.{cpp,h}` | the mode 6 control queries |
 | `tx_lag.{cpp,h}` | the `sendto()` transmit delay, for replies without a hardware stamp |
 | `serve_path.{cpp,h}` | the dispersion term measured from clients' timestamps |

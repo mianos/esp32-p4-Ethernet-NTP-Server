@@ -40,9 +40,12 @@ client_table::Address v6(uint8_t last)
     return out;
 }
 
-const client_table::Entry *find(const client_table::Snapshot &s, const client_table::Address &a)
+client_table::Entry entries[client_table::kSlots];
+client_table::Event queued[client_table::kSlots];
+
+const client_table::Entry *find(const client_table::Address &a)
 {
-    for (const auto &e : s.entries) {
+    for (const auto &e : entries) {
         if (e.used && client_table::addressEqual(e.addr, a)) {
             return &e;
         }
@@ -55,10 +58,11 @@ const client_table::Entry *find(const client_table::Snapshot &s, const client_ta
 int main()
 {
     client_table::ClientTable table;
+    client_table::Meta meta;
     table.reset(0x12345678u);
-    const client_table::Snapshot *s = table.latest();
-    check("reset publishes epoch", s != nullptr && s->epoch == 0x12345678u);
-    check("reset starts empty", s->tracked == 0 && s->seq == 0 && s->distinct == 0);
+    size_t n = table.readEntries(entries, client_table::kSlots, 123, meta);
+    check("reset epoch", meta.epoch == 0x12345678u);
+    check("reset starts empty", n == 0 && meta.tracked == 0 && meta.seq == 0 && meta.distinct == 0);
 
     const auto a = v4(192, 0, 2, 7);
     const auto b = v6(0x42);
@@ -70,62 +74,57 @@ int main()
     table.observe(a, client_table::Outcome::Failed, 4, 6, 122);
     table.observe(b, client_table::Outcome::Control, 0, 0, 123);
     check("sequence counts observations", table.seq() == 7);
-    table.publish(123);
-    s = table.latest();
-    check("published sequence", s->seq == 7 && s->tracked == 2 && s->active == 2);
-    const auto *ea = find(*s, a);
-    const auto *eb = find(*s, b);
+    n = table.readEntries(entries, client_table::kSlots, 123, meta);
+    check("live read", meta.seq == 7 && meta.tracked == 2 && meta.active == 2 && n == 2);
+    const auto *ea = find(a);
+    const auto *eb = find(b);
     check("v4 row present", ea != nullptr && eb != nullptr);
     check("v4 counters", ea && ea->requests == 5 && ea->answered == 2 && ea->limited == 1 &&
                              ea->malformed == 1 && ea->failed == 1 && ea->v4 == 4 &&
                              ea->last_poll == 6);
     check("v3 row counters", eb && eb->requests == 2 && eb->kod == 1 && eb->control == 1 &&
                              eb->v3 == 1 && eb->last_poll == 10);
-    check("totals", s->totals.requests == 7 && s->totals.answered == 2 && s->totals.kod == 1 &&
-                        s->totals.limited == 1 && s->totals.malformed == 1 && s->totals.failed == 1 &&
-                        s->totals.control == 1);
-    check("distinct estimate", s->distinct >= 1 && s->distinct <= 4);
+    check("totals", meta.totals.requests == 7 && meta.totals.answered == 2 &&
+                        meta.totals.kod == 1 && meta.totals.limited == 1 &&
+                        meta.totals.malformed == 1 && meta.totals.failed == 1 &&
+                        meta.totals.control == 1);
+    check("distinct estimate", meta.distinct >= 1 && meta.distinct <= 4);
 
-    client_table::Event event[16];
-    client_table::EventMeta meta;
-    size_t got = table.eventsSince(0, event, 16, meta);
-    check("repeated source coalesced", got == 2 && event[0].seq == 6 && event[0].first_seq == 1 &&
-                                             event[0].updates == 5 && event[0].entry.requests == 5 &&
-                                             event[0].entry.answered == 2 && event[0].entry.v4 == 4);
-    check("second source coalesced", event[1].seq == 7 && event[1].first_seq == 3 &&
-                                           event[1].updates == 2 && event[1].entry.requests == 2 &&
-                                           event[1].entry.v3 == 1);
-    check("coalescing count", meta.coalesced == 5 && meta.last_seq == 7 && meta.oldest_seq == 6 &&
-                                    !meta.gap && meta.remaining == 0);
-    /* Acknowledging through 6 clears the first source and returns the other. */
-    got = table.eventsSince(6, event, 16, meta);
-    check("ack clears through cursor", got == 1 && event[0].seq == 7 && meta.oldest_seq == 7 &&
-                                           meta.next_seq == 7 && !meta.gap);
-    got = table.eventsSince(7, event, 16, meta);
-    check("ack all leaves queue empty", got == 0 && meta.last_seq == 7 && meta.oldest_seq == 0 &&
-                                             !meta.gap);
+    client_table::EventMeta emeta;
+    size_t got = table.eventsSince(0, queued, 16, emeta);
+    check("repeated source coalesced", got == 2 && queued[0].seq == 6 &&
+                                             queued[0].first_seq == 1 && queued[0].updates == 5 &&
+                                             queued[0].entry.requests == 5 &&
+                                             queued[0].entry.answered == 2 && queued[0].entry.v4 == 4);
+    check("second source coalesced", queued[1].seq == 7 && queued[1].first_seq == 3 &&
+                                           queued[1].updates == 2 && queued[1].entry.requests == 2 &&
+                                           queued[1].entry.v3 == 1);
+    check("coalescing count", emeta.coalesced == 5 && emeta.last_seq == 7 &&
+                                    emeta.oldest_seq == 6 && !emeta.gap && emeta.remaining == 0);
+    got = table.eventsSince(6, queued, 16, emeta);
+    check("ack clears through cursor", got == 1 && queued[0].seq == 7 && emeta.oldest_seq == 7 &&
+                                           emeta.next_seq == 7 && !emeta.gap);
+    got = table.eventsSince(7, queued, 16, emeta);
+    check("ack all leaves queue empty", got == 0 && emeta.last_seq == 7 && emeta.oldest_seq == 0 &&
+                                             !emeta.gap);
 
-    /* A reset must look like a new epoch, not a quiet table. */
     table.reset(0x87654321u);
-    s = table.latest();
-    check("second reset epoch", s->epoch == 0x87654321u && s->tracked == 0 && s->seq == 0);
+    n = table.readEntries(entries, client_table::kSlots, 10, meta);
+    check("second reset epoch", meta.epoch == 0x87654321u && meta.tracked == 0 && meta.seq == 0);
 
-    /* Fill past capacity and check bounded memory, eviction reporting and the
-     * event ring staying bounded. */
-    for (unsigned i = 0; i < 600; ++i) {
+    /* Fill past the 1,000-entry table and check eviction reporting. */
+    for (unsigned i = 0; i < 1200; ++i) {
         const auto addr = v4(10, 0, static_cast<uint8_t>(i >> 8), static_cast<uint8_t>(i));
         table.observe(addr, client_table::Outcome::Answered, 4, 6, 950 + (i / 10));
     }
-    table.publish(1000);
-    s = table.latest();
-    check("table bounded", s->tracked <= client_table::kSlots && s->tracked > 0);
-    check("evictions reported", s->evictions > 0);
-    check("totals survive eviction", s->totals.requests == 600 && s->totals.answered == 600);
-    static client_table::Event queued[512];
-    got = table.eventsSince(0, queued, 512, meta);
+    n = table.readEntries(entries, client_table::kSlots, 1100, meta);
+    check("table bounded", meta.tracked <= client_table::kSlots && meta.tracked > 0 && n == meta.tracked);
+    check("evictions reported", meta.evictions > 0);
+    check("totals survive eviction", meta.totals.requests == 1200 && meta.totals.answered == 1200);
+    got = table.eventsSince(0, queued, client_table::kSlots, emeta);
     check("queue holds one event per source", got > 0 && got <= client_table::kSlots &&
-                                                    meta.last_seq == 600 && meta.dropped == 0 &&
-                                                    !meta.gap && meta.oldest_seq != 0);
+                                                    emeta.last_seq == 1200 && emeta.dropped == 0 &&
+                                                    !emeta.gap && emeta.oldest_seq != 0);
     bool evictRecorded = false;
     for (size_t i = 0; i < got; ++i) {
         if (queued[i].has_evicted != 0 && queued[i].evicted.family == 4) {
@@ -134,21 +133,21 @@ int main()
         }
     }
     check("eviction named in event", evictRecorded);
-    got = table.eventsSince(600, queued, 512, meta);
-    check("queue clears after ack", got == 0 && meta.oldest_seq == 0 && meta.dropped == 0);
-    check("hll grows", s->distinct > 300 && s->distinct < 900);
+    got = table.eventsSince(1200, queued, client_table::kSlots, emeta);
+    check("queue clears after ack", got == 0 && emeta.oldest_seq == 0 && emeta.dropped == 0);
+    check("hll grows", meta.distinct > 500 && meta.distinct < 2000);
 
     /* Heavy repetition of one source is one event, not queue pressure. */
     table.reset(77);
     for (unsigned i = 0; i < 1000; ++i) {
         table.observe(v4(198, 51, 100, 1), client_table::Outcome::Answered, 4, 6, 100 + i);
     }
-    got = table.eventsSince(0, queued, 512, meta);
+    got = table.eventsSince(0, queued, client_table::kSlots, emeta);
     check("one source one event", got == 1 && queued[0].seq == 1000 &&
                                         queued[0].first_seq == 1 && queued[0].updates == 1000 &&
-                                        meta.coalesced == 999 && meta.last_seq == 1000 &&
-                                        meta.oldest_seq == 1000 && !meta.gap);
-    check("coalescing avoids gaps", meta.dropped == 0 && meta.remaining == 0);
+                                        emeta.coalesced == 999 && emeta.last_seq == 1000 &&
+                                        emeta.oldest_seq == 1000 && !emeta.gap);
+    check("coalescing avoids gaps", emeta.dropped == 0 && emeta.remaining == 0);
 
     /* A distinct set large enough for HLL to matter. */
     table.reset(9);
@@ -156,10 +155,9 @@ int main()
         const auto addr = v4(203, 0, static_cast<uint8_t>(i >> 8), static_cast<uint8_t>(i));
         table.observe(addr, client_table::Outcome::Answered, 4, 6, 1000);
     }
-    table.publish(1000);
-    s = table.latest();
-    check("hll estimate reasonable", s->distinct >= 300 && s->distinct <= 520);
-    check("active window", s->tracked > 200 && s->active == s->tracked);
+    n = table.readEntries(entries, client_table::kSlots, 1000, meta);
+    check("hll estimate reasonable", meta.distinct >= 300 && meta.distinct <= 520);
+    check("active window", meta.tracked > 200 && meta.active == meta.tracked && n == meta.tracked);
 
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed == 0 ? 0 : 1;

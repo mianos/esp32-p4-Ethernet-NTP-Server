@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <format>
 #include <inttypes.h>
@@ -634,10 +635,13 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
         json.AddItem("ntp_limited", static_cast<double>(server.limited()));
         json.AddItem("ntp_dscp", static_cast<double>(server.dscp()));
         json.AddItem("ntp_clients", static_cast<double>(counters.clients));
-        if (const client_table::Snapshot *clients = NtpServer::instance().clientsSnapshot()) {
-            json.AddItem("ntp_clients_tracked", static_cast<double>(clients->tracked));
-            json.AddItem("ntp_clients_distinct", static_cast<double>(clients->distinct));
-            json.AddItem("ntp_client_evictions", static_cast<double>(clients->evictions));
+        {
+            client_table::Meta clients;
+            NtpServer::instance().clientsMeta(
+                static_cast<uint32_t>(esp_timer_get_time() / 1000000), clients);
+            json.AddItem("ntp_clients_tracked", static_cast<double>(clients.tracked));
+            json.AddItem("ntp_clients_distinct", static_cast<double>(clients.distinct));
+            json.AddItem("ntp_client_evictions", static_cast<double>(clients.evictions));
         }
         if (counters.lastServedS >= 0) {
             json.AddItem("ntp_last_served_s", counters.lastServedS);
@@ -882,12 +886,15 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
         m.counter("ntpbox_ntp_kod_total", counters.kod);
         m.counter("ntpbox_ntp_dropped_total", counters.dropped);
         m.gaugeInt("ntpbox_ntp_clients", counters.clients);
-        if (const client_table::Snapshot *clients = NtpServer::instance().clientsSnapshot()) {
-            m.gaugeInt("ntpbox_ntp_clients_tracked", clients->tracked);
-            m.gaugeInt("ntpbox_ntp_clients_distinct", clients->distinct);
-            m.counter("ntpbox_ntp_client_evictions_total", clients->evictions);
-            m.counter("ntpbox_ntp_client_events_dropped_total", clients->event_dropped);
-            m.counter("ntpbox_ntp_client_events_coalesced_total", clients->event_coalesced);
+        {
+            client_table::Meta clients;
+            NtpServer::instance().clientsMeta(
+                static_cast<uint32_t>(esp_timer_get_time() / 1000000), clients);
+            m.gaugeInt("ntpbox_ntp_clients_tracked", clients.tracked);
+            m.gaugeInt("ntpbox_ntp_clients_distinct", clients.distinct);
+            m.counter("ntpbox_ntp_client_evictions_total", clients.evictions);
+            m.counter("ntpbox_ntp_client_events_dropped_total", clients.event_dropped);
+            m.counter("ntpbox_ntp_client_events_coalesced_total", clients.event_coalesced);
         }
         m.gauge("ntpbox_ntp_rate_per_minute", counters.perMinute);
         /* The transmit correction, and the ServePath term in dispersion. */
@@ -910,11 +917,6 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
 
 esp_err_t NtpWebServer::clients_get_handler(httpd_req_t *req)
 {
-    const client_table::Snapshot *snap = NtpServer::instance().clientsSnapshot();
-    if (snap == nullptr) {
-        return sendJsonError(req, 503, "client table not available");
-    }
-
     unsigned top = 64;
     char     query[96];
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
@@ -930,59 +932,69 @@ esp_err_t NtpWebServer::clients_get_handler(httpd_req_t *req)
         top = static_cast<unsigned>(client_table::kSlots);
     }
 
-    const client_table::Entry *rows[client_table::kSlots];
-    size_t                     count = 0;
-    for (size_t i = 0; i < client_table::kSlots; ++i) {
-        if (snap->entries[i].used) {
-            rows[count++] = &snap->entries[i];
-        }
+    client_table::Entry *entries =
+        static_cast<client_table::Entry *>(std::malloc(sizeof(client_table::Entry) *
+                                                        client_table::kSlots));
+    if (entries == nullptr) {
+        return sendJsonError(req, 500, "out of memory");
     }
-    std::sort(rows, rows + count, [](const client_table::Entry *a, const client_table::Entry *b) {
-        if (a->minute_requests != b->minute_requests) {
-            return a->minute_requests > b->minute_requests;
-        }
-        if (a->requests != b->requests) {
-            return a->requests > b->requests;
-        }
-        return a->last_s > b->last_s;
-    });
-    if (count > top) {
-        count = top;
-    }
+    client_table::Meta meta;
+    const size_t copied = NtpServer::instance().clientsRead(
+        entries, client_table::kSlots,
+        static_cast<uint32_t>(esp_timer_get_time() / 1000000), meta);
+    std::sort(entries, entries + copied,
+              [](const client_table::Entry &a, const client_table::Entry &b) {
+                  if (a.minute_requests != b.minute_requests) {
+                      return a.minute_requests > b.minute_requests;
+                  }
+                  if (a.requests != b.requests) {
+                      return a.requests > b.requests;
+                  }
+                  return a.last_s > b.last_s;
+              });
+    const size_t show = copied < top ? copied : top;
+    const uint32_t minute = meta.uptime_s / 60;
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
 
     std::string body;
-    body.reserve(256 + count * 180);
+    body.reserve(4096);
     body += std::format(
         "{{\"epoch\":\"{:08x}\",\"seq\":{},\"uptime_s\":{},\"window_s\":{},"
         "\"table_slots\":{},\"tracked\":{},\"active\":{},\"distinct\":{},\"evictions\":{},"
         "\"top\":{},\"totals\":{{\"requests\":{},\"answered\":{},\"kod\":{},\"limited\":{},"
         "\"malformed\":{},\"failed\":{},\"control\":{}}},\"clients\":[",
-        snap->epoch, snap->seq, snap->uptime_s, client_table::kWindowS,
-        static_cast<unsigned>(client_table::kSlots), snap->tracked, snap->active, snap->distinct,
-        snap->evictions, top, snap->totals.requests, snap->totals.answered, snap->totals.kod,
-        snap->totals.limited, snap->totals.malformed, snap->totals.failed, snap->totals.control);
-    const uint32_t minute = snap->uptime_s / 60;
-    for (size_t i = 0; i < count; ++i) {
-        const client_table::Entry &e = *rows[i];
+        meta.epoch, meta.seq, meta.uptime_s, client_table::kWindowS,
+        static_cast<unsigned>(client_table::kSlots), meta.tracked, meta.active, meta.distinct,
+        meta.evictions, top, meta.totals.requests, meta.totals.answered, meta.totals.kod,
+        meta.totals.limited, meta.totals.malformed, meta.totals.failed, meta.totals.control);
+    for (size_t i = 0; i < show; ++i) {
         if (i != 0) {
             body += ',';
         }
-        body += clientRowJson(e, minute);
+        body += clientRowJson(entries[i], minute);
+        if (body.size() >= 4096) {
+            const esp_err_t err = httpd_resp_send_chunk(req, body.c_str(), body.size());
+            if (err != ESP_OK) {
+                std::free(entries);
+                return err;
+            }
+            body.clear();
+        }
     }
     body += "]}";
-
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    return httpd_resp_send(req, body.c_str(), body.size());
+    const esp_err_t err = httpd_resp_send_chunk(req, body.c_str(), body.size());
+    std::free(entries);
+    if (err != ESP_OK) {
+        return err;
+    }
+    return httpd_resp_send_chunk(req, nullptr, 0);
 }
 
 esp_err_t NtpWebServer::clients_events_get_handler(httpd_req_t *req)
 {
     static client_table::Event s_events[64];
-    const client_table::Snapshot *snap = NtpServer::instance().clientsSnapshot();
-    if (snap == nullptr) {
-        return sendJsonError(req, 503, "client table not available");
-    }
 
     uint64_t since = 0;
     char     query[96];
@@ -998,6 +1010,9 @@ esp_err_t NtpWebServer::clients_events_get_handler(httpd_req_t *req)
     client_table::EventMeta meta;
     const size_t got = NtpServer::instance().clientsEvents(
         since, s_events, sizeof(s_events) / sizeof(s_events[0]), meta);
+    client_table::Meta table;
+    NtpServer::instance().clientsMeta(
+        static_cast<uint32_t>(esp_timer_get_time() / 1000000), table);
 
     std::string body;
     body.reserve(384 + got * 220);
@@ -1008,13 +1023,13 @@ esp_err_t NtpWebServer::clients_events_get_handler(httpd_req_t *req)
         "\"tracked\":{},\"active\":{},\"distinct\":{},\"evictions\":{},"
         "\"totals\":{{\"requests\":{},\"answered\":{},\"kod\":{},\"limited\":{},"
         "\"malformed\":{},\"failed\":{},\"control\":{}}},\"events\":[",
-        snap->epoch, snap->seq, snap->uptime_s, since, meta.oldest_seq, meta.last_seq,
+        table.epoch, table.seq, table.uptime_s, since, meta.oldest_seq, meta.last_seq,
         meta.next_seq, meta.dropped, meta.coalesced, meta.remaining, meta.gap,
-        client_table::kWindowS,
-        static_cast<unsigned>(client_table::kSlots), snap->tracked, snap->active, snap->distinct,
-        snap->evictions, snap->totals.requests, snap->totals.answered, snap->totals.kod,
-        snap->totals.limited, snap->totals.malformed, snap->totals.failed, snap->totals.control);
-    const uint32_t minute = snap->uptime_s / 60;
+        client_table::kWindowS, static_cast<unsigned>(client_table::kSlots), table.tracked,
+        table.active, table.distinct, table.evictions, table.totals.requests,
+        table.totals.answered, table.totals.kod, table.totals.limited, table.totals.malformed,
+        table.totals.failed, table.totals.control);
+    const uint32_t minute = table.uptime_s / 60;
     for (size_t i = 0; i < got; ++i) {
         const client_table::Event &event = s_events[i];
         if (i != 0) {

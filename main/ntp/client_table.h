@@ -1,9 +1,10 @@
 /* Bounded client telemetry for the NTP responder.
  *
  * The fast path must stay small: this table is updated by the responder task,
- * which already has the source address in hand. It never allocates, never
- * touches flash and never locks the HTTP task. A snapshot is copied into one of
- * two buffers once a second; HTTP reads whichever buffer was published last.
+ * which already has the source address in hand. It never allocates and never
+ * touches flash. There is no published snapshot copy. /clients copies the live
+ * table under its short table lock on demand, and /clients/events reads the
+ * sequenced change queue.
  *
  * The table holds the recent/hot sources, not every source ever seen. A small
  * HLL answers "how many distinct sources" when evictions start, and a ring of
@@ -20,10 +21,10 @@
 
 namespace client_table {
 
-constexpr size_t   kSlots       = 256;
+constexpr size_t   kSlots       = 1000;
 constexpr size_t   kProbe       = 4;   /* linear probes before evicting LRU */
 constexpr uint32_t kWindowS     = 300; /* current/recent window */
-constexpr size_t   kEventSlots  = 512; /* sequenced change queue */
+constexpr size_t   kEventSlots  = 1000; /* sequenced change queue; one per source */
 constexpr size_t   kHllRegisters = 256;
 constexpr size_t   kHllBins     = 5;   /* one-minute bins; union of last five */
 
@@ -130,7 +131,10 @@ struct EventMeta {
     bool     gap = false;
 };
 
-struct Snapshot {
+/* Live table metadata, read under the table lock. There is no published
+ * snapshot copy; /clients reads the current table on demand and /clients/events
+ * streams the change queue. */
+struct Meta {
     uint32_t epoch = 0;
     uint64_t seq = 0;
     uint32_t uptime_s = 0;
@@ -141,15 +145,13 @@ struct Snapshot {
     uint32_t event_dropped = 0;
     uint64_t event_coalesced = 0;
     Totals   totals;
-
-    Entry entries[kSlots];
 };
 
 static_assert(sizeof(Address) <= 18, "Address is stored in every table slot");
 static_assert(sizeof(Entry) <= 80, "client table grew past its slot budget");
 static_assert(sizeof(Event) <= 128, "change event grew past its slot budget");
 static_assert(kSlots <= kEventSlots, "queue must hold at least one event per table slot");
-static_assert(sizeof(Snapshot) <= 24576, "snapshot double buffer is too large");
+static_assert(sizeof(Entry) * kSlots <= 80000, "hot table budget exceeded");
 
 /* HyperLogLog with five one-minute registers. The estimate is for the last
  * five minutes and is deliberately approximate; the hot table remains exact
@@ -233,10 +235,11 @@ public:
         reset(0);
     }
 
-    /* New boot / responder restart. Zero the table and publish an empty
-     * snapshot; the epoch lets a poller tell a restart from a quiet period. */
+    /* New boot / responder restart. Zero the table and queue; the epoch lets a
+     * poller tell a restart from a quiet period. */
     void reset(uint32_t epoch)
     {
+        lockTable();
         std::memset(static_cast<void *>(m_entries), 0, sizeof(m_entries));
         m_totals = {};
         m_seq = 0;
@@ -252,11 +255,7 @@ public:
         std::memset(static_cast<void *>(m_event_queue), 0, sizeof(m_event_queue));
         unlockEvents();
         m_hll.clear();
-
-        std::memset(static_cast<void *>(m_pub), 0, sizeof(m_pub));
-        Snapshot &s = m_pub[0];
-        s.epoch = epoch;
-        m_pub_index.store(0, std::memory_order_release);
+        unlockTable();
     }
 
     uint32_t epoch() const { return m_epoch; }
@@ -267,10 +266,12 @@ public:
         if (addr.family != 4 && addr.family != 6) {
             return;
         }
+        lockTable();
         bool    isNew   = false;
         Address evicted = {};
         Entry  *e       = findOrInsert(addr, nowS, isNew, evicted);
         if (e == nullptr) {
+            unlockTable();
             return;
         }
 
@@ -306,6 +307,7 @@ public:
         }
         m_hll.observe(addr, nowS);
         pushEvent(m_seq, *e, evicted.family != 0, evicted);
+        unlockTable();
     }
 
     /* Consumer cursor operation. `since` is the last sequence the caller has
@@ -350,49 +352,61 @@ public:
         return outCount;
     }
 
-    /* Called once a second by the responder. The newest complete snapshot is
-     * what HTTP reads; a reader holding the previous buffer is safe because
-     * the next publish writes the other one. */
-    void publish(uint32_t nowS)
+    /* Copy the used table entries into caller memory and fill the live
+     * metadata. The table lock makes the copy one consistent cut and blocks
+     * the responder for the memcpy only. The caller sorts and serialises after
+     * release. */
+    size_t readEntries(Entry *out, size_t max, uint32_t nowS, Meta &meta)
     {
-        const uint8_t next = static_cast<uint8_t>(1 - m_pub_index.load(std::memory_order_relaxed));
-        Snapshot &s = m_pub[next];
-        std::memset(static_cast<void *>(&s), 0, sizeof(s));
-        s.epoch = m_epoch;
-        s.seq = m_seq;
-        s.uptime_s = nowS;
-        s.distinct = m_hll.estimate(nowS);
-        s.evictions = m_evictions;
-        s.event_dropped = static_cast<uint32_t>(m_event_dropped);
-        s.event_coalesced = m_event_coalesced;
-        s.totals = m_totals;
-
+        lockTable();
+        meta.epoch = m_epoch;
+        meta.seq = m_seq;
+        meta.uptime_s = nowS;
+        meta.distinct = m_hll.estimate(nowS);
+        meta.evictions = m_evictions;
+        meta.totals = m_totals;
         uint32_t tracked = 0;
         uint32_t active = 0;
+        size_t   copied = 0;
         for (size_t i = 0; i < kSlots; ++i) {
             if (!m_entries[i].used) {
                 continue;
             }
-            s.entries[i] = m_entries[i];
             ++tracked;
             if (nowS >= m_entries[i].last_s && nowS - m_entries[i].last_s <= kWindowS) {
                 ++active;
             }
+            if (out != nullptr && copied < max) {
+                out[copied++] = m_entries[i];
+            }
         }
-        s.tracked = static_cast<uint16_t>(tracked);
-        s.active = static_cast<uint16_t>(active);
-        m_pub_index.store(next, std::memory_order_release);
+        meta.tracked = static_cast<uint16_t>(tracked);
+        meta.active = static_cast<uint16_t>(active);
+        unlockTable();
+
+        lockEvents();
+        meta.event_dropped = static_cast<uint32_t>(m_event_dropped);
+        meta.event_coalesced = m_event_coalesced;
+        unlockEvents();
+        return copied;
     }
 
-    const Snapshot *latest() const
+    void readMeta(uint32_t nowS, Meta &meta)
     {
-        return &m_pub[m_pub_index.load(std::memory_order_acquire)];
+        (void)readEntries(nullptr, 0, nowS, meta);
     }
 
     uint32_t evictions() const { return m_evictions; }
     uint64_t eventLastSeq() const { return m_event_last_seq; }
 
 private:
+    void lockTable()
+    {
+        while (m_table_lock.test_and_set(std::memory_order_acquire)) {
+        }
+    }
+    void unlockTable() { m_table_lock.clear(std::memory_order_release); }
+
     void lockEvents()
     {
         while (m_event_lock.test_and_set(std::memory_order_acquire)) {
@@ -463,13 +477,13 @@ private:
 
     Entry *findOrInsert(const Address &addr, uint32_t nowS, bool &isNew, Address &evicted)
     {
-        const size_t base = static_cast<size_t>(hashAddress(addr) & (kSlots - 1));
+        const size_t base = static_cast<size_t>(hashAddress(addr) % kSlots);
         size_t empty = kSlots;
         size_t victim = kSlots;
         uint32_t oldest = 0xFFFFFFFFu;
 
         for (size_t i = 0; i < kProbe; ++i) {
-            const size_t idx = (base + i) & (kSlots - 1);
+            const size_t idx = (base + i) % kSlots;
             Entry &e = m_entries[idx];
             if (!e.used) {
                 if (empty == kSlots) {
@@ -519,10 +533,9 @@ private:
     uint64_t    m_event_dropped_seq = 0;
     uint64_t    m_event_coalesced = 0;
     uint64_t    m_event_last_seq = 0;
+    std::atomic_flag m_table_lock = ATOMIC_FLAG_INIT;
     std::atomic_flag m_event_lock = ATOMIC_FLAG_INIT;
     DistinctHll m_hll;
-    Snapshot    m_pub[2] = {};
-    std::atomic<uint8_t> m_pub_index{0};
 };
 
 }  // namespace client_table

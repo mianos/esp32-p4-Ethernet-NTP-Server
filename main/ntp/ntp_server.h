@@ -70,10 +70,16 @@ public:
     /* Fast-path ring drops since boot. */
     uint32_t fastDrops() const { return m_fastDrops.load(std::memory_order_relaxed); }
 
-    /* Last published client table (bounded hot sources + approximate distinct
-     * count). The HTTP task reads this while the responder writes the other
-     * snapshot buffer; callers must not hold the pointer across a poll. */
-    const client_table::Snapshot *clientsSnapshot() const { return m_client_table.latest(); }
+    /* Live hot-table reads. The table lock makes the copy one cut. */
+    size_t clientsRead(client_table::Entry *out, size_t max, uint32_t nowS,
+                       client_table::Meta &meta)
+    {
+        return m_client_table.readEntries(out, max, nowS, meta);
+    }
+    void clientsMeta(uint32_t nowS, client_table::Meta &meta)
+    {
+        m_client_table.readMeta(nowS, meta);
+    }
 
     /* A page of sequenced table-change events. `since` is the consumer's
      * cursor and doubles as the acknowledgement that clears older events. */

@@ -650,7 +650,9 @@ class Poller:
                 await self._snapshot_mirror(observed)
                 return
             cursor = self.client_cursor or integer(self.clients.get("seq")) or 0
-            for _ in range(8):
+            # 64 events per page; 16 pages covers a full 1,000-entry table
+            # changed in one poll interval before falling back to a resync.
+            for _ in range(16):
                 try:
                     response = await self._get(f"/clients/events?since={cursor}")
                 except RuntimeError as exc:
