@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import os
 import socket
 import time
 from dataclasses import dataclass
@@ -28,7 +29,12 @@ except Exception:  # pragma: no cover - dependency is optional at runtime
 
 SUCCESS_TTL_S = 6 * 3600.0
 FAILURE_TTL_S = 10 * 60.0
-MAX_CACHE = 2048
+# The board hot table holds up to 8000 clients (client_table::kSlots), and a
+# public server can fill it. This cache must outsize the whole table. If it is
+# smaller, valid entries are evicted to make room for new lookups and are then
+# looked up again, so the network/ASN column flickers. Twice the table size by
+# default, so the live set always fits with headroom.
+MAX_CACHE = int(os.environ.get("ENRICH_CACHE", "16384"))
 MAX_CONCURRENT = 8
 
 

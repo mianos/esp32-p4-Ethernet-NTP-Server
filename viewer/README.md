@@ -176,6 +176,7 @@ poll dims a label instead of blanking the page.
 | `DB` | `viewer/samples.db` | SQLite history file |
 | `RETENTION_D` | `90` | days of samples kept |
 | `CLIENT_ENRICH` | `1` | set to `0` to skip ASN and PTR lookups |
+| `ENRICH_CACHE` | `16384` | addresses the enrichment cache holds; must exceed the board client table or rows flicker |
 | `CLIENT_IPS` | `full` | set to `masked` on a public page |
 | `CLIENT_TOP` | `40` | client rows sent to the main page |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |
@@ -188,4 +189,6 @@ poll dims a label instead of blanking the page.
 
 `setup.sh` installs `dnspython` with the other dependencies. It is only needed
 for ASN enrichment. Reverse DNS uses the system resolver. Both lookups cache
-successes for six hours and failures for ten minutes.
+successes for six hours and failures for ten minutes. The cache holds `ENRICH_CACHE`
+addresses, which must exceed the board client table. A smaller cache evicts live rows and
+re-looks them up, so the network columns flicker.
