@@ -160,6 +160,13 @@ its own 24 h / 7 d / 30 d buttons and refreshes every 60 s, because a query over
 window and replaces the literal the file carries, so a hand run and a browser
 run look at the same window.
 
+Every table on the page sorts by column. Click a heading, or focus it and press
+Enter. The first click orders worst-first, the second reverses it. Blanks sort
+last either way. Durations sort by real seconds rather than as text, and
+addresses numerically, so `10.99.0.1` does not land between `131.x` and `92.x`.
+The chosen order survives the next poll, because the renderers rebuild their
+rows every time and the sort state lives outside them.
+
 One row per source. It carries the totals, a queries-per-minute rate, the
 interval that rate implies, the poll interval the client declared and a
 `reasons` list. Reasons are faster than a floor, overrunning its own declared

@@ -95,6 +95,9 @@
   .flagblock.stale { opacity: .6; }
   .flagblock.stale .flaghead { color: var(--dim); }
   .flagblock.stale .sample { color: var(--dim); }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { color: var(--ink); }
+  th.sorted { color: var(--accent); }
   .muted { color: var(--faint); }
   .foot { color: var(--faint); font-size: 11px; margin-top: 12px; font-family: var(--mono); }
   .share { width: 64px; height: 5px; background: #232e37; border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-left: 6px; }
@@ -168,7 +171,7 @@
     <div class="panelhead"><h2>Top networks</h2></div>
     <div class="tablewrap">
       <table>
-        <thead><tr><th>ASN / organisation</th><th>Country</th><th class="num">Clients</th><th class="num">Queries</th><th></th></tr></thead>
+        <thead><tr><th>ASN / organisation</th><th>Country</th><th class="num">Clients</th><th class="num">Queries</th><th data-nosort></th></tr></thead>
         <tbody id="topasns"></tbody>
       </table>
     </div>
@@ -444,6 +447,7 @@ function renderTopClients(payload) {
     tr.appendChild(td(ago(row.last_seen_age_s)));
     tbody.appendChild(tr);
   }
+  applySort('topclients', -1);
 }
 
 function renderAsns(payload) {
@@ -474,6 +478,7 @@ function renderAsns(payload) {
     tr.appendChild(bar);
     tbody.appendChild(tr);
   }
+  applySort('topasns', -1);
 }
 
 const POLL_DISPLAY_MAX = 17; /* RFC 5905 MAXPOLL, about 36 hours */
@@ -629,6 +634,111 @@ function renderLive(payload) {
     tr.appendChild(td(ago(row.last_seen_age_s)));
     tbody.appendChild(tr);
   }
+  applySort('liveclients', -1);
+}
+
+/* Column sorting.
+
+   The renderers rebuild their rows on every poll, so the sort lives outside the
+   rows: state is keyed by the tbody and reapplied after each render, which
+   keeps a chosen order across refreshes instead of resetting it every 10 s.
+
+   Cells carry no sort key, so the value is read back out of the text. These
+   tables format numbers with fmt() and duration(), and the suffix is the only
+   place the unit survives, so "24.0s" and "1.5h" have to be parsed rather than
+   compared as strings. Addresses get their own comparison, because sorting
+   10.99.0.1 against 92.103.184.225 as text puts the LAN in the middle. */
+const SORT_STATE = new Map();
+const UNIT_S = { s: 1, m: 60, h: 3600, d: 86400 };
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+const IPV6 = /^[0-9a-f:]+:[0-9a-f:]*$/i;
+
+function isAddress(raw) {
+  return IPV4.test(raw) || IPV6.test(raw);
+}
+
+function addressKey(raw) {
+  if (IPV4.test(raw)) return { family: 4, groups: raw.split('.').map(Number) };
+  return { family: 6, groups: raw.toLowerCase().split(':').filter(Boolean).map((g) => parseInt(g, 16)) };
+}
+
+/* A cell's sortable value: a number, an address, text, or null when the cell is
+   a dash, which sorts last whichever way the column is ordered. */
+function sortKey(tr, index) {
+  const cell = tr.children[index];
+  if (!cell) return null;
+  const raw = (cell.textContent || '').trim();
+  if (!raw || raw === '—') return null;
+  // Addresses first: a dotted quad also matches a bare number pattern, and
+  // Number("10.99.0.1") is NaN, which poisons the whole comparison.
+  if (isAddress(raw)) return addressKey(raw);
+  const match = /^(-?[\d.]+)\s*(s|m|h|d)?(?:\s+ago)?$/.exec(raw);
+  if (match && Number.isFinite(Number(match[1]))) {
+    return Number(match[1]) * (UNIT_S[match[2] || ''] || 1);
+  }
+  return raw.toLowerCase();
+}
+
+function compareKeys(a, b) {
+  if (typeof a === 'number' || typeof b === 'number') return a - b;
+  if (a.family !== undefined && b.family !== undefined) {
+    if (a.family !== b.family) return a.family - b.family;
+    for (let i = 0; i < Math.min(a.groups.length, b.groups.length); i += 1) {
+      if (a.groups[i] !== b.groups[i]) return a.groups[i] - b.groups[i];
+    }
+    return a.groups.length - b.groups.length;
+  }
+  return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+function paintHeads(id) {
+  const state = SORT_STATE.get(id) || {};
+  const heads = Array.from($(id).closest('table').querySelectorAll('thead th'));
+  heads.forEach((th, index) => {
+    const on = state.index === index;
+    th.classList.toggle('sorted', on);
+    th.setAttribute('aria-sort', on ? (state.dir > 0 ? 'ascending' : 'descending') : 'none');
+    if (th.dataset.label === undefined) th.dataset.label = th.textContent.trim();
+    th.textContent = on ? `${th.dataset.label} ${state.dir > 0 ? '▲' : '▼'}` : th.dataset.label;
+  });
+}
+
+function applySort(id, index) {
+  const prev = SORT_STATE.get(id) || {};
+  const state = index < 0 ? prev : { index, dir: prev.index === index ? -prev.dir : -1 };
+  SORT_STATE.set(id, state);
+  paintHeads(id);
+  const rows = Array.from($(id).querySelectorAll('tr'));
+  if (state.index === undefined || rows.length < 2) return;
+  const scored = rows.map((tr) => ({ tr, key: sortKey(tr, state.index) }));
+  scored.sort((a, b) => {
+    if (a.key === null && b.key === null) return 0;
+    if (a.key === null) return 1;
+    if (b.key === null) return -1;
+    return compareKeys(a.key, b.key) * state.dir;
+  });
+  $(id).replaceChildren(...scored.map((item) => item.tr));
+}
+
+function initSorting(id) {
+  const tbody = $(id);
+  if (!tbody) return;
+  const heads = Array.from(tbody.closest('table').querySelectorAll('thead th'));
+  heads.forEach((th, index) => {
+    if (th.dataset.nosort !== undefined) return;
+    th.classList.add('sortable');
+    th.tabIndex = 0;
+    th.setAttribute('role', 'button');
+    th.title = 'sort this column';
+    const run = () => applySort(id, index);
+    th.addEventListener('click', run);
+    th.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      run();
+    });
+  });
+  paintHeads(id);
 }
 
 /* Bad actors are a query over the viewer's own 5-minute bins, not a reading of
@@ -701,6 +811,7 @@ function renderBad(payload) {
     tr.appendChild(td(row.last_t ? ago(Math.max(0, now - Number(row.last_t))) : '—'));
     tbody.appendChild(tr);
   }
+  applySort('badactors', -1);
 }
 
 async function loadBad() {
@@ -769,6 +880,8 @@ for (const button of document.querySelectorAll('#ranges [data-span]')) {
     load();
   });
 }
+
+for (const id of ('topclients topasns liveclients badactors').split(' ')) initSorting(id);
 
 load();
 loadBad();
