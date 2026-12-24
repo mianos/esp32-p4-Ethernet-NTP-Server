@@ -131,6 +131,10 @@ separate active malformed traffic from a lifetime count. A board reboot, which c
 new usage. A source that was evicted and came back is recognised by its
 counters going backwards.
 
+Each bin also keeps the fastest and slowest poll exponent the source declared
+in that window, which is what lets a query tell a one-minute poller from a
+one-hour one after the fact.
+
 The tables retain full source addresses and enrichment for
 `CLIENT_RETENTION_D` days. The page respects `CLIENT_IPS=masked` for display,
 but masking does not delete the stored address or the enrichment.
@@ -140,6 +144,27 @@ while the viewer polls it. The mirror follows all table entries through the
 change queue. A source that came and went entirely between two polls and never
 entered the table is visible only in the board's approximate distinct estimate
 and totals.
+
+## Finding bad actors
+
+`bad_actors.sql` is the query. It reads only `client_usage`, so it answers from
+the viewer's history and not from the bounded live table. `/api/bad-actors`
+runs the same file, so the endpoint and the command line cannot drift apart:
+
+    sqlite3 samples.db < viewer/bad_actors.sql
+    curl 'http://127.0.0.1:8765/api/bad-actors'
+
+One row per source. It carries the totals, a queries-per-minute rate, the
+interval that rate implies, the poll interval the client declared and a
+`reasons` list. Reasons are faster than a floor, overrunning its own declared
+poll, a malformed share, KOD or rate-limit replies, control requests, NTPv3,
+and a burst inside one bin. `severity` counts them, worst first. `poll_tag`
+labels the implied interval, so `about_60s` is the one-minute poller. The
+thresholds sit in the `params` CTE. They are judgement calls, not measurements.
+
+The declared poll exponents are written into `client_usage` and `client_state`.
+They used to be live-only, so a restart lost them and history could not say
+which client asked for a fast poll.
 
 ## Running as a service
 

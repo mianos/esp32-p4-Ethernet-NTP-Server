@@ -179,6 +179,16 @@ class Recorder:
             " PRIMARY KEY (bin, ip))"
         )
         self.db.execute("CREATE INDEX IF NOT EXISTS client_usage_ip ON client_usage(ip)")
+        # The client's own declared poll exponents, which say whether it asked
+        # for a response every 16 s or every hour. The board reports them and
+        # the live page uses them, but they were never written down, so a
+        # restart lost them and no query could ask history "who polls fast".
+        # Same reasoning as the receiver columns above: bring an old file up.
+        for table in ("client_usage", "client_state"):
+            have_columns = {row[1] for row in self.db.execute(f"PRAGMA table_info({table})")}
+            for column in ("poll_last", "poll_min", "poll_max"):
+                if column not in have_columns:
+                    self.db.execute(f"ALTER TABLE {table} ADD COLUMN {column} INTEGER")
         # The manager's current hot-table mirror. One row holds the latest full
         # snapshot so a viewer restart can show it before the first poll.
         self.db.execute(
@@ -340,6 +350,15 @@ class Recorder:
                     integer(row.get("v3")) or 0,
                     integer(row.get("v4")) or 0,
                 )
+                # Declared poll exponents, not counters: a source's poll is a
+                # setting it can change, so the bin keeps the fastest and slowest
+                # it declared rather than a delta. NULL stays NULL when the board
+                # did not report one.
+                polls = (
+                    integer(row.get("last_poll")),
+                    integer(row.get("poll_min")),
+                    integer(row.get("poll_max")),
+                )
                 first_s = integer(row.get("first_seen_s"))
                 last_s = integer(row.get("last_seen_s"))
                 if uptime > 0 and first_s is not None and last_s is not None:
@@ -362,15 +381,16 @@ class Recorder:
                 self.db.execute(
                     "INSERT INTO client_state"
                     " (ip, epoch, queries, answered, kod, limited, malformed, failed, control,"
-                    "  v3, v4, last_t)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+                    "  v3, v4, last_t, poll_last, poll_min, poll_max)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                     " ON CONFLICT(ip) DO UPDATE SET epoch = excluded.epoch,"
                     "  queries = excluded.queries, answered = excluded.answered,"
                     "  kod = excluded.kod, limited = excluded.limited,"
                     "  malformed = excluded.malformed, failed = excluded.failed,"
                     "  control = excluded.control, v3 = excluded.v3, v4 = excluded.v4,"
-                    "  last_t = excluded.last_t",
-                    (ip, epoch) + counts + (now,),
+                    "  last_t = excluded.last_t, poll_last = excluded.poll_last,"
+                    " poll_min = excluded.poll_min, poll_max = excluded.poll_max",
+                    (ip, epoch) + counts + (now,) + polls,
                 )
                 if not writes:
                     continue
@@ -380,8 +400,9 @@ class Recorder:
                     self.db.execute(
                         "INSERT INTO client_usage"
                         " (bin, ip, family, queries, answered, kod, limited, malformed, failed,"
-                        "  control, v3, v4, first_t, last_t, asn, as_name, prefix, country, ptr)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                        "  control, v3, v4, first_t, last_t, asn, as_name, prefix, country, ptr,"
+                        "  poll_last, poll_min, poll_max)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                         " ON CONFLICT(bin, ip) DO UPDATE SET"
                         "  family = excluded.family,"
                         "  queries = client_usage.queries + excluded.queries,"
@@ -399,10 +420,26 @@ class Recorder:
                         "  as_name = COALESCE(excluded.as_name, client_usage.as_name),"
                         "  prefix = COALESCE(excluded.prefix, client_usage.prefix),"
                         "  country = COALESCE(excluded.country, client_usage.country),"
-                        "  ptr = COALESCE(excluded.ptr, client_usage.ptr)",
+                        "  ptr = COALESCE(excluded.ptr, client_usage.ptr),"
+                        # A bin can collect writes from several spread rows and
+                        # from a source that changed its poll, so the bin keeps
+                        # the fastest and slowest exponent it declared. MIN and
+                        # MAX are the two-argument scalar forms, which return
+                        # NULL when either side is NULL, hence the explicit
+                        # COALESCE-first ordering.
+                        "  poll_last = excluded.poll_last,"
+                        "  poll_min = CASE"
+                        "    WHEN client_usage.poll_min IS NULL THEN excluded.poll_min"
+                        "    WHEN excluded.poll_min IS NULL THEN client_usage.poll_min"
+                        "    ELSE MIN(client_usage.poll_min, excluded.poll_min) END,"
+                        "  poll_max = CASE"
+                        "    WHEN client_usage.poll_max IS NULL THEN excluded.poll_max"
+                        "    WHEN excluded.poll_max IS NULL THEN client_usage.poll_max"
+                        "    ELSE MAX(client_usage.poll_max, excluded.poll_max) END",
                         (delta_bin, ip, family) + delta[:7] + delta[7:9]
                         + (first_t, last_t, origin.get("asn"), origin.get("as_name"),
-                           origin.get("prefix"), origin.get("country"), origin.get("ptr")),
+                           origin.get("prefix"), origin.get("country"), origin.get("ptr"))
+                        + polls,
                     )
             self.db.execute("COMMIT")
         except sqlite3.Error:
@@ -1794,6 +1831,36 @@ async def hot_table(top: int = 0) -> JSONResponse:
 async def client_usage(span: int = 86400) -> JSONResponse:
     payload = await asyncio.to_thread(build_client_usage, span)
     return JSONResponse(payload, headers={"cache-control": "no-store"})
+
+
+@app.get("/api/bad-actors")
+async def bad_actors(limit: int = 200) -> JSONResponse:
+    """The bad-actor query, run against the viewer's own client history.
+
+    The SQL lives in bad_actors.sql next to this file, so the same query can be
+    run by hand with sqlite3 on the box and the page cannot drift from it.
+    Nothing here contacts the board: the answer is what the history recorded.
+    """
+    def run() -> dict[str, Any]:
+        try:
+            with open(os.path.join(HERE, "bad_actors.sql"), encoding="utf-8") as handle:
+                sql = handle.read()
+        except OSError as exc:
+            return {"available": False, "error": str(exc)}
+        db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        try:
+            cursor = db.execute(sql)
+            names = [description[0] for description in cursor.description]
+            rows = [dict(zip(names, row)) for row in cursor.fetchall()]
+        except sqlite3.Error as exc:
+            return {"available": False, "error": str(exc)}
+        finally:
+            db.close()
+        if limit > 0:
+            rows = rows[:limit]
+        return {"available": True, "count": len(rows), "clients": rows}
+
+    return JSONResponse(await asyncio.to_thread(run), headers={"cache-control": "no-store"})
 
 
 @app.get("/api/long")
