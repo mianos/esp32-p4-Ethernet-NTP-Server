@@ -58,25 +58,30 @@ The full address stays in memory for enrichment and in `/clients`.
 ## Hot table mirror
 
 The viewer keeps a full mirror of the board's current 256-entry hot table in
-memory. The board publishes the complete table in its snapshot every second, so
-the manager does not replay deltas: a newer `seq` in the same `epoch` replaces
-the mirror, an older `seq` is ignored as stale, and a changed `epoch` clears and
-replaces it. The event ring at `/clients/events` is an optional catch-up stream
-for new sources and is not needed for the mirror.
+memory. Normal polling is incremental. The consumer sends the last sequence it
+applied, the device clears events up to that cursor and returns the next page of
+sequenced table changes. Each event carries the complete row after the update
+and, when an insertion evicted another source, that evicted address. The viewer
+upserts or removes rows in sequence order.
+
+The full table is fetched only on startup, after an epoch change or after a
+`gap`. The board's change queue holds 512 events. If the viewer falls behind
+farther than that, the response reports a gap and the viewer resynchronises with
+`/clients?top=0`. The same snapshot path is used for a box running older
+firmware that only has the old event endpoint.
 
 The main page shows the top `CLIENT_TOP` rows. The full mirror is available at
 `/api/clients` and `/api/hot-table`, and the `Hot table mirror` section on the
-`/clients` page shows every row. `/api/clients?top=40` returns a slice for
-callers that want one. The mirror metadata carries `epoch`, `seq`,
-`observed_at`, `age_s`, `stale`, `rows`, `restored` and `reset`.
+`/clients` page shows every row. `/api/clients?top=40` returns a slice. The
+mirror metadata carries `epoch`, `seq` (the applied cursor), `observed_at`,
+`age_s`, `stale`, `rows`, `restored` and `reset`.
 
 The latest full snapshot is persisted in the `client_mirror` table at most every
-`MIRROR_SAVE_S` seconds, and immediately after an epoch change. On viewer
-startup the saved mirror is restored before the first board poll, so a board
-outage or viewer restart still shows the last known table with its age marked
-stale. A source that is inserted and evicted between two polls is absent from
-the next mirror snapshot; this is a mirror of the current table, not a log of
-every source that ever entered it.
+`MIRROR_SAVE_S` seconds. On viewer startup the saved mirror is restored before
+the first poll, then the cursor is used to fetch only events since that point.
+A source inserted and evicted entirely while the viewer is disconnected is not
+in the next mirror unless its event survived the queue. This is a mirror of the
+current table, not a permanent inventory.
 
 ## Client usage page
 

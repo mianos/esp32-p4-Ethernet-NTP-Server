@@ -374,7 +374,7 @@ wrong methods get the same JSON shape.
 | GET | `/healthz` | uptime, clock, build, heap, link, addresses, clock source, servo, responder |
 | GET | `/metrics` | the same state as Prometheus text |
 | GET | `/clients` | bounded hot client table, totals and approximate distinct sources |
-| GET | `/clients/events` | newly seen client sources after a sequence number |
+| GET | `/clients/events` | sequenced hot-table change queue, with `since` as cursor and acknowledgement |
 | GET | `/config` | current settings |
 | POST | `/config` | apply any subset of the keys, persist, echo back |
 | POST | `/config/reset` | compiled-in defaults, keeping the unit's calibration |
@@ -1149,19 +1149,21 @@ approximate.
 Once a second the responder copies the table to the other snapshot buffer.
 `GET /clients?top=64` returns a consistent cut of that snapshot, plus `epoch`,
 `seq`, totals, tracked and active counts, evictions and the approximate
-distinct count. `top=0` returns the whole table. The viewer uses that for its
-hot-table mirror.
+distinct count. `top=0` returns the whole table. The snapshot is the bootstrap
+and resync path, not the normal poll.
+
+Every observation also appends one event to a 512-entry sequenced change queue.
+An event carries its `seq`, the complete row after the update and the address
+of any entry it evicted. `GET /clients/events?since=N` treats `N` as the last
+sequence the consumer processed. The device clears events at or below `N` and
+returns the next page with sequences, plus `first_seq`, `last_seq`, `next_seq`,
+`remaining`, `dropped` and `gap`. A normal viewer poll sends its cursor and
+applies the returned rows, so it does not fetch the whole table.
 
 `epoch` changes when the responder starts. `seq` climbs within an epoch on every
-observation. A reader that cannot take the hot table for a census should use
-`distinct` and the totals, not `tracked`.
-
-New table insertions also go into a 64-entry ring. `GET /clients/events?since=N`
-returns entries with `seq` greater than `N`, plus `event_oldest_seq`,
-`event_dropped` and a `gap` flag. A gap means the reader was away long enough
-that some new-source events were overwritten. It should refresh `/clients` and
-treat the event stream as sampled. The ring is optional for the viewer. The
-authoritative counts stay on the box.
+observation. If `gap` is true, if the epoch changed, or if there is no mirror
+yet, the consumer resyncs with `GET /clients?top=0`. A reader that cannot take
+the hot table for a census should use `distinct` and the totals, not `tracked`.
 
 The board reports addresses only. ASN, country, prefix and reverse DNS belong
 to the viewer, which caches them and looks them up without delaying a poll.
@@ -1369,8 +1371,10 @@ the main page, and persists the mirror in its SQLite file. `/api/clients` and
 `/api/hot-table` return the full mirror with `epoch`, `seq` and its age.
 
 The history lives in the viewer's SQLite file, not on the board. The board still
-keeps only its bounded RAM table and one-second snapshot. The viewer records
-summary samples every 30 seconds and per-source deltas in 5-minute bins.
+keeps only its bounded RAM table and one-second snapshot. Its change queue is
+bounded to 512 events, so a consumer that falls far behind sees a gap and
+resyncs from the snapshot. The viewer records summary samples every 30 seconds
+and per-source deltas in 5-minute bins.
 
 Where it runs as a service, `viewer/update.sh` and the units in
 `viewer/systemd/` keep it on the tip of `main`. A timer pulls every 15 minutes

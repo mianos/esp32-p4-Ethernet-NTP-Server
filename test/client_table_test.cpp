@@ -84,10 +84,25 @@ int main()
     check("totals", s->totals.requests == 7 && s->totals.answered == 2 && s->totals.kod == 1 &&
                         s->totals.limited == 1 && s->totals.malformed == 1 && s->totals.failed == 1 &&
                         s->totals.control == 1);
-    check("events count", s->event_total == 2 && s->event_dropped == 0 && s->event_last_seq == 3);
-    check("event oldest", s->event_oldest_seq == 1 && s->events[0].seq == 1 &&
-                              client_table::addressEqual(s->events[0].addr, a));
     check("distinct estimate", s->distinct >= 1 && s->distinct <= 4);
+
+    client_table::Event event[16];
+    client_table::EventMeta meta;
+    size_t got = table.eventsSince(0, event, 16, meta);
+    check("queue has every observation", got == 7 && meta.last_seq == 7 && meta.oldest_seq == 1 &&
+                                             !meta.gap && meta.remaining == 0);
+    check("first event carries full state", event[0].seq == 1 && event[0].entry.requests == 1 &&
+                                                event[0].entry.answered == 1 &&
+                                                event[0].entry.v4 == 1);
+    check("last event carries full state", event[6].seq == 7 && event[6].entry.control == 1 &&
+                                                event[6].entry.v3 == 1);
+    /* Acknowledging up to 3 clears those events and returns the rest. */
+    got = table.eventsSince(3, event, 16, meta);
+    check("ack clears through cursor", got == 4 && event[0].seq == 4 && meta.oldest_seq == 4 &&
+                                           meta.next_seq == 7 && !meta.gap);
+    got = table.eventsSince(7, event, 16, meta);
+    check("ack all leaves queue empty", got == 0 && meta.last_seq == 7 && meta.oldest_seq == 0 &&
+                                             !meta.gap);
 
     /* A reset must look like a new epoch, not a quiet table. */
     table.reset(0x87654321u);
@@ -104,9 +119,21 @@ int main()
     s = table.latest();
     check("table bounded", s->tracked <= client_table::kSlots && s->tracked > 0);
     check("evictions reported", s->evictions > 0);
-    check("events bounded", s->event_total == 600 && s->event_dropped > 0);
-    check("event ring oldest set", s->event_oldest_seq != 0);
     check("totals survive eviction", s->totals.requests == 600 && s->totals.answered == 600);
+    static client_table::Event queued[512];
+    got = table.eventsSince(0, queued, 512, meta);
+    check("queue bounded", got == 512 && meta.last_seq == 600 && meta.dropped == 88 &&
+                               meta.oldest_seq == 89 && meta.gap && meta.remaining == 0);
+    bool evictRecorded = false;
+    for (size_t i = 0; i < got; ++i) {
+        if (queued[i].has_evicted != 0 && queued[i].evicted.family == 4) {
+            evictRecorded = true;
+            break;
+        }
+    }
+    check("eviction named in event", evictRecorded);
+    got = table.eventsSince(600, queued, 512, meta);
+    check("queue clears after ack", got == 0 && meta.oldest_seq == 0 && meta.dropped == 88);
     check("hll grows", s->distinct > 300 && s->distinct < 900);
 
     /* A distinct set large enough for HLL to matter. */

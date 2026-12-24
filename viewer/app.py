@@ -457,6 +457,7 @@ class Poller:
     clients_error: str | None = "not polled yet"
     mirror_restored: bool = False
     mirror_reset: bool = False
+    client_cursor: int = 0
     last_mirror_save: float = 0.0
     enricher: Enricher = field(default_factory=lambda: Enricher(CLIENT_ENRICH))
 
@@ -533,16 +534,18 @@ class Poller:
         self.clients_error = None
         self.mirror_restored = True
         self.mirror_reset = False
+        self.client_cursor = integer(doc.get("seq")) or 0
         self.enricher.schedule([row.get("ip") for row in doc.get("clients", [])
                                 if isinstance(row, dict) and row.get("ip")])
 
-    def apply_mirror(self, doc: dict[str, Any], observed_at: float) -> bool:
+    def apply_mirror(self, doc: dict[str, Any], observed_at: float,
+                     force_reset: bool = False) -> bool:
         """Replace the mirror with one full hot-table snapshot.
 
-        The board's snapshot is a complete cut of the 256-entry table, so the
-        manager does not need to replay deltas: a newer snapshot replaces the
-        table, an epoch change clears it, and an older snapshot is ignored.
-        The event ring is a separate optional catch-up stream for new sources.
+        This is the bootstrap and resync path. Normal polling uses the
+        sequenced change queue, so the whole table is fetched only on startup,
+        an epoch change or an event gap. A newer snapshot replaces the table;
+        an older snapshot in the same epoch is ignored.
         """
         previous = self.clients if isinstance(self.clients, dict) else None
         epoch = text(doc.get("epoch"))
@@ -552,7 +555,8 @@ class Poller:
         if (previous is not None and previous_epoch == epoch and
                 previous_seq is not None and seq is not None and seq < previous_seq):
             return False
-        self.mirror_reset = previous is None or previous_epoch != epoch
+        self.mirror_reset = force_reset or previous is None or previous_epoch != epoch
+        self.client_cursor = integer(doc.get("seq")) or 0
         self.clients = doc
         self.clients_last_ok = observed_at
         self.clients_error = None
@@ -565,12 +569,104 @@ class Poller:
             self.last_mirror_save = observed_at
         return True
 
-    async def _get_clients(self) -> tuple[dict[str, Any] | None, str | None]:
-        """Optional endpoint: a box without /clients still polls everything else."""
+    def apply_events(self, response: dict[str, Any], observed_at: float) -> bool:
+        """Apply one page of sequenced table changes to the mirror.
+
+        The response carries a complete row for each changed source, so an
+        upsert replaces that row and replaying it is safe. An old source named
+        in `evicted` is removed first. Event order is the sequence order.
+        """
+        previous = self.clients if isinstance(self.clients, dict) else None
+        if previous is None:
+            return False
+        epoch = text(response.get("epoch"))
+        if epoch is None or text(previous.get("epoch")) != epoch:
+            return False
+        if response.get("gap"):
+            return False
+        rows: dict[str, dict[str, Any]] = {}
+        for row in previous.get("clients", []):
+            if isinstance(row, dict):
+                ip = text(row.get("ip"))
+                if ip:
+                    rows[ip] = row
+        for event in response.get("events") or []:
+            if not isinstance(event, dict):
+                continue
+            evicted = text(event.get("evicted"))
+            if evicted:
+                rows.pop(evicted, None)
+            client = event.get("client")
+            if isinstance(client, dict):
+                ip = text(client.get("ip"))
+                if ip:
+                    rows[ip] = client
+        next_seq = integer(response.get("next_seq"))
+        if next_seq is None:
+            next_seq = self.client_cursor
+        doc = dict(previous)
+        doc["clients"] = list(rows.values())
+        for key in ("epoch", "uptime_s", "window_s", "table_slots", "tracked", "active",
+                    "distinct", "evictions", "totals"):
+            if key in response:
+                doc[key] = response[key]
+        doc["seq"] = next_seq
+        self.clients = doc
+        self.client_cursor = next_seq
+        self.clients_last_ok = observed_at
+        self.clients_error = None
+        self.mirror_restored = False
+        self.enricher.schedule([row.get("ip") for row in doc.get("clients", [])
+                                if isinstance(row, dict) and row.get("ip")])
+        self.recorder.record_clients(doc, self.enricher)
+        if observed_at - self.last_mirror_save >= MIRROR_SAVE_S:
+            self.recorder.save_mirror(doc, observed_at)
+            self.last_mirror_save = observed_at
+        return True
+
+    async def _snapshot_mirror(self, observed_at: float, force_reset: bool = False) -> None:
+        doc = await self._get("/clients?top=0")
+        self.apply_mirror(doc, observed_at, force_reset=force_reset)
+
+    async def _sync_clients(self) -> None:
+        """Keep the mirror current with sequenced events, not full fetches.
+
+        Normal polling sends the last applied sequence and receives the next
+        page of changes. The whole table is fetched only when there is no
+        mirror yet, the box rebooted (epoch changed), the queue reports a gap,
+        or an older box has no /clients/events endpoint.
+        """
+        observed = time.time()
         try:
-            return await self._get("/clients?top=0"), None
+            if self.clients is None:
+                await self._snapshot_mirror(observed)
+                return
+            cursor = self.client_cursor or integer(self.clients.get("seq")) or 0
+            for _ in range(8):
+                try:
+                    response = await self._get(f"/clients/events?since={cursor}")
+                except RuntimeError as exc:
+                    if "/clients/events" in str(exc) and "404" in str(exc):
+                        await self._snapshot_mirror(observed, force_reset=True)
+                        return
+                    raise
+                epoch = text(response.get("epoch"))
+                mirror_epoch = text(self.clients.get("epoch"))
+                # next_seq identifies the sequenced change-queue format. An
+                # older firmware had only the new-source ring; fall back to the
+                # snapshot path until it is flashed.
+                if (response.get("gap") or "next_seq" not in response or
+                        epoch is None or epoch != mirror_epoch):
+                    await self._snapshot_mirror(observed, force_reset=True)
+                    return
+                if not self.apply_events(response, observed):
+                    await self._snapshot_mirror(observed, force_reset=True)
+                    return
+                cursor = self.client_cursor
+                if (integer(response.get("remaining")) or 0) <= 0:
+                    break
         except RuntimeError as exc:
-            return None, str(exc)
+            self.clients_error = str(exc)
 
     async def once(self) -> None:
         self.polls += 1
@@ -578,9 +674,9 @@ class Poller:
         try:
             # Concurrent: the three are independent, and the box's httpd has a
             # single worker, so serialising them only adds latency.
-            health, info, sats, (clients_doc, clients_err) = await asyncio.gather(
+            health, info, sats, _ = await asyncio.gather(
                 self._get("/healthz"), self._get("/gps/info"), self._get("/gps/sats"),
-                self._get_clients(),
+                self._sync_clients(),
             )
             await self.drain(health)
         except RuntimeError as exc:
@@ -596,10 +692,6 @@ class Poller:
         self.consecutive_failures = 0
         self.error = None
         self.last_ok = time.time()
-        if clients_doc is not None:
-            self.apply_mirror(clients_doc, self.last_ok)
-        else:
-            self.clients_error = clients_err
         self.doc = {"health": health, "info": info, "sats": sats}
         self.history.append(
             {

@@ -79,6 +79,18 @@ std::string clientAddressText(const client_table::Address &addr)
     return text;
 }
 
+std::string clientRowJson(const client_table::Entry &e, uint32_t uptimeMinute)
+{
+    const uint32_t perMinute = e.minute == uptimeMinute ? e.minute_requests : 0;
+    return std::format(
+        "{{\"ip\":\"{}\",\"family\":{},\"requests\":{},\"answered\":{},\"kod\":{},"
+        "\"limited\":{},\"malformed\":{},\"failed\":{},\"control\":{},\"v3\":{},\"v4\":{},"
+        "\"per_minute\":{},\"last_poll\":{},\"first_seen_s\":{},\"last_seen_s\":{}}}",
+        clientAddressText(e.addr), static_cast<unsigned>(e.addr.family), e.requests, e.answered,
+        e.kod, e.limited, e.malformed, e.failed, e.control, e.v3, e.v4, perMinute,
+        static_cast<unsigned>(e.last_poll), e.first_s, e.last_s);
+}
+
 const char *resetReasonText()
 {
     switch (esp_reset_reason()) {
@@ -954,14 +966,7 @@ esp_err_t NtpWebServer::clients_get_handler(httpd_req_t *req)
         if (i != 0) {
             body += ',';
         }
-        const uint32_t perMinute = e.minute == minute ? e.minute_requests : 0;
-        body += std::format(
-            "{{\"ip\":\"{}\",\"family\":{},\"requests\":{},\"answered\":{},\"kod\":{},"
-            "\"limited\":{},\"malformed\":{},\"failed\":{},\"control\":{},\"v3\":{},\"v4\":{},"
-            "\"per_minute\":{},\"last_poll\":{},\"first_seen_s\":{},\"last_seen_s\":{}}}",
-            clientAddressText(e.addr), static_cast<unsigned>(e.addr.family), e.requests, e.answered,
-            e.kod, e.limited, e.malformed, e.failed, e.control, e.v3, e.v4, perMinute,
-            static_cast<unsigned>(e.last_poll), e.first_s, e.last_s);
+        body += clientRowJson(e, minute);
     }
     body += "]}";
 
@@ -972,6 +977,7 @@ esp_err_t NtpWebServer::clients_get_handler(httpd_req_t *req)
 
 esp_err_t NtpWebServer::clients_events_get_handler(httpd_req_t *req)
 {
+    static client_table::Event s_events[64];
     const client_table::Snapshot *snap = NtpServer::instance().clientsSnapshot();
     if (snap == nullptr) {
         return sendJsonError(req, 503, "client table not available");
@@ -988,40 +994,39 @@ esp_err_t NtpWebServer::clients_events_get_handler(httpd_req_t *req)
         }
     }
 
-    const uint32_t inRing = snap->event_total < client_table::kEventSlots
-                                ? snap->event_total
-                                : static_cast<uint32_t>(client_table::kEventSlots);
-    const uint32_t start = (snap->event_total - inRing) % client_table::kEventSlots;
-    bool           gap = false;
-    if (since > 0 && since > snap->seq) {
-        gap = true;
-    }
-    if (since > 0 && snap->event_oldest_seq > 0 && since + 1 < snap->event_oldest_seq) {
-        gap = true;
-    }
+    client_table::EventMeta meta;
+    const size_t got = NtpServer::instance().clientsEvents(
+        since, s_events, sizeof(s_events) / sizeof(s_events[0]), meta);
 
     std::string body;
-    std::string events;
-    unsigned    n = 0;
-    for (uint32_t i = 0; i < inRing; ++i) {
-        const client_table::NewClient &e = snap->events[(start + i) % client_table::kEventSlots];
-        if (e.seq == 0 || e.seq <= since) {
-            continue;
-        }
-        if (n++ != 0) {
-            events += ',';
-        }
-        events += std::format(
-            "{{\"seq\":{},\"ip\":\"{}\",\"family\":{},\"first_seen_s\":{}}}", e.seq,
-            clientAddressText(e.addr), static_cast<unsigned>(e.addr.family), e.seen_s);
-    }
-
-    body = std::format(
+    body.reserve(384 + got * 220);
+    body += std::format(
         "{{\"epoch\":\"{:08x}\",\"seq\":{},\"uptime_s\":{},\"since\":{},"
-        "\"events_total\":{},\"event_dropped\":{},\"event_last_seq\":{},"
-        "\"event_oldest_seq\":{},\"gap\":{},\"events\":[{}]}}",
-        snap->epoch, snap->seq, snap->uptime_s, since, snap->event_total, snap->event_dropped,
-        snap->event_last_seq, snap->event_oldest_seq, gap, events);
+        "\"first_seq\":{},\"last_seq\":{},\"next_seq\":{},\"dropped\":{},"
+        "\"remaining\":{},\"gap\":{},\"window_s\":{},\"table_slots\":{},"
+        "\"tracked\":{},\"active\":{},\"distinct\":{},\"evictions\":{},"
+        "\"totals\":{{\"requests\":{},\"answered\":{},\"kod\":{},\"limited\":{},"
+        "\"malformed\":{},\"failed\":{},\"control\":{}}},\"events\":[",
+        snap->epoch, snap->seq, snap->uptime_s, since, meta.oldest_seq, meta.last_seq,
+        meta.next_seq, meta.dropped, meta.remaining, meta.gap, client_table::kWindowS,
+        static_cast<unsigned>(client_table::kSlots), snap->tracked, snap->active, snap->distinct,
+        snap->evictions, snap->totals.requests, snap->totals.answered, snap->totals.kod,
+        snap->totals.limited, snap->totals.malformed, snap->totals.failed, snap->totals.control);
+    const uint32_t minute = snap->uptime_s / 60;
+    for (size_t i = 0; i < got; ++i) {
+        const client_table::Event &event = s_events[i];
+        if (i != 0) {
+            body += ',';
+        }
+        body += std::format("{{\"seq\":{}", event.seq);
+        if (event.has_evicted != 0) {
+            body += std::format(",\"evicted\":\"{}\"", clientAddressText(event.evicted));
+        }
+        body += ",\"client\":";
+        body += clientRowJson(event.entry, minute);
+        body += '}';
+    }
+    body += "]}";
 
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");

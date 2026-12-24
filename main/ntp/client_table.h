@@ -23,7 +23,7 @@ namespace client_table {
 constexpr size_t   kSlots       = 256;
 constexpr size_t   kProbe       = 4;   /* linear probes before evicting LRU */
 constexpr uint32_t kWindowS     = 300; /* current/recent window */
-constexpr size_t   kEventSlots  = 64;
+constexpr size_t   kEventSlots  = 512; /* sequenced change queue */
 constexpr size_t   kHllRegisters = 256;
 constexpr size_t   kHllBins     = 5;   /* one-minute bins; union of last five */
 
@@ -107,10 +107,24 @@ struct Totals {
     uint32_t control = 0;
 };
 
-struct NewClient {
+/* One observation, carrying the complete entry state after it. The consumer
+ * replaces its copy of this source, so replaying an event is idempotent. If
+ * the observation evicted another source to make room, that source is named
+ * here and is removed before the upsert is applied. */
+struct Event {
     uint64_t seq = 0;
-    Address  addr;
-    uint32_t seen_s = 0;
+    uint8_t  has_evicted = 0;
+    Address  evicted;
+    Entry    entry;
+};
+
+struct EventMeta {
+    uint64_t oldest_seq = 0;
+    uint64_t last_seq = 0;
+    uint64_t next_seq = 0;
+    uint32_t dropped = 0;
+    uint32_t remaining = 0;
+    bool     gap = false;
 };
 
 struct Snapshot {
@@ -121,18 +135,15 @@ struct Snapshot {
     uint16_t active = 0;
     uint32_t distinct = 0;
     uint32_t evictions = 0;
-    Totals   totals;
-    uint32_t event_total = 0;
     uint32_t event_dropped = 0;
-    uint64_t event_last_seq = 0;
-    uint64_t event_oldest_seq = 0;
+    Totals   totals;
 
-    Entry     entries[kSlots];
-    NewClient events[kEventSlots];
+    Entry entries[kSlots];
 };
 
 static_assert(sizeof(Address) <= 18, "Address is stored in every table slot");
 static_assert(sizeof(Entry) <= 80, "client table grew past its slot budget");
+static_assert(sizeof(Event) <= 112, "change event grew past its slot budget");
 static_assert(sizeof(Snapshot) <= 24576, "snapshot double buffer is too large");
 
 /* HyperLogLog with five one-minute registers. The estimate is for the last
@@ -226,11 +237,13 @@ public:
         m_seq = 0;
         m_epoch = epoch;
         m_evictions = 0;
+        lockEvents();
         m_event_head = 0;
-        m_event_total = 0;
+        m_event_count = 0;
         m_event_dropped = 0;
         m_event_last_seq = 0;
-        std::memset(static_cast<void *>(m_events), 0, sizeof(m_events));
+        std::memset(static_cast<void *>(m_event_queue), 0, sizeof(m_event_queue));
+        unlockEvents();
         m_hll.clear();
 
         std::memset(static_cast<void *>(m_pub), 0, sizeof(m_pub));
@@ -247,23 +260,14 @@ public:
         if (addr.family != 4 && addr.family != 6) {
             return;
         }
-        bool  isNew = false;
-        Entry *e = findOrInsert(addr, nowS, isNew);
+        bool    isNew   = false;
+        Address evicted = {};
+        Entry  *e       = findOrInsert(addr, nowS, isNew, evicted);
         if (e == nullptr) {
             return;
         }
 
         ++m_seq;
-        if (isNew) {
-            m_events[m_event_head % kEventSlots] = NewClient{m_seq, addr, nowS};
-            ++m_event_head;
-            ++m_event_total;
-            if (m_event_total > kEventSlots) {
-                ++m_event_dropped;
-            }
-            m_event_last_seq = m_seq;
-        }
-
         e->last_s = nowS;
         if (e->requests == 0) {
             e->first_s = nowS;
@@ -294,6 +298,58 @@ public:
         case Outcome::Control:   ++e->control;   ++m_totals.control;   break;
         }
         m_hll.observe(addr, nowS);
+        pushEvent(m_seq, *e, evicted.family != 0, evicted);
+    }
+
+    /* Consumer cursor operation. `since` is the last sequence the caller has
+     * processed: events at or below it are cleared, then the next page of
+     * events is copied out with their sequences. The copy is done before the
+     * queue lock is released, so the caller may serialise it at leisure. */
+    size_t eventsSince(uint64_t since, Event *out, size_t max, EventMeta &meta)
+    {
+        if (out == nullptr || max == 0) {
+            meta = {};
+            return 0;
+        }
+        lockEvents();
+        const uint64_t latest = m_event_last_seq;
+
+        /* The consumer's cursor is the acknowledgement. Reuse those slots. */
+        while (m_event_count > 0 && m_event_queue[m_event_head].seq <= since) {
+            m_event_head = (m_event_head + 1) % kEventSlots;
+            --m_event_count;
+        }
+        const uint64_t oldest = m_event_count > 0 ? m_event_queue[m_event_head].seq : 0;
+
+        meta.oldest_seq = oldest;
+        meta.last_seq = latest;
+        meta.dropped = static_cast<uint32_t>(m_event_dropped);
+        meta.gap = (latest == 0 && since != 0) || since > latest ||
+                   (oldest != 0 && since + 1 < oldest) ||
+                   (oldest == 0 && latest > since);
+
+        size_t copied = 0;
+        while (copied < max && copied < m_event_count) {
+            const Event &event = m_event_queue[(m_event_head + copied) % kEventSlots];
+            if (event.seq <= since) {
+                ++copied;
+                continue;
+            }
+            out[copied] = event;
+            ++copied;
+        }
+        /* The loop above skips any already-acked prefix that remained because
+         * a previous request asked for a smaller since; that is fine. */
+        size_t outCount = 0;
+        for (size_t i = 0; i < copied; ++i) {
+            if (out[i].seq > since) {
+                out[outCount++] = out[i];
+            }
+        }
+        meta.remaining = m_event_count > outCount ? static_cast<uint32_t>(m_event_count - outCount) : 0;
+        meta.next_seq = outCount > 0 ? out[outCount - 1].seq : since;
+        unlockEvents();
+        return outCount;
     }
 
     /* Called once a second by the responder. The newest complete snapshot is
@@ -309,10 +365,8 @@ public:
         s.uptime_s = nowS;
         s.distinct = m_hll.estimate(nowS);
         s.evictions = m_evictions;
+        s.event_dropped = static_cast<uint32_t>(m_event_dropped);
         s.totals = m_totals;
-        s.event_total = m_event_total;
-        s.event_dropped = m_event_dropped;
-        s.event_last_seq = m_event_last_seq;
 
         uint32_t tracked = 0;
         uint32_t active = 0;
@@ -328,15 +382,6 @@ public:
         }
         s.tracked = static_cast<uint16_t>(tracked);
         s.active = static_cast<uint16_t>(active);
-
-        const uint32_t inRing = m_event_total < kEventSlots ? m_event_total : kEventSlots;
-        for (size_t i = 0; i < kEventSlots; ++i) {
-            s.events[i] = m_events[i];
-        }
-        if (inRing > 0) {
-            const uint32_t oldest = (m_event_total - inRing) % kEventSlots;
-            s.event_oldest_seq = m_events[oldest].seq;
-        }
         m_pub_index.store(next, std::memory_order_release);
     }
 
@@ -349,7 +394,33 @@ public:
     uint64_t eventLastSeq() const { return m_event_last_seq; }
 
 private:
-    Entry *findOrInsert(const Address &addr, uint32_t nowS, bool &isNew)
+    void lockEvents()
+    {
+        while (m_event_lock.test_and_set(std::memory_order_acquire)) {
+        }
+    }
+    void unlockEvents() { m_event_lock.clear(std::memory_order_release); }
+
+    void pushEvent(uint64_t seq, const Entry &entry, bool hasEvicted, const Address &evicted)
+    {
+        lockEvents();
+        if (m_event_count == kEventSlots) {
+            m_event_head = (m_event_head + 1) % kEventSlots;
+            --m_event_count;
+            ++m_event_dropped;
+        }
+        Event event = {};
+        event.seq = seq;
+        event.has_evicted = hasEvicted ? 1 : 0;
+        event.evicted = evicted;
+        event.entry = entry;
+        m_event_queue[(m_event_head + m_event_count) % kEventSlots] = event;
+        ++m_event_count;
+        m_event_last_seq = seq;
+        unlockEvents();
+    }
+
+    Entry *findOrInsert(const Address &addr, uint32_t nowS, bool &isNew, Address &evicted)
     {
         const size_t base = static_cast<size_t>(hashAddress(addr) & (kSlots - 1));
         size_t empty = kSlots;
@@ -381,6 +452,7 @@ private:
                 return nullptr;
             }
             idx = victim;
+            evicted = m_entries[idx].addr;
             ++m_evictions;
         }
         Entry &e = m_entries[idx];
@@ -399,11 +471,12 @@ private:
     uint64_t    m_seq = 0;
     uint32_t    m_epoch = 0;
     uint32_t    m_evictions = 0;
-    NewClient   m_events[kEventSlots] = {};
+    Event       m_event_queue[kEventSlots] = {};
     uint32_t    m_event_head = 0;
-    uint32_t    m_event_total = 0;
-    uint32_t    m_event_dropped = 0;
+    uint32_t    m_event_count = 0;
+    uint64_t    m_event_dropped = 0;
     uint64_t    m_event_last_seq = 0;
+    std::atomic_flag m_event_lock = ATOMIC_FLAG_INIT;
     DistinctHll m_hll;
     Snapshot    m_pub[2] = {};
     std::atomic<uint8_t> m_pub_index{0};

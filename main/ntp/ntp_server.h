@@ -75,6 +75,14 @@ public:
      * snapshot buffer; callers must not hold the pointer across a poll. */
     const client_table::Snapshot *clientsSnapshot() const { return m_client_table.latest(); }
 
+    /* A page of sequenced table-change events. `since` is the consumer's
+     * cursor and doubles as the acknowledgement that clears older events. */
+    size_t clientsEvents(uint64_t since, client_table::Event *out, size_t max,
+                         client_table::EventMeta &meta)
+    {
+        return m_client_table.eventsSince(since, out, max, meta);
+    }
+
     /* Counters for /healthz. `requests` is every datagram that arrived, so it
      * is answered + kod + dropped + mode 6, and it can differ from `answered`. */
     uint32_t requests() const { return m_requests.load(std::memory_order_relaxed); }
