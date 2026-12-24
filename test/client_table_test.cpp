@@ -183,6 +183,10 @@ int main()
                                          pollEntries[0].last_poll == 5 &&
                                          pollEntries[0].v4 == 3 && pollEntries[0].v3 == 1 &&
                                          pollEntries[0].peak_minute == 5);
+        /* The block boundary drops the old peak; minute 15 starts block 3. */
+        pollTable.observe(c, client_table::Outcome::Answered, 4, 5, 900);
+        const size_t pn2 = pollTable.readEntries(pollEntries, 4, 950, pollMeta);
+        check("peak resets in next block", pn2 == 1 && pollEntries[0].peak_minute == 1);
     }
 
     std::printf("%d checks, %d failed\n", checks, failed);

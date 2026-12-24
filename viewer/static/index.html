@@ -419,13 +419,20 @@ function ago(seconds) {
   return `${duration(seconds)} ago`;
 }
 
+const POLL_DISPLAY_MAX = 17; /* RFC 5905 MAXPOLL, about 36 hours */
+
+function pollSeconds(poll) {
+  if (poll == null) return null;
+  return poll <= POLL_DISPLAY_MAX ? `${Math.pow(2, poll)}s` : `2^${poll}s`;
+}
+
 function pollText(row) {
   if (row.poll_min == null) return '—';
-  const lo = Math.pow(2, row.poll_min);
-  const hi = Math.pow(2, row.poll_max == null ? row.poll_min : row.poll_max);
-  if (lo === hi) return `${lo}s`;
-  const last = row.last_poll == null ? null : Math.pow(2, row.last_poll);
-  return last == null ? `${lo}–${hi}s` : `${lo}–${hi}s (last ${last}s)`;
+  const lo = pollSeconds(row.poll_min);
+  const hi = pollSeconds(row.poll_max == null ? row.poll_min : row.poll_max);
+  if (lo === hi) return lo;
+  const last = pollSeconds(row.last_poll);
+  return last == null ? `${lo}–${hi}` : `${lo}–${hi} (last ${last})`;
 }
 
 function qpmText(row) {
@@ -518,9 +525,10 @@ function renderClients(body) {
     if (row.kod) bits.push(`${row.kod} KoD`);
     if (row.limited) bits.push(`${row.limited} limited`);
     if (row.malformed) bits.push(`${row.malformed} malformed`);
+    if (row.failed) bits.push(`${row.failed} failed`);
     if (row.control) bits.push(`${row.control} ctl`);
     outcome.textContent = bits.length ? bits.join(' · ') : '—';
-    if (row.limited || row.malformed) outcome.className = 'bad';
+    if (row.limited || row.malformed || row.failed) outcome.className = 'bad';
     tr.appendChild(outcome);
 
     const seen = document.createElement('td');

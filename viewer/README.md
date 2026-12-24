@@ -34,7 +34,9 @@ entries, cumulative outcomes and evictions. Each row adds the announcing ASN,
 country and prefix, plus reverse DNS, beside the address and its NTP outcome
 counts. The row shows the poll exponent range and the last exponent. It shows a
 rolling 15-minute queries-per-minute rate and behaviour flags for faults and
-fast or bursty polling.
+fast or bursty polling. The fast flag compares the rate with what the client's
+own fastest poll exponent allows. A legitimate 16-second or 32-second poll is
+not flagged.
 
 Enrichment is optional and cached per address. It uses Team Cymru's DNS origin
 service and a reverse lookup. Without `dnspython` or without network access the
@@ -106,10 +108,11 @@ The page reads `/api/client-usage`, which is built from the viewer's own
 history. Every `CLIENT_RECORD_S` seconds the viewer writes a cumulative summary
 row to `client_samples` and compares each live source with `client_state`.
 Only the increase is added to the current 5-minute `client_usage` bin. A new
-source starts at its first seen count. A board reboot, which changes the
-`epoch`, is kept as new usage, and a source that was evicted and came back is
-recognised by its counters going backwards. This avoids turning a long-lived
-client into a fake burst after a viewer restart.
+source's counts are spread across the bins its first and last seen uptime
+cover. That keeps a short burst in the history and stops a long-lived source
+becoming a fake burst. A board reboot, which changes the `epoch`, is kept as
+new usage. A source that was evicted and came back is recognised by its
+counters going backwards.
 
 The tables retain full source addresses and enrichment for
 `CLIENT_RETENTION_D` days. The page respects `CLIENT_IPS=masked` for display,
@@ -160,9 +163,9 @@ poll dims a label instead of blanking the page.
 | `CLIENT_TOP` | `40` | client rows sent to the main page |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |
 | `CLIENT_RETENTION_D` | `30` | days of client summary and usage history |
-| `CLIENT_QPM_WINDOW_S` | `900` | rolling rate window for the live client table |
-| `CLIENT_FAST_QPM` | `1.5` | queries per minute above which a client is flagged fast |
-| `CLIENT_BURST_PEAK` | `8` | busiest-minute requests at which a client is flagged burst |
+| `CLIENT_QPM_WINDOW_S` | `900` | rolling rate window, aligned to 5-minute bins (15–20 min) |
+| `CLIENT_FAST_QPM` | `1.5` | floor queries per minute for the fast flag when no poll exponent explains the rate |
+| `CLIENT_BURST_PEAK` | `8` | busiest minute in the current five-minute block for the burst flag |
 | `MIRROR_SAVE_S` | `30` | seconds between persisted full mirror saves |
 
 `setup.sh` installs `dnspython` with the other dependencies. It is only needed

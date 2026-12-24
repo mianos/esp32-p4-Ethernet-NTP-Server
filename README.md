@@ -1148,8 +1148,8 @@ allocation, no flash write and no per-request log line.
 The table is a hot set, not a census. An entry holds the source address and
 first and last seen uptime. It also carries query and outcome counts and NTP
 versions. Each entry keeps the smallest and largest poll exponent seen in
-valid requests. It records the last poll exponent, the busiest minute's request
-count and requests in the current minute.
+valid requests. It records the last poll exponent, requests in the current
+minute and the busiest minute in the current five-minute block.
 
 When the table is full, the least recently seen probe is evicted. A small HyperLogLog
 over five one-minute bins estimates distinct sources when eviction makes the

@@ -62,7 +62,12 @@ CLIENT_USAGE_SPANS = {3600: 60, 21600: 180, 86400: 300, 604800: 1800}
 # (which resets every minute and is 0 for most of it).
 CLIENT_QPM_WINDOW_S = int(os.environ.get("CLIENT_QPM_WINDOW_S", "900"))
 CLIENT_FAST_QPM = float(os.environ.get("CLIENT_FAST_QPM", "1.5"))
+# Headroom over the rate a client's own poll exponent explains. A poll of 4
+# asks for 16 s, or 3.75 queries/min, and is legitimate traffic.
+CLIENT_FAST_MARGIN = 1.25
 CLIENT_BURST_PEAK = int(os.environ.get("CLIENT_BURST_PEAK", "8"))
+# Cap on bins written when a first-seen source is spread over its life.
+CLIENT_FIRST_SPREAD_BINS = 24
 QPM_CACHE_S = 10.0
 HISTORY_S = 300  # seconds of sparkline, ~150 samples at the default interval
 RECENT_S = 300  # window over which a cumulative fault counter is judged
@@ -271,10 +276,12 @@ class Recorder:
 
         Every CLIENT_RECORD_S this compares each source with its last known
         cumulative counts and adds only the delta to the current 5-minute bin.
-        A new source, an evicted-and-reappeared source, or a board reboot makes
-        the counters jump backwards; that jump is treated as the new baseline
-        rather than as a negative delta. The summary row keeps cumulative totals
-        so the page can draw queries per bucket by differencing them.
+        A new source, an evicted-and-reappeared source or a board reboot has
+        counts covering the entry's whole life. Those are spread over its
+        first_seen_s to last_seen_s span. A short burst is still counted, and
+        a long-lived source does not look like a burst. The summary row keeps
+        cumulative totals so the page can draw queries per bucket by
+        differencing them.
         """
         if self.db is None or not isinstance(clients, dict):
             return
@@ -285,6 +292,7 @@ class Recorder:
         epoch = str(clients.get("epoch") or "")
         bin_t = int(now // CLIENT_USAGE_BIN_S * CLIENT_USAGE_BIN_S)
         rows = clients.get("clients") or []
+        uptime = integer(clients.get("uptime_s")) or 0
         totals = clients.get("totals") if isinstance(clients.get("totals"), dict) else {}
         try:
             self.db.execute("BEGIN")
@@ -324,20 +332,25 @@ class Recorder:
                     integer(row.get("v3")) or 0,
                     integer(row.get("v4")) or 0,
                 )
+                first_s = integer(row.get("first_seen_s"))
+                last_s = integer(row.get("last_seen_s"))
+                if uptime > 0 and first_s is not None and last_s is not None:
+                    wall_first = now - max(0, uptime - first_s)
+                    wall_last = now - max(0, uptime - last_s)
+                else:
+                    wall_first = wall_last = now
                 prev = self.db.execute(
                     "SELECT epoch, queries, answered, kod, limited, malformed, failed, control,"
                     " v3, v4 FROM client_state WHERE ip = ?", (ip,)
                 ).fetchone()
-                if prev is None:
-                    # The first time this viewer sees a source, its counts are
-                    # the board's whole lifetime for that entry. Use them as the
-                    # baseline rather than pretending the whole lifetime happened
-                    # in this one bin. A later epoch change is real new usage.
-                    delta = (0, 0, 0, 0, 0, 0, 0, 0, 0)
-                elif prev[0] == epoch and counts[0] >= prev[1]:
+                if prev is not None and prev[0] == epoch and counts[0] >= prev[1]:
                     delta = tuple(max(0, count - old) for count, old in zip(counts, prev[1:]))
+                    writes = [(bin_t, delta, now, now)] if any(delta) else []
                 else:
-                    delta = counts
+                    # First sight, a new board epoch or an entry that was
+                    # evicted and returned. The counts cover the entry's whole
+                    # life, so place them where that life actually ran.
+                    writes = _first_sight_rows(counts, wall_first, wall_last, now)
                 self.db.execute(
                     "INSERT INTO client_state"
                     " (ip, epoch, queries, answered, kod, limited, malformed, failed, control,"
@@ -351,37 +364,38 @@ class Recorder:
                     "  last_t = excluded.last_t",
                     (ip, epoch) + counts + (now,),
                 )
-                if not any(delta):
+                if not writes:
                     continue
                 origin = enricher.get(ip) if enricher is not None else None
                 origin = origin if isinstance(origin, dict) else {}
-                self.db.execute(
-                    "INSERT INTO client_usage"
-                    " (bin, ip, family, queries, answered, kod, limited, malformed, failed,"
-                    "  control, v3, v4, first_t, last_t, asn, as_name, prefix, country, ptr)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-                    " ON CONFLICT(bin, ip) DO UPDATE SET"
-                    "  family = excluded.family,"
-                    "  queries = client_usage.queries + excluded.queries,"
-                    "  answered = client_usage.answered + excluded.answered,"
-                    "  kod = client_usage.kod + excluded.kod,"
-                    "  limited = client_usage.limited + excluded.limited,"
-                    "  malformed = client_usage.malformed + excluded.malformed,"
-                    "  failed = client_usage.failed + excluded.failed,"
-                    "  control = client_usage.control + excluded.control,"
-                    "  v3 = client_usage.v3 + excluded.v3,"
-                    "  v4 = client_usage.v4 + excluded.v4,"
-                    "  first_t = COALESCE(client_usage.first_t, excluded.first_t),"
-                    "  last_t = excluded.last_t,"
-                    "  asn = COALESCE(excluded.asn, client_usage.asn),"
-                    "  as_name = COALESCE(excluded.as_name, client_usage.as_name),"
-                    "  prefix = COALESCE(excluded.prefix, client_usage.prefix),"
-                    "  country = COALESCE(excluded.country, client_usage.country),"
-                    "  ptr = COALESCE(excluded.ptr, client_usage.ptr)",
-                    (bin_t, ip, family) + delta[:7] + delta[7:9]
-                    + (now, now, origin.get("asn"), origin.get("as_name"),
-                       origin.get("prefix"), origin.get("country"), origin.get("ptr")),
-                )
+                for delta_bin, delta, first_t, last_t in writes:
+                    self.db.execute(
+                        "INSERT INTO client_usage"
+                        " (bin, ip, family, queries, answered, kod, limited, malformed, failed,"
+                        "  control, v3, v4, first_t, last_t, asn, as_name, prefix, country, ptr)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                        " ON CONFLICT(bin, ip) DO UPDATE SET"
+                        "  family = excluded.family,"
+                        "  queries = client_usage.queries + excluded.queries,"
+                        "  answered = client_usage.answered + excluded.answered,"
+                        "  kod = client_usage.kod + excluded.kod,"
+                        "  limited = client_usage.limited + excluded.limited,"
+                        "  malformed = client_usage.malformed + excluded.malformed,"
+                        "  failed = client_usage.failed + excluded.failed,"
+                        "  control = client_usage.control + excluded.control,"
+                        "  v3 = client_usage.v3 + excluded.v3,"
+                        "  v4 = client_usage.v4 + excluded.v4,"
+                        "  first_t = COALESCE(client_usage.first_t, excluded.first_t),"
+                        "  last_t = excluded.last_t,"
+                        "  asn = COALESCE(excluded.asn, client_usage.asn),"
+                        "  as_name = COALESCE(excluded.as_name, client_usage.as_name),"
+                        "  prefix = COALESCE(excluded.prefix, client_usage.prefix),"
+                        "  country = COALESCE(excluded.country, client_usage.country),"
+                        "  ptr = COALESCE(excluded.ptr, client_usage.ptr)",
+                        (delta_bin, ip, family) + delta[:7] + delta[7:9]
+                        + (first_t, last_t, origin.get("asn"), origin.get("as_name"),
+                           origin.get("prefix"), origin.get("country"), origin.get("ptr")),
+                    )
             self.db.execute("COMMIT")
         except sqlite3.Error:
             with contextlib.suppress(sqlite3.Error):
@@ -988,7 +1002,12 @@ def rolling_qpm(now: float) -> dict[str, float]:
 
 
 def client_flags(row: dict[str, Any]) -> list[str]:
-    """Behaviour flags for one client row: faults first, then rate shape."""
+    """Behaviour flags for one client row: faults first, then rate shape.
+
+    Fast compares the rolling rate with the rate the client's own poll
+    exponent explains. A fixed floor alone flagged legitimate poll 4 and 5
+    clients, which ask for 16 s or 32 s intervals.
+    """
     flags: list[str] = []
     if row.get("kod"):
         flags.append("kod")
@@ -1000,7 +1019,7 @@ def client_flags(row: dict[str, Any]) -> list[str]:
         flags.append("failed")
     if row.get("control"):
         flags.append("control")
-    if (row.get("qpm_15m") or 0.0) > CLIENT_FAST_QPM:
+    if (row.get("qpm_15m") or 0.0) > fast_qpm_limit(row):
         flags.append("fast")
     if (row.get("peak_minute") or 0) >= CLIENT_BURST_PEAK:
         flags.append("burst")
@@ -1097,6 +1116,58 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         },
         "clients": rows,
     }
+
+
+def _first_sight_rows(
+    counts: tuple[int, ...], wall_first: float, wall_last: float, now: float
+) -> list[tuple[int, tuple[int, ...], float, float]]:
+    """Place a source's first-seen counts in the bins it was active in.
+
+    The board reports counts for the entry's whole life. Dumping them in the
+    bin of the first sample lost a short burst and made a long-lived source
+    look like a burst. Spreading them over first_seen_s to last_seen_s yields
+    the average rate the source actually ran at. The bin count is capped so an
+    old entry cannot write a long history of empty bins.
+    """
+    bin_s = CLIENT_USAGE_BIN_S
+    wall_first = min(wall_first, now)
+    wall_last = min(max(wall_last, wall_first), now)
+    last_bin = int(wall_last // bin_s * bin_s)
+    span = wall_last - wall_first
+    if span < 1.0:
+        return [(last_bin, tuple(counts), wall_first, wall_last)]
+    bins = list(range(int(wall_first // bin_s * bin_s), last_bin + bin_s, bin_s))
+    capped = len(bins) > CLIENT_FIRST_SPREAD_BINS
+    if capped:
+        window_start = int((now - CLIENT_QPM_WINDOW_S) // bin_s * bin_s)
+        if last_bin >= window_start:
+            bins = [b for b in bins if b >= window_start]
+        else:
+            bins = bins[-CLIENT_FIRST_SPREAD_BINS:]
+    rows: list[tuple[int, tuple[int, ...], float, float]] = []
+    for b in bins:
+        lo = max(0.0, b - wall_first)
+        hi = min(span, b + bin_s - wall_first)
+        if hi <= lo:
+            continue
+        delta = tuple(int(c * hi / span) - int(c * lo / span) for c in counts)
+        if any(delta):
+            rows.append((b, delta, wall_first + lo, wall_first + hi))
+    if not rows and not capped:
+        rows.append((last_bin, tuple(counts), wall_first, wall_last))
+    return rows
+
+
+def fast_qpm_limit(row: dict[str, Any]) -> float:
+    """Queries per minute the client's own fastest poll exponent explains."""
+    poll = row.get("poll_min")
+    if poll is None:
+        return CLIENT_FAST_QPM
+    try:
+        expected = 60.0 / (2.0 ** max(0, min(255, int(poll))))
+    except (TypeError, ValueError, OverflowError):
+        return CLIENT_FAST_QPM
+    return max(CLIENT_FAST_QPM, expected * CLIENT_FAST_MARGIN)
 
 
 def _usage_delta(row: tuple[Any, ...], prev: tuple[Any, ...] | None) -> list[int]:

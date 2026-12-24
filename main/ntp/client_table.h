@@ -29,6 +29,9 @@ namespace client_table {
 constexpr size_t   kSlots       = 8000; /* table entries; live in PSRAM */
 constexpr size_t   kProbe       = 4;   /* linear probes before evicting LRU */
 constexpr uint32_t kWindowS     = 300; /* current/recent window */
+/* peak_minute rolls over at this block boundary. A lifetime high-water
+ * mark kept a source that burst once flagged as bursty until eviction. */
+constexpr uint32_t kPeakBlockMin = 5;
 constexpr size_t   kEventSlots  = 1000; /* sequenced change queue; one per source */
 constexpr size_t   kHllRegisters = 256;
 constexpr size_t   kHllBins     = 5;   /* one-minute bins; union of last five */
@@ -100,7 +103,7 @@ struct Entry {
     uint32_t control = 0;
     uint32_t v3 = 0;
     uint32_t v4 = 0;
-    uint32_t peak_minute = 0; /* highest minute_requests seen for this source */
+    uint32_t peak_minute = 0; /* busiest minute in the current kPeakBlockMin block */
     uint8_t  last_poll = 0;   /* most recent valid poll exponent */
     uint8_t  poll_min = 0;    /* smallest poll exponent seen (v3/v4 only) */
     uint8_t  poll_max = 0;    /* largest poll exponent seen (v3/v4 only) */
@@ -155,6 +158,7 @@ struct Meta {
     Totals   totals;
 };
 
+static_assert(kWindowS == kPeakBlockMin * 60, "peak block is the window in minutes");
 static_assert(sizeof(Address) <= 18, "Address is stored in every table slot");
 static_assert(sizeof(Entry) <= 80, "client table grew past its slot budget");
 static_assert(sizeof(Event) <= 128, "change event grew past its slot budget");
@@ -295,6 +299,9 @@ public:
         ++e->requests;
         const uint32_t minute = nowS / 60;
         if (e->minute != minute) {
+            if (e->minute / kPeakBlockMin != minute / kPeakBlockMin) {
+                e->peak_minute = 0;
+            }
             e->minute = minute;
             e->minute_requests = 0;
         }
