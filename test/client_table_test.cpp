@@ -112,19 +112,22 @@ int main()
     n = table.readEntries(entries, client_table::kSlots, 10, meta);
     check("second reset epoch", meta.epoch == 0x87654321u && meta.tracked == 0 && meta.seq == 0);
 
-    /* Fill past the 1,000-entry table and check eviction reporting. */
-    for (unsigned i = 0; i < 1200; ++i) {
+    /* Fill past the table and check eviction reporting. The queue is narrower
+     * than the table, so the unacknowledged overflow is reported as dropped. */
+    const unsigned filled = static_cast<unsigned>(client_table::kSlots) + 200;
+    for (unsigned i = 0; i < filled; ++i) {
         const auto addr = v4(10, 0, static_cast<uint8_t>(i >> 8), static_cast<uint8_t>(i));
-        table.observe(addr, client_table::Outcome::Answered, 4, 6, 950 + (i / 10));
+        table.observe(addr, client_table::Outcome::Answered, 4, 6, 950 + (i / 100));
     }
     n = table.readEntries(entries, client_table::kSlots, 1100, meta);
     check("table bounded", meta.tracked <= client_table::kSlots && meta.tracked > 0 && n == meta.tracked);
     check("evictions reported", meta.evictions > 0);
-    check("totals survive eviction", meta.totals.requests == 1200 && meta.totals.answered == 1200);
+    check("totals survive eviction", meta.totals.requests == filled && meta.totals.answered == filled);
     got = table.eventsSince(0, queued, client_table::kSlots, emeta);
-    check("queue holds one event per source", got > 0 && got <= client_table::kSlots &&
-                                                    emeta.last_seq == 1200 && emeta.dropped == 0 &&
-                                                    !emeta.gap && emeta.oldest_seq != 0);
+    check("queue holds one event per source", got > 0 && got <= client_table::kEventSlots &&
+                                                    emeta.last_seq == filled &&
+                                                    emeta.oldest_seq != 0);
+    check("queue overflow counted", emeta.dropped > 0 && emeta.dropped <= filled && emeta.gap);
     bool evictRecorded = false;
     for (size_t i = 0; i < got; ++i) {
         if (queued[i].has_evicted != 0 && queued[i].evicted.family == 4) {
@@ -133,9 +136,9 @@ int main()
         }
     }
     check("eviction named in event", evictRecorded);
-    got = table.eventsSince(1200, queued, client_table::kSlots, emeta);
-    check("queue clears after ack", got == 0 && emeta.oldest_seq == 0 && emeta.dropped == 0);
-    check("hll grows", meta.distinct > 500 && meta.distinct < 2000);
+    got = table.eventsSince(filled, queued, client_table::kSlots, emeta);
+    check("queue clears after ack", got == 0 && emeta.oldest_seq == 0 && !emeta.gap);
+    check("hll grows", meta.distinct > 7000 && meta.distinct < 9500);
 
     /* Heavy repetition of one source is one event, not queue pressure. */
     table.reset(77);

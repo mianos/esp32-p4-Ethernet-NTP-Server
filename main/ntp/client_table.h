@@ -10,6 +10,11 @@
  * HLL answers "how many distinct sources" when evictions start, and a ring of
  * new-client events gives the viewer an optional catch-up path without turning
  * per-request logging into the source of truth.
+ *
+ * The table is the largest object the firmware keeps. NtpServer allocates the
+ * whole of it once from PSRAM, so the table can be wider than the queue: the
+ * queue only needs one pending event per source that changed since the last
+ * acknowledged poll, and the table holds history.
  */
 #pragma once
 
@@ -21,7 +26,7 @@
 
 namespace client_table {
 
-constexpr size_t   kSlots       = 1000;
+constexpr size_t   kSlots       = 8000; /* table entries; live in PSRAM */
 constexpr size_t   kProbe       = 4;   /* linear probes before evicting LRU */
 constexpr uint32_t kWindowS     = 300; /* current/recent window */
 constexpr size_t   kEventSlots  = 1000; /* sequenced change queue; one per source */
@@ -138,8 +143,8 @@ struct Meta {
     uint32_t epoch = 0;
     uint64_t seq = 0;
     uint32_t uptime_s = 0;
-    uint16_t tracked = 0;
-    uint16_t active = 0;
+    uint32_t tracked = 0;
+    uint32_t active = 0;
     uint32_t distinct = 0;
     uint32_t evictions = 0;
     uint32_t event_dropped = 0;
@@ -150,8 +155,12 @@ struct Meta {
 static_assert(sizeof(Address) <= 18, "Address is stored in every table slot");
 static_assert(sizeof(Entry) <= 80, "client table grew past its slot budget");
 static_assert(sizeof(Event) <= 128, "change event grew past its slot budget");
-static_assert(kSlots <= kEventSlots, "queue must hold at least one event per table slot");
-static_assert(sizeof(Entry) * kSlots <= 80000, "hot table budget exceeded");
+/* The table and the queue are one PSRAM allocation made at boot. Keep them a
+ * small slice of the 32 MB pool, and keep the table at least as wide as the
+ * queue. The queue may be narrower: an overflow is reported in `dropped`. */
+static_assert(kEventSlots <= kSlots, "queue wider than the table makes no sense");
+static_assert(sizeof(Entry) * kSlots + sizeof(Event) * kEventSlots <= 1024u * 1024u,
+              "client table and queue grew past their PSRAM budget");
 
 /* HyperLogLog with five one-minute registers. The estimate is for the last
  * five minutes and is deliberately approximate; the hot table remains exact
@@ -380,8 +389,8 @@ public:
                 out[copied++] = m_entries[i];
             }
         }
-        meta.tracked = static_cast<uint16_t>(tracked);
-        meta.active = static_cast<uint16_t>(active);
+        meta.tracked = tracked;
+        meta.active = active;
         unlockTable();
 
         lockEvents();

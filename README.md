@@ -20,7 +20,7 @@ The module stacks 32 MB of PSRAM in the package. The firmware enables it in
 `SPIRAM_USE_CAPS_ALLOC` mode, so `malloc()` still returns internal SRAM and
 only an explicit PSRAM allocation uses the external pool. The client hot table
 and its change queue are allocated from that pool at boot. They take about
-190 KB and are touched only from task context. The counters, the fast ring and
+730 KB and are touched only from task context. The counters, the fast ring and
 every DMA buffer stay in internal SRAM.
 
 ## What you need
@@ -1139,11 +1139,11 @@ seconds and lost the lock.
 
 ### Clients and query origins
 
-The responder keeps a bounded table of the 1,000 most recently useful source
-addresses in RAM. Every answered, KoD, limited, malformed, failed or mode 6
-request updates its entry. The update runs in the responder task and uses the
-source address the fast path already carries. There is no allocation, no flash
-write and no per-request log line.
+The responder keeps a bounded table of the 8,000 most recently useful source
+addresses, held in PSRAM. Every answered, KoD, limited, malformed, failed or
+mode 6 request updates its entry. The update runs in the responder task and
+uses the source address the fast path already carries. There is no per-request
+allocation, no flash write and no per-request log line.
 
 The table is a hot set, not a census. An entry holds the source address and
 first and last seen uptime. It also carries query and outcome counts, NTP
@@ -1157,8 +1157,8 @@ There is no published snapshot copy. `GET /clients` reads the live table under
 its table lock and streams the JSON. The table copy blocks updates only for one
 copy of the entry array. `GET /clients?top=64` returns the requested rows plus
 `epoch`, `seq`, totals, tracked and active counts, evictions and the approximate
-distinct count. `top=0` returns the whole table. The full read is the bootstrap
-and resync path, not the normal poll.
+distinct count. `top=0` returns the whole table through a 608 KB PSRAM copy
+buffer. The full read is the bootstrap and resync path, not the normal poll.
 
 Every observation also appends one event to a 1,000-entry sequenced change queue.
 An event carries its `seq`, the complete row after the update and the address
@@ -1173,7 +1173,8 @@ The event keeps the first observation's sequence in `first_seq`, the latest in
 `seq` and the number folded in `updates`. Its row is the complete latest state,
 so the consumer can apply it directly. An eviction removes the victim's older
 queued event and is carried by the new source's event. The queue therefore
-holds at most one pending event per source, which keeps it below the 1,000 slots.
+holds at most one pending event per source. When more sources change than the
+queue holds, the oldest events are overwritten and `dropped` says how many.
 
 `epoch` changes when the responder starts. `seq` climbs within an epoch on every
 observation. Coalescing and evictions leave normal gaps in the returned
@@ -1384,7 +1385,7 @@ the box. See `viewer/README.md`.
 
 The dedicated `/clients` page shows client usage over time. It has queries per
 bucket, active and distinct clients, top clients and top ASNs, and the full
-hot-table mirror. The viewer mirrors all 1,000 table rows, not only the 40 shown on
+hot-table mirror. The viewer mirrors all 8,000 table rows, not only the 40 shown on
 the main page, and persists the mirror in its SQLite file. `/api/clients` and
 `/api/hot-table` return the full mirror with `epoch`, `seq` and its age.
 

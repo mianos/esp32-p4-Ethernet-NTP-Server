@@ -950,9 +950,16 @@ esp_err_t NtpWebServer::clients_get_handler(httpd_req_t *req)
         top = static_cast<unsigned>(client_table::kSlots);
     }
 
-    client_table::Entry *entries =
-        static_cast<client_table::Entry *>(std::malloc(sizeof(client_table::Entry) *
-                                                        client_table::kSlots));
+    /* The copy is the whole table (608 KB at 8,000 entries), so it comes from
+     * PSRAM; the internal heap only takes it when PSRAM is absent. free()
+     * releases either, because ESP-IDF routes it through heap_caps_free(). */
+    client_table::Entry *entries = static_cast<client_table::Entry *>(
+        heap_caps_malloc(sizeof(client_table::Entry) * client_table::kSlots,
+                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (entries == nullptr) {
+        entries = static_cast<client_table::Entry *>(
+            std::malloc(sizeof(client_table::Entry) * client_table::kSlots));
+    }
     if (entries == nullptr) {
         return sendJsonError(req, 500, "out of memory");
     }
