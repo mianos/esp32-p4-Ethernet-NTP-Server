@@ -164,7 +164,7 @@
 </div>
 
 <section class="panel" style="margin-top:12px">
-  <div class="panelhead"><h2>Clients now <span class="muted" id="livenote"></span></h2></div>
+  <div class="panelhead"><h2>Hot table mirror <span class="muted" id="livenote"></span></h2></div>
   <div class="tablewrap">
     <table>
       <thead><tr><th>Source</th><th>Network / ASN</th><th>PTR</th>
@@ -445,10 +445,10 @@ function renderLive(payload) {
   const tbody = $('liveclients');
   tbody.replaceChildren();
   const live = payload.live || {};
-  const rows = (live.clients || []).slice(0, 25);
+  const rows = live.clients || [];
   $('livenote').textContent = live.available === false
     ? `unavailable${live.error ? ' (' + live.error + ')' : ''}`
-    : `${fmt(live.tracked)} tracked · ${fmt(live.active)} active`;
+    : `${fmt(rows.length)} rows · ${fmt(live.active)} active${live.stale ? ' · stale' : ''}`;
   if (!live.available) {
     const tr = document.createElement('tr');
     const tdEl = td('Live table unavailable until the board publishes /clients.');

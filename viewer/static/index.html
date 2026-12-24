@@ -232,7 +232,7 @@
 </div>
 
 <section class="panel" id="clients-panel" style="margin-top:12px">
-  <h2>Clients <span class="muted" id="clientnote"></span> <a class="muted" href="/clients" style="float:right;text-transform:none;letter-spacing:0">usage history →</a></h2>
+  <h2>Clients <span class="muted" id="clientnote"></span> <a class="muted" href="/clients" style="float:right;text-transform:none;letter-spacing:0">full mirror / usage →</a></h2>
   <div class="strip" id="clientstrip"></div>
   <div class="clientwrap">
     <table class="clienttable">
@@ -496,7 +496,7 @@ function renderClients(body) {
   const bits = [];
   if (c.age_s != null) bits.push(`updated ${ago(c.age_s)}`);
   if (c.evictions) bits.push(`${c.evictions} evictions; distinct is approximate`);
-  if (c.fetched > (c.top || 0)) bits.push(`showing top ${c.top} of ${c.fetched}`);
+  if (c.fetched > (c.top || 0)) bits.push(`showing top ${c.top} of ${c.fetched}; full mirror on /clients`);
   if (c.stale) bits.push('stale');
   if (c.error) bits.push(c.error);
   foot.textContent = bits.length ? bits.join(' · ') : '—';

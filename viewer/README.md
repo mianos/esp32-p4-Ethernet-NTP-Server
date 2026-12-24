@@ -55,6 +55,29 @@ The full address stays in memory for enrichment and in `/clients`.
 
 `BOX_HOST` points it at another box; see [Environment](#environment).
 
+## Hot table mirror
+
+The viewer keeps a full mirror of the board's current 256-entry hot table in
+memory. The board publishes the complete table in its snapshot every second, so
+the manager does not replay deltas: a newer `seq` in the same `epoch` replaces
+the mirror, an older `seq` is ignored as stale, and a changed `epoch` clears and
+replaces it. The event ring at `/clients/events` is an optional catch-up stream
+for new sources and is not needed for the mirror.
+
+The main page shows the top `CLIENT_TOP` rows. The full mirror is available at
+`/api/clients` and `/api/hot-table`, and the `Hot table mirror` section on the
+`/clients` page shows every row. `/api/clients?top=40` returns a slice for
+callers that want one. The mirror metadata carries `epoch`, `seq`,
+`observed_at`, `age_s`, `stale`, `rows`, `restored` and `reset`.
+
+The latest full snapshot is persisted in the `client_mirror` table at most every
+`MIRROR_SAVE_S` seconds, and immediately after an epoch change. On viewer
+startup the saved mirror is restored before the first board poll, so a board
+outage or viewer restart still shows the last known table with its age marked
+stale. A source that is inserted and evicted between two polls is absent from
+the next mirror snapshot; this is a mirror of the current table, not a log of
+every source that ever entered it.
+
 ## Client usage page
 
 `/clients` is the dedicated client usage page. It shows queries per bucket with
@@ -120,6 +143,7 @@ poll dims a label instead of blanking the page.
 | `CLIENT_TOP` | `40` | client rows sent to the main page |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |
 | `CLIENT_RETENTION_D` | `30` | days of client summary and usage history |
+| `MIRROR_SAVE_S` | `30` | seconds between persisted full hot-table snapshots |
 
 `setup.sh` installs `dnspython` with the other dependencies. It is only needed
 for ASN enrichment. Reverse DNS uses the system resolver. Both lookups cache

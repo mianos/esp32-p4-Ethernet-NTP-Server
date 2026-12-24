@@ -52,6 +52,9 @@ CLIENT_TOP = int(os.environ.get("CLIENT_TOP", "40"))
 # stay in the board's RAM only; the viewer's history is its own copy.
 CLIENT_RECORD_S = float(os.environ.get("CLIENT_RECORD_S", "30"))
 CLIENT_RETENTION_D = int(os.environ.get("CLIENT_RETENTION_D", "30"))
+# A full hot-table snapshot is large, so the persisted mirror is refreshed at
+# most this often; the in-memory mirror is replaced on every poll.
+MIRROR_SAVE_S = float(os.environ.get("MIRROR_SAVE_S", "30"))
 CLIENT_USAGE_BIN_S = 300
 CLIENT_USAGE_SPANS = {3600: 60, 21600: 180, 86400: 300, 604800: 1800}
 HISTORY_S = 300  # seconds of sparkline, ~150 samples at the default interval
@@ -156,6 +159,13 @@ class Recorder:
             " PRIMARY KEY (bin, ip))"
         )
         self.db.execute("CREATE INDEX IF NOT EXISTS client_usage_ip ON client_usage(ip)")
+        # The manager's current hot-table mirror. One row holds the latest full
+        # snapshot so a viewer restart can show it before the first poll.
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS client_mirror ("
+            " id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT, seq INTEGER,"
+            " observed_at REAL, payload TEXT)"
+        )
         # The receiver statistics were added after the table existed, so bring
         # an older file up rather than dropping the history in it.
         have = {row[1] for row in self.db.execute("PRAGMA table_info(samples)")}
@@ -372,6 +382,38 @@ class Recorder:
             return
         self._prune()
 
+    def save_mirror(self, clients: dict[str, Any], observed_at: float) -> None:
+        if self.db is None or not isinstance(clients, dict):
+            return
+        try:
+            payload = json.dumps(clients, separators=(",", ":"))
+            self.db.execute(
+                "INSERT OR REPLACE INTO client_mirror (id, epoch, seq, observed_at, payload)"
+                " VALUES (1, ?, ?, ?, ?)",
+                (text(clients.get("epoch")), integer(clients.get("seq")), observed_at, payload),
+            )
+        except (sqlite3.Error, TypeError, ValueError):
+            return
+
+    def load_mirror(self) -> tuple[dict[str, Any] | None, float]:
+        if self.db is None:
+            return None, 0.0
+        try:
+            row = self.db.execute(
+                "SELECT observed_at, payload FROM client_mirror WHERE id = 1"
+            ).fetchone()
+        except sqlite3.Error:
+            return None, 0.0
+        if row is None or not row[1]:
+            return None, 0.0
+        try:
+            doc = json.loads(row[1])
+        except (TypeError, ValueError):
+            return None, 0.0
+        if not isinstance(doc, dict):
+            return None, 0.0
+        return doc, float(row[0] or 0.0)
+
     def cursor(self) -> int:
         if self.db is None:
             return 0
@@ -413,6 +455,9 @@ class Poller:
     clients: dict[str, Any] | None = None
     clients_last_ok: float = 0.0
     clients_error: str | None = "not polled yet"
+    mirror_restored: bool = False
+    mirror_reset: bool = False
+    last_mirror_save: float = 0.0
     enricher: Enricher = field(default_factory=lambda: Enricher(CLIENT_ENRICH))
 
     async def _get(self, path: str) -> dict[str, Any]:
@@ -478,10 +523,52 @@ class Poller:
             if len(rows) < 120 or cursor >= last:
                 break
 
+    def restore_mirror(self) -> None:
+        """Load the last persisted hot table before the first poll completes."""
+        doc, observed = self.recorder.load_mirror()
+        if doc is None:
+            return
+        self.clients = doc
+        self.clients_last_ok = observed
+        self.clients_error = None
+        self.mirror_restored = True
+        self.mirror_reset = False
+        self.enricher.schedule([row.get("ip") for row in doc.get("clients", [])
+                                if isinstance(row, dict) and row.get("ip")])
+
+    def apply_mirror(self, doc: dict[str, Any], observed_at: float) -> bool:
+        """Replace the mirror with one full hot-table snapshot.
+
+        The board's snapshot is a complete cut of the 256-entry table, so the
+        manager does not need to replay deltas: a newer snapshot replaces the
+        table, an epoch change clears it, and an older snapshot is ignored.
+        The event ring is a separate optional catch-up stream for new sources.
+        """
+        previous = self.clients if isinstance(self.clients, dict) else None
+        epoch = text(doc.get("epoch"))
+        seq = integer(doc.get("seq"))
+        previous_epoch = text(previous.get("epoch")) if previous else None
+        previous_seq = integer(previous.get("seq")) if previous else None
+        if (previous is not None and previous_epoch == epoch and
+                previous_seq is not None and seq is not None and seq < previous_seq):
+            return False
+        self.mirror_reset = previous is None or previous_epoch != epoch
+        self.clients = doc
+        self.clients_last_ok = observed_at
+        self.clients_error = None
+        self.mirror_restored = False
+        self.enricher.schedule([row.get("ip") for row in doc.get("clients", [])
+                                if isinstance(row, dict) and row.get("ip")])
+        self.recorder.record_clients(doc, self.enricher)
+        if self.mirror_reset or observed_at - self.last_mirror_save >= MIRROR_SAVE_S:
+            self.recorder.save_mirror(doc, observed_at)
+            self.last_mirror_save = observed_at
+        return True
+
     async def _get_clients(self) -> tuple[dict[str, Any] | None, str | None]:
         """Optional endpoint: a box without /clients still polls everything else."""
         try:
-            return await self._get("/clients?top=256"), None
+            return await self._get("/clients?top=0"), None
         except RuntimeError as exc:
             return None, str(exc)
 
@@ -510,12 +597,7 @@ class Poller:
         self.error = None
         self.last_ok = time.time()
         if clients_doc is not None:
-            self.clients = clients_doc
-            self.clients_last_ok = self.last_ok
-            self.clients_error = clients_err
-            self.enricher.schedule([row.get("ip") for row in clients_doc.get("clients", [])
-                                    if isinstance(row, dict) and row.get("ip")])
-            self.recorder.record_clients(clients_doc, self.enricher)
+            self.apply_mirror(clients_doc, self.last_ok)
         else:
             self.clients_error = clients_err
         self.doc = {"health": health, "info": info, "sats": sats}
@@ -761,7 +843,7 @@ def _mask_ip(ip: str) -> str:
         return ip
 
 
-def build_clients(poller: Poller) -> dict[str, Any]:
+def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
     raw = poller.clients
     now = time.time()
     if raw is None:
@@ -808,7 +890,8 @@ def build_clients(poller: Poller) -> dict[str, Any]:
     rows.sort(key=lambda r: (-r["per_minute"], -r["queries"],
                             r["last_seen_age_s"] if r["last_seen_age_s"] is not None else 1e9))
     fetched = len(rows)
-    rows = rows[:max(1, CLIENT_TOP)]
+    if limit is not None and limit > 0:
+        rows = rows[:limit]
     age = None if not poller.clients_last_ok else round(now - poller.clients_last_ok, 1)
     stale = poller.clients_last_ok == 0 or (now - poller.clients_last_ok) > max(10.0, POLL_S * 4)
     return {
@@ -828,6 +911,16 @@ def build_clients(poller: Poller) -> dict[str, Any]:
         "totals": raw.get("totals") if isinstance(raw.get("totals"), dict) else {},
         "fetched": fetched,
         "top": len(rows),
+        "mirror": {
+            "epoch": text(raw.get("epoch")),
+            "seq": integer(raw.get("seq")),
+            "observed_at": poller.clients_last_ok or None,
+            "age_s": age,
+            "stale": stale,
+            "rows": fetched,
+            "restored": poller.mirror_restored,
+            "reset": poller.mirror_reset,
+        },
         "clients": rows,
     }
 
@@ -1016,7 +1109,7 @@ def build(poller: Poller) -> dict[str, Any]:
             "failures": poller.failures,
             "consecutive_failures": poller.consecutive_failures,
             "verdict": {"state": "bad", "headline": "Box unreachable", "notes": [poller.error or "no response"]},
-            "clients": build_clients(poller),
+            "clients": build_clients(poller, CLIENT_TOP),
         }
 
     health = poller.doc["health"]
@@ -1229,7 +1322,7 @@ def build(poller: Poller) -> dict[str, Any]:
         # from software timestamps; `tx_corrected` counts the replies that took
         # the software transmit lag instead of a hardware stamp, so it stays 0
         # on a clean path.
-        "clients": build_clients(poller),
+        "clients": build_clients(poller, CLIENT_TOP),
         "stamps": {
             "hardware": health.get("phc"),
             "mode": text(health.get("ptp_mode")),
@@ -1257,6 +1350,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         raise SystemExit("BOX_HOST is empty")
     poller = Poller()
     poller.recorder.open()
+    poller.restore_mirror()
     poller.task = asyncio.create_task(poller.loop())
     try:
         yield
@@ -1383,8 +1477,16 @@ def build_long(span: int) -> dict[str, Any]:
 
 
 @app.get("/api/clients")
-async def clients_view() -> JSONResponse:
-    return JSONResponse(build_clients(poller), headers={"cache-control": "no-store"})
+async def clients_view(top: int = 0) -> JSONResponse:
+    return JSONResponse(build_clients(poller, top if top > 0 else None),
+                        headers={"cache-control": "no-store"})
+
+
+@app.get("/api/hot-table")
+async def hot_table(top: int = 0) -> JSONResponse:
+    """The manager's full hot-table mirror, with epoch, seq and age metadata."""
+    return JSONResponse(build_clients(poller, top if top > 0 else None),
+                        headers={"cache-control": "no-store"})
 
 
 @app.get("/api/client-usage")

@@ -1149,9 +1149,12 @@ approximate.
 Once a second the responder copies the table to the other snapshot buffer.
 `GET /clients?top=64` returns a consistent cut of that snapshot, plus `epoch`,
 `seq`, totals, tracked and active counts, evictions and the approximate
-distinct count. `epoch` changes when the responder starts. `seq` climbs within
-an epoch on every observation. A reader that cannot take the hot table for a
-census should use `distinct` and the totals, not `tracked`.
+distinct count. `top=0` returns the whole table. The viewer uses that for its
+hot-table mirror.
+
+`epoch` changes when the responder starts. `seq` climbs within an epoch on every
+observation. A reader that cannot take the hot table for a census should use
+`distinct` and the totals, not `tracked`.
 
 New table insertions also go into a 64-entry ring. `GET /clients/events?since=N`
 returns entries with `seq` greater than `N`, plus `event_oldest_seq`,
@@ -1360,11 +1363,14 @@ and every tab reads the same snapshot. Opening tabs does not change the load on
 the box. See `viewer/README.md`.
 
 The dedicated `/clients` page shows client usage over time. It has queries per
-bucket, active and distinct clients, top clients and top ASNs, and the current
-hot table. The history lives in the viewer's SQLite file, not on the board.
-The board still keeps only its bounded RAM table and one-second snapshot. The
-viewer records summary samples every 30 seconds and per-source deltas in
-5-minute bins.
+bucket, active and distinct clients, top clients and top ASNs, and the full
+hot-table mirror. The viewer mirrors all table rows, not only the 40 shown on
+the main page, and persists the mirror in its SQLite file. `/api/clients` and
+`/api/hot-table` return the full mirror with `epoch`, `seq` and its age.
+
+The history lives in the viewer's SQLite file, not on the board. The board still
+keeps only its bounded RAM table and one-second snapshot. The viewer records
+summary samples every 30 seconds and per-source deltas in 5-minute bins.
 
 Where it runs as a service, `viewer/update.sh` and the units in
 `viewer/systemd/` keep it on the tip of `main`. A timer pulls every 15 minutes
