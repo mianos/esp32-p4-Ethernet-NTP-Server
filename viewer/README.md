@@ -152,7 +152,13 @@ the viewer's history and not from the bounded live table. `/api/bad-actors`
 runs the same file, so the endpoint and the command line cannot drift apart:
 
     sqlite3 samples.db < viewer/bad_actors.sql
-    curl 'http://127.0.0.1:8765/api/bad-actors'
+    curl 'http://127.0.0.1:8765/api/bad-actors?span=604800'
+
+The `/clients` page carries a Bad actors panel over the same endpoint. It has
+its own 24 h / 7 d / 30 d buttons and refreshes every 60 s, because a query over
+5-minute bins does not move on the 10-second page poll. `?span=` picks the
+window and replaces the literal the file carries, so a hand run and a browser
+run look at the same window.
 
 One row per source. It carries the totals, a queries-per-minute rate, the
 interval that rate implies, the poll interval the client declared and a

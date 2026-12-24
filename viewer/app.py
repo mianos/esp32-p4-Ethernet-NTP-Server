@@ -1833,8 +1833,15 @@ async def client_usage(span: int = 86400) -> JSONResponse:
     return JSONResponse(payload, headers={"cache-control": "no-store"})
 
 
+# The window the query looks at. bad_actors.sql carries the default as a
+# literal so it also runs by hand under sqlite3, which has no parameters. The
+# marker is the one place the endpoint edits, and a missing marker is an error
+# rather than a silently different window.
+SPAN_MARKER = "86400 /* span_s */"
+
+
 @app.get("/api/bad-actors")
-async def bad_actors(limit: int = 200) -> JSONResponse:
+async def bad_actors(span: int = 86400, limit: int = 200) -> JSONResponse:
     """The bad-actor query, run against the viewer's own client history.
 
     The SQL lives in bad_actors.sql next to this file, so the same query can be
@@ -1847,6 +1854,12 @@ async def bad_actors(limit: int = 200) -> JSONResponse:
                 sql = handle.read()
         except OSError as exc:
             return {"available": False, "error": str(exc)}
+        # Not named span: assigning the closure's own parameter inside run()
+        # would make it local to run() and unbound on first read.
+        window_s = max(3600, min(int(span), max(3600, CLIENT_RETENTION_D * 86400)))
+        if SPAN_MARKER not in sql:
+            return {"available": False, "error": "bad_actors.sql has no span marker"}
+        sql = sql.replace(SPAN_MARKER, f"{window_s} /* span_s */", 1)
         db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
         try:
             cursor = db.execute(sql)
@@ -1858,7 +1871,7 @@ async def bad_actors(limit: int = 200) -> JSONResponse:
             db.close()
         if limit > 0:
             rows = rows[:limit]
-        return {"available": True, "count": len(rows), "clients": rows}
+        return {"available": True, "span_s": window_s, "count": len(rows), "clients": rows}
 
     return JSONResponse(await asyncio.to_thread(run), headers={"cache-control": "no-store"})
 

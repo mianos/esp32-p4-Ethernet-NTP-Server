@@ -16,7 +16,7 @@
 --   burst_bin     queries in one 5-minute bin that reads as a burst
 WITH params AS (
     SELECT (SELECT MAX(bin) FROM client_usage) AS now_bin,
-           86400      AS span_s,
+           86400 /* span_s */ AS span_s,   -- /api/bad-actors?span=N replaces this literal
            300        AS bin_s,
            10         AS min_queries,
            4.0        AS qpm_floor,

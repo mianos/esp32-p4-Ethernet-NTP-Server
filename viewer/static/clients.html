@@ -176,6 +176,28 @@
 </div>
 
 <section class="panel" style="margin-top:12px">
+  <div class="panelhead">
+    <h2>Bad actors <span class="muted" id="badnote">—</span></h2>
+    <div class="grow"></div>
+    <div class="ranges" id="badranges">
+      <button class="btn on" data-badspan="86400">24h</button>
+      <button class="btn" data-badspan="604800">7d</button>
+      <button class="btn" data-badspan="2592000">30d</button>
+    </div>
+    <button class="btn" id="badrefresh">refresh</button>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>Source</th><th>Scope</th><th>Network / ASN</th><th>PTR</th>
+        <th class="num">Queries</th><th class="num">q/min</th><th class="num">Interval</th>
+        <th>Declared poll</th><th>Shape</th><th class="num">Sev</th>
+        <th class="detail">Why</th><th>Last seen</th></tr></thead>
+      <tbody id="badactors"></tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel" style="margin-top:12px">
   <div class="panelhead"><h2>Hot table mirror <span class="muted" id="livenote"></span></h2></div>
   <div class="tablewrap">
     <table>
@@ -609,6 +631,105 @@ function renderLive(payload) {
   }
 }
 
+/* Bad actors are a query over the viewer's own 5-minute bins, not a reading of
+ * the board, so they do not move on the 10-second page poll. The panel keeps
+ * its own window and its own slower refresh rather than adding a sqlite query
+ * to every snapshot. */
+let BADSPAN = 86400;
+let badLoading = false;
+
+function badEmpty(text) {
+  const tbody = $('badactors');
+  tbody.replaceChildren();
+  const tr = document.createElement('tr');
+  const tdEl = td(text, 'empty');
+  tdEl.colSpan = 12;
+  tr.appendChild(tdEl);
+  tbody.appendChild(tr);
+}
+
+function renderBad(payload) {
+  if (payload.available === false) {
+    $('badnote').textContent = `unavailable${payload.error ? ' (' + payload.error + ')' : ''}`;
+    badEmpty(`Bad-actor query unavailable: ${payload.error || 'no error given'}.`);
+    return;
+  }
+  const rows = payload.clients || [];
+  $('badnote').textContent = payload.span_s
+    ? `${fmt(rows.length)} rows · ${duration(payload.span_s)} window · worst first`
+    : `${fmt(rows.length)} rows`;
+  if (!rows.length) {
+    badEmpty(`Nothing crossed the thresholds in this window. Thresholds are in the params CTE of bad_actors.sql.`);
+    return;
+  }
+  const tbody = $('badactors');
+  tbody.replaceChildren();
+  const now = Date.now() / 1000;
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    tr.appendChild(td(row.ip, 'ip'));
+    tr.appendChild(td(row.scope, row.scope === 'private' ? 'muted' : ''));
+    const net = td(networkText(row), 'net');
+    net.title = networkText(row);
+    tr.appendChild(net);
+    const ptr = td(row.ptr, 'ptr');
+    if (row.ptr) ptr.title = row.ptr;
+    tr.appendChild(ptr);
+    tr.appendChild(td(fmt(row.queries), 'num'));
+    const qpm = td(fmt(row.qpm, 2), 'num');
+    qpm.title = `queries per minute over the window · peak ${fmt(row.peak_bin)} in one bin · ${fmt(row.bins)} bins`;
+    tr.appendChild(qpm);
+    const iv = td(row.interval_s == null ? '—' : duration(row.interval_s), 'num');
+    iv.title = 'interval the observed rate implies';
+    tr.appendChild(iv);
+    const poll = td(row.poll_declared_s == null
+      ? '—'
+      : `${duration(row.poll_declared_s)}${row.poll_min == null ? '' : ` (exp ${row.poll_min}` +
+          `${row.poll_max != null && row.poll_max !== row.poll_min ? '–' + row.poll_max : ''})`}`);
+    poll.title = row.poll_declared_s == null
+      ? 'no poll exponent recorded in this window'
+      : 'the poll interval the client declared, from its own packets';
+    tr.appendChild(poll);
+    const shape = td(row.poll_tag || '—');
+    if (row.poll_tag === 'about_60s') shape.className = 'rate';
+    if (row.over_run_x != null) shape.title = `asking ${row.over_run_x}x faster than it declares`;
+    tr.appendChild(shape);
+    const sev = td(fmt(row.severity), 'num');
+    sev.className = Number(row.severity) > 1 ? 'fault' : 'rate';
+    tr.appendChild(sev);
+    tr.appendChild(td(row.reasons, 'detail'));
+    tr.appendChild(td(row.last_t ? ago(Math.max(0, now - Number(row.last_t))) : '—'));
+    tbody.appendChild(tr);
+  }
+}
+
+async function loadBad() {
+  if (badLoading) return;
+  badLoading = true;
+  try {
+    const response = await fetch(`/api/bad-actors?span=${BADSPAN}`, { cache: 'no-store' });
+    if (response.status === 404) throw new Error('this viewer build has no /api/bad-actors yet');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    renderBad(await response.json());
+  } catch (err) {
+    $('badnote').textContent = 'unavailable';
+    badEmpty(`Bad-actor query failed: ${err.message || err}`);
+  } finally {
+    badLoading = false;
+  }
+}
+
+for (const button of document.querySelectorAll('#badranges [data-badspan]')) {
+  button.addEventListener('click', () => {
+    BADSPAN = Number(button.dataset.badspan) || 86400;
+    for (const other of document.querySelectorAll('#badranges [data-badspan]')) {
+      other.classList.toggle('on', other === button);
+    }
+    loadBad();
+  });
+}
+$('badrefresh').addEventListener('click', loadBad);
+
 async function load() {
   if (loading) return;
   loading = true;
@@ -650,7 +771,9 @@ for (const button of document.querySelectorAll('#ranges [data-span]')) {
 }
 
 load();
+loadBad();
 setInterval(load, 10000);
+setInterval(loadBad, 60000);
 </script>
 </body>
 </html>
