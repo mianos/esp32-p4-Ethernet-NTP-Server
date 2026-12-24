@@ -131,3 +131,13 @@ CONFIG_LWIP_STATS=y
 
 # The fast-path responder is CPU-bound; the debug default costs throughput.
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
+# The ESP32-P4NRW32 stacks 32 MB of 16-line PSRAM in the package, on its own
+# MSPI bus beside the 32 MB flash. It stays off the default malloc path:
+# SPIRAM_USE_CAPS_ALLOC means malloc() keeps returning internal SRAM, and only
+# an explicit heap_caps_malloc(..., MALLOC_CAP_SPIRAM) gets PSRAM. The hot
+# table, the fast ring and every DMA buffer stay internal either way.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_HEX=y
+CONFIG_SPIRAM_SPEED_200M=y
+CONFIG_SPIRAM_USE_CAPS_ALLOC=y

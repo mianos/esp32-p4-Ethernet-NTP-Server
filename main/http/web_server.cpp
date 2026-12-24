@@ -434,7 +434,15 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
     json.AddItem("boots",
                  static_cast<double>(text::toNumber<unsigned>(Settings::instance().boots())
                                          .value_or(0)));
-    json.AddItem("heap_free", static_cast<double>(esp_get_free_heap_size()));
+    /* Internal SRAM only: with PSRAM in the heap, esp_get_free_heap_size()
+     * counts the 32 MB external pool too and the 140 KB that matters to the
+     * fast path disappears in it. */
+    json.AddItem("heap_free",
+                 static_cast<double>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
+#if CONFIG_SPIRAM
+    json.AddItem("psram_free",
+                 static_cast<double>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+#endif
 
     const Settings &settings = Settings::instance();
     const NtpTime  &ntp      = NtpTime::instance();
@@ -679,12 +687,22 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
     }
     /* Memory: the free figure moves with traffic, the minimum is where it has
      * been, and the largest block is what fragmentation took away. A minimum
-     * that falls and stays down is a leak. */
-    m.gaugeInt("ntpbox_heap_free_bytes", static_cast<int64_t>(esp_get_free_heap_size()));
+     * that falls and stays down is a leak. The heap_* gauges are the internal
+     * pool: the fast path, the task stacks and every DMA buffer come from it.
+     * PSRAM is a separate pool and does not stand in for it. */
+    m.gaugeInt("ntpbox_heap_free_bytes",
+               static_cast<int64_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)));
     m.gaugeInt("ntpbox_heap_min_free_bytes",
-               static_cast<int64_t>(esp_get_minimum_free_heap_size()));
+               static_cast<int64_t>(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)));
     m.gaugeInt("ntpbox_heap_largest_block_bytes",
-               static_cast<int64_t>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)));
+               static_cast<int64_t>(
+                   heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+#if CONFIG_SPIRAM
+    m.gaugeInt("ntpbox_psram_free_bytes",
+               static_cast<int64_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+    m.gaugeInt("ntpbox_psram_total_bytes",
+               static_cast<int64_t>(heap_caps_get_total_size(MALLOC_CAP_SPIRAM)));
+#endif
     m.flag("ntpbox_link_up", net_state::linkUp());
     m.flag("ntpbox_api_token_set", ApiAuth::instance().required());
     /* Bytes pushed out of the log ring: a box logging faster than 8 KB of

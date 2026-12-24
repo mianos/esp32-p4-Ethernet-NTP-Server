@@ -12,9 +12,14 @@ OTA. It adds `/metrics` for Prometheus and `/logs` for the last few hundred
 lines of the box's own log. On the flashing cable there is also a serial
 console, which is how a box with no working network still gets configured.
 
-Target board: **Waveshare ESP32-P4-ETH** (ESP32-P4NRW32, 32 MB flash, IP101GRI
-10/100 PHY, RJ45). The P4 has an Ethernet MAC and no PHY. The board's IP101 is
-driven over RMII.
+Target board: **Waveshare ESP32-P4-ETH** (ESP32-P4NRW32, 32 MB flash, 32 MB
+PSRAM, IP101GRI 10/100 PHY, RJ45). The P4 has an Ethernet MAC and no PHY. The
+board's IP101 is driven over RMII.
+
+The module stacks 32 MB of PSRAM in the package. The firmware enables it in
+`SPIRAM_USE_CAPS_ALLOC` mode, so `malloc()` still returns internal SRAM and
+only an explicit PSRAM allocation uses the external pool. The hot table, the
+fast ring and every DMA buffer stay internal.
 
 ## What you need
 
@@ -371,7 +376,7 @@ wrong methods get the same JSON shape.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/healthz` | uptime, clock, build, heap, link, addresses, clock source, servo, responder |
+| GET | `/healthz` | uptime, clock, build, internal heap and PSRAM free, link, addresses, clock source, servo, responder |
 | GET | `/metrics` | the same state as Prometheus text |
 | GET | `/clients` | bounded hot client table, totals and approximate distinct sources |
 | GET | `/clients/events` | sequenced hot-table change queue, with `since` as cursor and acknowledgement |
@@ -448,7 +453,7 @@ stands for the part of the prefix already written.
 | Group | Families |
 |---|---|
 | identity | `ntpbox_info` (version, slot and reset reason as labels), `ntpbox_uptime_seconds`, `ntpbox_boots_total`, `ntpbox_ota_confirmed` |
-| memory | `ntpbox_heap_free_bytes`, `ntpbox_heap_min_free_bytes`, `ntpbox_heap_largest_block_bytes` |
+| memory | `ntpbox_heap_free_bytes`, `ntpbox_heap_min_free_bytes`, `ntpbox_heap_largest_block_bytes` (internal SRAM), `ntpbox_psram_free_bytes`, `ntpbox_psram_total_bytes` |
 | API | `ntpbox_api_token_set`, `ntpbox_api_requests_total`, `ntpbox_api_refused_total`, `ntpbox_log_dropped_bytes_total` |
 | clock source | `ntpbox_time_owner_info{owner=...}`, `ntpbox_time_fallback_total`, `ntpbox_time_fallback_age_seconds` |
 | the receiver | `ntpbox_gps_locked`, `..._fix`, `..._satellites`, `..._satellites_used`, `..._time_valid`, `..._fix_ok`, `..._anchored`, `..._pps_total`, `..._pps_age_seconds` |

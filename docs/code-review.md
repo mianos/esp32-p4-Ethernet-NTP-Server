@@ -97,7 +97,7 @@ follow-up is built on top of it, so a bad result can still mean one revert.
 3.7 **A deferred check that then fails** is a fix, not a new feature, and it goes
     to the top of the next change.
 
-## 4. Resource limits: the board is 500 KB of heap, not a workstation
+## 4. Resource limits: 500 KB of internal SRAM on the hot path, not a workstation
 
 4.1 Stack: anything added inside a task can raise its frame. New library
     machinery (`std::format`, deep recursion, big locals) needs the task's stack
@@ -110,6 +110,9 @@ space stated in the commit when it moves by more than a few KB?
 4.4 Buffers: every one is either sized from a constant that appears once or
     carries a comment saying which C API needs it.
 4.5 Heap after the exercise (§2.5) is not falling.
+4.6 PSRAM is enabled in `SPIRAM_USE_CAPS_ALLOC` mode: `malloc()` still returns
+    internal SRAM, and only an explicit `MALLOC_CAP_SPIRAM` allocation uses the
+    32 MB pool. Anything the fast path, an ISR or DMA touches stays internal.
 
 ## 5. Persistence and recovery
 
