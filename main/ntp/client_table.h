@@ -100,7 +100,10 @@ struct Entry {
     uint32_t control = 0;
     uint32_t v3 = 0;
     uint32_t v4 = 0;
-    uint8_t  last_poll = 0;
+    uint32_t peak_minute = 0; /* highest minute_requests seen for this source */
+    uint8_t  last_poll = 0;   /* most recent valid poll exponent */
+    uint8_t  poll_min = 0;    /* smallest poll exponent seen (v3/v4 only) */
+    uint8_t  poll_max = 0;    /* largest poll exponent seen (v3/v4 only) */
 };
 
 struct Totals {
@@ -296,6 +299,9 @@ public:
             e->minute_requests = 0;
         }
         ++e->minute_requests;
+        if (e->minute_requests > e->peak_minute) {
+            e->peak_minute = e->minute_requests;
+        }
         if (version == 3 || version == 4) {
             if (version == 3) {
                 ++e->v3;
@@ -303,6 +309,17 @@ public:
                 ++e->v4;
             }
             e->last_poll = poll;
+            if (e->v3 + e->v4 == 1) {
+                e->poll_min = poll;
+                e->poll_max = poll;
+            } else {
+                if (poll < e->poll_min) {
+                    e->poll_min = poll;
+                }
+                if (poll > e->poll_max) {
+                    e->poll_max = poll;
+                }
+            }
         }
 
         ++m_totals.requests;

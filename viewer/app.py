@@ -57,6 +57,13 @@ CLIENT_RETENTION_D = int(os.environ.get("CLIENT_RETENTION_D", "30"))
 MIRROR_SAVE_S = float(os.environ.get("MIRROR_SAVE_S", "30"))
 CLIENT_USAGE_BIN_S = 300
 CLIENT_USAGE_SPANS = {3600: 60, 21600: 180, 86400: 300, 604800: 1800}
+# Rolling rate and behaviour flags for the live clients table. The rolling
+# average is over the recent usage bins, not the board's per-minute counter
+# (which resets every minute and is 0 for most of it).
+CLIENT_QPM_WINDOW_S = int(os.environ.get("CLIENT_QPM_WINDOW_S", "900"))
+CLIENT_FAST_QPM = float(os.environ.get("CLIENT_FAST_QPM", "1.5"))
+CLIENT_BURST_PEAK = int(os.environ.get("CLIENT_BURST_PEAK", "8"))
+QPM_CACHE_S = 10.0
 HISTORY_S = 300  # seconds of sparkline, ~150 samples at the default interval
 RECENT_S = 300  # window over which a cumulative fault counter is judged
 MIN_BASELINE_S = 30  # below this much history, claim nothing
@@ -945,6 +952,61 @@ def _mask_ip(ip: str) -> str:
         return ip
 
 
+_qpm_cache: dict[str, Any] = {"t": 0.0, "qpm": {}}
+
+
+def rolling_qpm(now: float) -> dict[str, float]:
+    """Recent queries per minute per source, from the usage bins.
+
+    Bins are 5 minutes wide, so the window is aligned to the bin grid and is
+    between 15 and 20 minutes long; dividing the sum by the actual elapsed
+    time keeps the rate honest. Cached briefly so a 2-second snapshot build
+    does not hit sqlite on every poll.
+    """
+    if now - _qpm_cache["t"] < QPM_CACHE_S:
+        return _qpm_cache["qpm"]
+    out: dict[str, float] = {}
+    try:
+        bin_s = CLIENT_USAGE_BIN_S
+        start = int((now - CLIENT_QPM_WINDOW_S) // bin_s * bin_s)
+        minutes = max(1.0, (now - start) / 60.0)
+        db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        rows = db.execute(
+            "SELECT ip, SUM(queries) FROM client_usage WHERE bin >= ? GROUP BY ip",
+            (start,),
+        ).fetchall()
+        db.close()
+        for ip_value, queries in rows:
+            ip = text(ip_value)
+            if ip and queries and queries > 0:
+                out[ip] = float(queries) / minutes
+    except sqlite3.Error:
+        out = {}
+    _qpm_cache["t"] = now
+    _qpm_cache["qpm"] = out
+    return out
+
+
+def client_flags(row: dict[str, Any]) -> list[str]:
+    """Behaviour flags for one client row: faults first, then rate shape."""
+    flags: list[str] = []
+    if row.get("kod"):
+        flags.append("kod")
+    if row.get("limited"):
+        flags.append("limited")
+    if row.get("malformed"):
+        flags.append("malformed")
+    if row.get("failed"):
+        flags.append("failed")
+    if row.get("control"):
+        flags.append("control")
+    if (row.get("qpm_15m") or 0.0) > CLIENT_FAST_QPM:
+        flags.append("fast")
+    if (row.get("peak_minute") or 0) >= CLIENT_BURST_PEAK:
+        flags.append("burst")
+    return flags
+
+
 def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
     raw = poller.clients
     now = time.time()
@@ -957,6 +1019,7 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         }
 
     uptime = integer(raw.get("uptime_s")) or 0
+    qpm_by_ip = rolling_qpm(now)
     rows: list[dict[str, Any]] = []
     for row in raw.get("clients") or []:
         if not isinstance(row, dict):
@@ -967,7 +1030,7 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         origin = poller.enricher.get(ip) or {}
         first = integer(row.get("first_seen_s"))
         last = integer(row.get("last_seen_s"))
-        rows.append({
+        entry: dict[str, Any] = {
             "ip": _mask_ip(ip) if CLIENT_IPS == "masked" else ip,
             "family": integer(row.get("family")),
             "queries": integer(row.get("requests")) or 0,
@@ -981,6 +1044,10 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
             "v4": integer(row.get("v4")) or 0,
             "per_minute": integer(row.get("per_minute")) or 0,
             "last_poll": integer(row.get("last_poll")),
+            "poll_min": integer(row.get("poll_min")),
+            "poll_max": integer(row.get("poll_max")),
+            "peak_minute": integer(row.get("peak_minute")) or 0,
+            "qpm_15m": round(qpm_by_ip.get(ip, 0.0), 2),
             "first_seen_age_s": None if first is None else max(0, uptime - first),
             "last_seen_age_s": None if last is None else max(0, uptime - last),
             "asn": origin.get("asn"),
@@ -988,7 +1055,9 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
             "prefix": origin.get("prefix"),
             "country": origin.get("country"),
             "ptr": origin.get("ptr"),
-        })
+        }
+        entry["flags"] = client_flags(entry)
+        rows.append(entry)
     rows.sort(key=lambda r: (-r["per_minute"], -r["queries"],
                             r["last_seen_age_s"] if r["last_seen_age_s"] is not None else 1e9))
     fetched = len(rows)

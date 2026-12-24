@@ -83,13 +83,17 @@ std::string clientAddressText(const client_table::Address &addr)
 std::string clientRowJson(const client_table::Entry &e, uint32_t uptimeMinute)
 {
     const uint32_t perMinute = e.minute == uptimeMinute ? e.minute_requests : 0;
+    const bool     hasPoll   = (e.v3 + e.v4) > 0;
+    const std::string pollMin = hasPoll ? std::to_string(e.poll_min) : "null";
+    const std::string pollMax = hasPoll ? std::to_string(e.poll_max) : "null";
     return std::format(
         "{{\"ip\":\"{}\",\"family\":{},\"requests\":{},\"answered\":{},\"kod\":{},"
         "\"limited\":{},\"malformed\":{},\"failed\":{},\"control\":{},\"v3\":{},\"v4\":{},"
-        "\"per_minute\":{},\"last_poll\":{},\"first_seen_s\":{},\"last_seen_s\":{}}}",
+        "\"per_minute\":{},\"last_poll\":{},\"poll_min\":{},\"poll_max\":{},"
+        "\"peak_minute\":{},\"first_seen_s\":{},\"last_seen_s\":{}}}",
         clientAddressText(e.addr), static_cast<unsigned>(e.addr.family), e.requests, e.answered,
         e.kod, e.limited, e.malformed, e.failed, e.control, e.v3, e.v4, perMinute,
-        static_cast<unsigned>(e.last_poll), e.first_s, e.last_s);
+        static_cast<unsigned>(e.last_poll), pollMin, pollMax, e.peak_minute, e.first_s, e.last_s);
 }
 
 const char *resetReasonText()

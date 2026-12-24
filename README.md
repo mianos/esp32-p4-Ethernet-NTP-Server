@@ -1146,9 +1146,12 @@ uses the source address the fast path already carries. There is no per-request
 allocation, no flash write and no per-request log line.
 
 The table is a hot set, not a census. An entry holds the source address and
-first and last seen uptime. It also carries query and outcome counts, NTP
-versions, the last poll exponent and requests in the current minute. When the
-table is full, the least recently seen probe is evicted. A small HyperLogLog
+first and last seen uptime. It also carries query and outcome counts and NTP
+versions. Each entry keeps the smallest and largest poll exponent seen in
+valid requests. It records the last poll exponent, the busiest minute's request
+count and requests in the current minute.
+
+When the table is full, the least recently seen probe is evicted. A small HyperLogLog
 over five one-minute bins estimates distinct sources when eviction makes the
 table an incomplete count. The estimate is exposed as `distinct` and is
 approximate.
@@ -1388,6 +1391,11 @@ bucket, active and distinct clients, top clients and top ASNs, and the full
 hot-table mirror. The viewer mirrors all 8,000 table rows, not only the 40 shown on
 the main page, and persists the mirror in its SQLite file. `/api/clients` and
 `/api/hot-table` return the full mirror with `epoch`, `seq` and its age.
+
+The live client table on both pages shows the poll exponent range, a rolling
+15-minute queries-per-minute rate and behaviour flags. Flags mark KoD, rate
+limiting, malformed, failed and control requests. They also mark sustained fast
+polling and bursty minutes.
 
 The history lives in the viewer's SQLite file, not on the board. The board still
 keeps only its bounded RAM table and change queue. Its queue is bounded to

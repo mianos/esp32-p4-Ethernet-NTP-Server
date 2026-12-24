@@ -110,6 +110,8 @@
   .clienttable td.net { max-width: 330px; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
   .clienttable td.ptr { max-width: 230px; overflow: hidden; text-overflow: ellipsis; color: var(--dim); }
   .clienttable td.bad { color: var(--warn); }
+  .clienttable td.fault { color: var(--bad); }
+  .clienttable td.rate { color: var(--warn); }
   .clienttable td.num { text-align: right; }
   .clienttable th.num { text-align: right; }
   .surveyline { display: flex; align-items: baseline; gap: 8px; font-family: var(--mono); font-size: 12px; }
@@ -237,7 +239,8 @@
   <div class="clientwrap">
     <table class="clienttable">
       <thead><tr><th>Source</th><th>Network / ASN</th><th>PTR</th>
-        <th class="num">q/min</th><th class="num">Total</th><th>Outcome</th><th>Last seen</th></tr></thead>
+        <th>Poll</th><th class="num">q/min 15m</th><th class="num">Total</th>
+        <th>Flag</th><th>Outcome</th><th>Last seen</th></tr></thead>
       <tbody id="clienttable"></tbody>
     </table>
   </div>
@@ -416,6 +419,27 @@ function ago(seconds) {
   return `${duration(seconds)} ago`;
 }
 
+function pollText(row) {
+  if (row.poll_min == null) return '—';
+  const lo = Math.pow(2, row.poll_min);
+  const hi = Math.pow(2, row.poll_max == null ? row.poll_min : row.poll_max);
+  if (lo === hi) return `${lo}s`;
+  const last = row.last_poll == null ? null : Math.pow(2, row.last_poll);
+  return last == null ? `${lo}–${hi}s` : `${lo}–${hi}s (last ${last}s)`;
+}
+
+function qpmText(row) {
+  if (row.qpm_15m != null) return Number(row.qpm_15m).toFixed(2);
+  return fmt(row.per_minute);
+}
+
+function flagDetails(row) {
+  const flags = row.flags || [];
+  if (!flags.length) return { text: '—', cls: '' };
+  const faults = flags.filter((f) => ['kod', 'limited', 'malformed', 'failed', 'control'].includes(f));
+  return { text: flags.join(' · '), cls: faults.length ? 'fault' : 'rate' };
+}
+
 function renderClients(body) {
   const c = body.clients || {};
   const tbody = $('clienttable');
@@ -466,15 +490,27 @@ function renderClients(body) {
     if (row.ptr) ptr.title = row.ptr;
     tr.appendChild(ptr);
 
+    const poll = document.createElement('td');
+    poll.textContent = pollText(row);
+    if (row.last_poll != null) poll.title = `last poll exponent ${row.last_poll}`;
+    tr.appendChild(poll);
+
     const perm = document.createElement('td');
     perm.className = 'num';
-    perm.textContent = fmt(row.per_minute);
+    perm.textContent = qpmText(row);
+    perm.title = `15-min rolling rate · current minute ${fmt(row.per_minute)} · peak minute ${fmt(row.peak_minute)}`;
     tr.appendChild(perm);
 
     const total = document.createElement('td');
     total.className = 'num';
     total.textContent = fmt(row.queries);
     tr.appendChild(total);
+
+    const flag = document.createElement('td');
+    const flagInfo = flagDetails(row);
+    flag.textContent = flagInfo.text;
+    if (flagInfo.cls) flag.className = flagInfo.cls;
+    tr.appendChild(flag);
 
     const outcome = document.createElement('td');
     const bits = [];

@@ -32,7 +32,9 @@ views. It lists the hot table sorted by current-minute rate, then total queries.
 The summary strip shows the approximate distinct count, active and tracked
 entries, cumulative outcomes and evictions. Each row adds the announcing ASN,
 country and prefix, plus reverse DNS, beside the address and its NTP outcome
-counts.
+counts. The row shows the poll exponent range and the last exponent. It shows a
+rolling 15-minute queries-per-minute rate and behaviour flags for faults and
+fast or bursty polling.
 
 Enrichment is optional and cached per address. It uses Team Cymru's DNS origin
 service and a reverse lookup. Without `dnspython` or without network access the
@@ -56,7 +58,7 @@ The full address stays in memory for enrichment and in `/clients`.
 
 ## Hot table mirror
 
-The viewer keeps a full mirror of the board's current 1,000-entry hot table in
+The viewer keeps a full mirror of the board's current 8,000-entry hot table in
 memory. Normal polling is incremental. The consumer sends the last sequence it
 applied, the device clears events up to that cursor and returns the next page of
 sequenced table changes. Each event carries the complete row after the update
@@ -158,6 +160,9 @@ poll dims a label instead of blanking the page.
 | `CLIENT_TOP` | `40` | client rows sent to the main page |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |
 | `CLIENT_RETENTION_D` | `30` | days of client summary and usage history |
+| `CLIENT_QPM_WINDOW_S` | `900` | rolling rate window for the live client table |
+| `CLIENT_FAST_QPM` | `1.5` | queries per minute above which a client is flagged fast |
+| `CLIENT_BURST_PEAK` | `8` | busiest-minute requests at which a client is flagged burst |
 | `MIRROR_SAVE_S` | `30` | seconds between persisted full mirror saves |
 
 `setup.sh` installs `dnspython` with the other dependencies. It is only needed

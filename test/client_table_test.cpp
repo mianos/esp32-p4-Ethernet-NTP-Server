@@ -84,6 +84,9 @@ int main()
                              ea->last_poll == 6);
     check("v3 row counters", eb && eb->requests == 2 && eb->kod == 1 && eb->control == 1 &&
                              eb->v3 == 1 && eb->last_poll == 10);
+    check("poll range tracked", ea && ea->poll_min == 6 && ea->poll_max == 6 &&
+                                  eb && eb->poll_min == 10 && eb->poll_max == 10);
+    check("peak minute tracked", ea && ea->peak_minute == 3 && eb && eb->peak_minute == 1);
     check("totals", meta.totals.requests == 7 && meta.totals.answered == 2 &&
                         meta.totals.kod == 1 && meta.totals.limited == 1 &&
                         meta.totals.malformed == 1 && meta.totals.failed == 1 &&
@@ -161,6 +164,26 @@ int main()
     n = table.readEntries(entries, client_table::kSlots, 1000, meta);
     check("hll estimate reasonable", meta.distinct >= 300 && meta.distinct <= 520);
     check("active window", meta.tracked > 200 && meta.active == meta.tracked && n == meta.tracked);
+
+    /* Poll exponent range covers valid poll fields only and peak counts all. */
+    {
+        client_table::ClientTable pollTable;
+        pollTable.reset(5);
+        const auto c = v4(198, 51, 100, 2);
+        pollTable.observe(c, client_table::Outcome::Answered, 4, 6, 600);
+        pollTable.observe(c, client_table::Outcome::Answered, 4, 4, 610);
+        pollTable.observe(c, client_table::Outcome::Malformed, 0, 0, 620);
+        pollTable.observe(c, client_table::Outcome::Answered, 3, 8, 630);
+        pollTable.observe(c, client_table::Outcome::Answered, 4, 5, 640);
+        client_table::Entry pollEntries[4];
+        client_table::Meta pollMeta;
+        const size_t pn = pollTable.readEntries(pollEntries, 4, 700, pollMeta);
+        check("poll range and peak", pn == 1 && pollEntries[0].poll_min == 4 &&
+                                         pollEntries[0].poll_max == 8 &&
+                                         pollEntries[0].last_poll == 5 &&
+                                         pollEntries[0].v4 == 3 && pollEntries[0].v3 == 1 &&
+                                         pollEntries[0].peak_minute == 5);
+    }
 
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed == 0 ? 0 : 1;
