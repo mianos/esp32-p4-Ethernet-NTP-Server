@@ -74,11 +74,11 @@ public:
     size_t clientsRead(client_table::Entry *out, size_t max, uint32_t nowS,
                        client_table::Meta &meta)
     {
-        return m_client_table.readEntries(out, max, nowS, meta);
+        return m_client_table->readEntries(out, max, nowS, meta);
     }
     void clientsMeta(uint32_t nowS, client_table::Meta &meta)
     {
-        m_client_table.readMeta(nowS, meta);
+        m_client_table->readMeta(nowS, meta);
     }
 
     /* A page of sequenced table-change events. `since` is the consumer's
@@ -86,7 +86,7 @@ public:
     size_t clientsEvents(uint64_t since, client_table::Event *out, size_t max,
                          client_table::EventMeta &meta)
     {
-        return m_client_table.eventsSince(since, out, max, meta);
+        return m_client_table->eventsSince(since, out, max, meta);
     }
 
     /* Counters for /healthz. `requests` is every datagram that arrived, so it
@@ -181,8 +181,13 @@ private:
                              const uint8_t *origin);
     void     reportServePath(int64_t nowUs);
 
+    /* The hot table and change queue are the largest objects here (~198 KB),
+     * so they are allocated once by makeClientTable(), which prefers PSRAM.
+     * Everything below stays in internal SRAM. */
+    static client_table::ClientTable *makeClientTable();
+
     std::unique_ptr<TimeRef> m_ref;
-    client_table::ClientTable m_client_table;
+    client_table::ClientTable *m_client_table = makeClientTable();
     std::atomic<bool>        m_running{false};
     std::atomic<bool>        m_fastPath{false};
     std::atomic<uint8_t>     m_dscp{0};

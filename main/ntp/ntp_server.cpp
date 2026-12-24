@@ -18,10 +18,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <optional>
 #include <string>
 
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_rom_sys.h"
@@ -643,6 +645,25 @@ NtpServer &NtpServer::instance()
     return server;
 }
 
+/* One allocation for the life of the boot. The table is touched only from
+ * task context on the work core, under its own locks; nothing DMA or an ISR
+ * reads it. PSRAM is cacheable, so the same code runs either way. */
+client_table::ClientTable *NtpServer::makeClientTable()
+{
+    constexpr size_t kSize = sizeof(client_table::ClientTable);
+#if CONFIG_SPIRAM
+    void *mem = heap_caps_aligned_alloc(alignof(client_table::ClientTable), kSize,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (mem != nullptr) {
+        ESP_LOGI(TAG, "client table in PSRAM (%u bytes)", static_cast<unsigned>(kSize));
+        return new (mem) client_table::ClientTable();
+    }
+    ESP_LOGW(TAG, "no PSRAM for the client table; using internal SRAM");
+#endif
+    ESP_LOGI(TAG, "client table in internal SRAM (%u bytes)", static_cast<unsigned>(kSize));
+    return new client_table::ClientTable();
+}
+
 void NtpServer::taskEntry(void *arg)
 {
     static_cast<NtpServer *>(arg)->serveLoop();
@@ -735,7 +756,7 @@ esp_err_t NtpServer::begin()
     if (!m_ref) {
         m_ref = makeTimeRef();
     }
-    m_client_table.reset(static_cast<uint32_t>(esp_random()));
+    m_client_table->reset(static_cast<uint32_t>(esp_random()));
 
     m_sock = sock;
     const bool fast = Settings::instance().ntpFastPath();
@@ -1116,7 +1137,7 @@ void NtpServer::serveLoop()
             m_dropped.fetch_add(1, std::memory_order_relaxed);
             m_malformed.fetch_add(1, std::memory_order_relaxed);
             if (haveClient) {
-                m_client_table.observe(caddr, client_table::Outcome::Malformed, 0, 0, clientNowS);
+                m_client_table->observe(caddr, client_table::Outcome::Malformed, 0, 0, clientNowS);
             }
             return;
         }
@@ -1130,8 +1151,8 @@ void NtpServer::serveLoop()
             m_dropped.fetch_add(1, std::memory_order_relaxed);
             m_limited.fetch_add(1, std::memory_order_relaxed);
             if (haveClient) {
-                m_client_table.observe(caddr, client_table::Outcome::Limited, req.version, req.poll,
-                                  clientNowS);
+                m_client_table->observe(caddr, client_table::Outcome::Limited, req.version, req.poll,
+                                         clientNowS);
             }
             return;
         }
@@ -1214,16 +1235,16 @@ void NtpServer::serveLoop()
         if (replyRc < 0) {
             ESP_LOGW(TAG, "sendto: errno %d", errno);
             if (haveClient) {
-                m_client_table.observe(caddr, client_table::Outcome::Failed, req.version, req.poll,
-                                  clientNowS);
+                m_client_table->observe(caddr, client_table::Outcome::Failed, req.version, req.poll,
+                                         clientNowS);
             }
         } else if (kod) {
             ++kodSent;
             ++winKod;
             m_kod.store(kodSent, std::memory_order_relaxed);
             if (haveClient) {
-                m_client_table.observe(caddr, client_table::Outcome::Kod, req.version, req.poll,
-                                  clientNowS);
+                m_client_table->observe(caddr, client_table::Outcome::Kod, req.version, req.poll,
+                                         clientNowS);
             }
         } else {
             /* The measured transmit stamp is counter time too, and is mapped
@@ -1246,8 +1267,8 @@ void NtpServer::serveLoop()
             ++winAnswered;
             m_answered.store(answered, std::memory_order_relaxed);
             if (haveClient) {
-                m_client_table.observe(caddr, client_table::Outcome::Answered, req.version, req.poll,
-                                  clientNowS);
+                m_client_table->observe(caddr, client_table::Outcome::Answered, req.version, req.poll,
+                                         clientNowS);
             }
             /* Counted only where the correction reached the wire: a zero lag
              * adds nothing, and an interleaved reply sends the measured stamp
@@ -1466,7 +1487,7 @@ void NtpServer::serveLoop()
                 m_dropped.fetch_add(1, std::memory_order_relaxed);
                 m_limited.fetch_add(1, std::memory_order_relaxed);
                 if (haveClient) {
-                    m_client_table.observe(caddr, client_table::Outcome::Limited, 0, 0, clientNowS);
+                    m_client_table->observe(caddr, client_table::Outcome::Limited, 0, 0, clientNowS);
                 }
             } else if ((packet[0] & 0x07) == kModeControl) {
                 const TimeReference ref = m_ref->reference();
@@ -1474,7 +1495,7 @@ void NtpServer::serveLoop()
                 fillControlFacts(facts, ref);
                 m_control.fetch_add(1, std::memory_order_relaxed);
                 if (haveClient) {
-                    m_client_table.observe(caddr, client_table::Outcome::Control, 0, 0, clientNowS);
+                    m_client_table->observe(caddr, client_table::Outcome::Control, 0, 0, clientNowS);
                 }
 
                 /* Fragments are sent back to back; ntpq gives up on holes. */

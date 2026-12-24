@@ -18,8 +18,10 @@ board's IP101 is driven over RMII.
 
 The module stacks 32 MB of PSRAM in the package. The firmware enables it in
 `SPIRAM_USE_CAPS_ALLOC` mode, so `malloc()` still returns internal SRAM and
-only an explicit PSRAM allocation uses the external pool. The hot table, the
-fast ring and every DMA buffer stay internal.
+only an explicit PSRAM allocation uses the external pool. The client hot table
+and its change queue are allocated from that pool at boot. They take about
+190 KB and are touched only from task context. The counters, the fast ring and
+every DMA buffer stay in internal SRAM.
 
 ## What you need
 

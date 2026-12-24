@@ -112,7 +112,8 @@ space stated in the commit when it moves by more than a few KB?
 4.5 Heap after the exercise (§2.5) is not falling.
 4.6 PSRAM is enabled in `SPIRAM_USE_CAPS_ALLOC` mode: `malloc()` still returns
     internal SRAM, and only an explicit `MALLOC_CAP_SPIRAM` allocation uses the
-    32 MB pool. Anything the fast path, an ISR or DMA touches stays internal.
+    32 MB pool. The client hot table and its event queue live there. Anything
+    the fast path, an ISR or DMA touches stays internal.
 
 ## 5. Persistence and recovery
 
