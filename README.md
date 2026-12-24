@@ -465,7 +465,7 @@ stands for the part of the prefix already written.
 | PTP | `ntpbox_ptp_info{mode=...}`, `ntpbox_ptp_frames_total`, `..._sync_sent_total`, `..._announce_sent_total`, `..._delay_resp_total`, `ntpbox_ptp_slave_offset_seconds`, `..._slave_measured_total` |
 | serving | `ntpbox_ntp_serving`, `..._stratum`, `..._leap`, `..._demoted`, `..._root_delay_seconds`, `..._root_dispersion_seconds`, `..._requests_total`, `..._answered_total`, `..._kod_total`, `..._dropped_total`, `..._clients`, `..._rate_per_minute`, `..._tx_lag_seconds`, `..._tx_scatter_seconds`, `..._tx_corrected_total`, `..._serve_bound_seconds`, `..._malformed_total`, `..._limited_total`, `..._interleaved_*`, `..._fast_dropped_total`, `..._fast_depth`, `..._fast_pushed_total`, `..._fast_popped_total`, `..._fast_max_depth` |
 | responder profile | `ntpbox_ntp_serve_prof_requests_total`, `..._total_avg_us`, `..._ref_avg_us`, `..._build_avg_us`, `..._send_avg_us`, `..._total_max_us`, `..._send_max_us` |
-| clients | `ntpbox_ntp_clients_tracked`, `ntpbox_ntp_clients_distinct`, `ntpbox_ntp_client_evictions_total`, `ntpbox_ntp_client_events_dropped_total` |
+| clients | `ntpbox_ntp_clients_tracked`, `ntpbox_ntp_clients_distinct`, `ntpbox_ntp_client_evictions_total`, `ntpbox_ntp_client_events_dropped_total`, `ntpbox_ntp_client_events_coalesced_total` |
 
 The families that only apply sometimes are absent rather than zero. So are the
 receiver's. Each waits for the message that answers it:
@@ -1157,13 +1157,23 @@ An event carries its `seq`, the complete row after the update and the address
 of any entry it evicted. `GET /clients/events?since=N` treats `N` as the last
 sequence the consumer processed. The device clears events at or below `N` and
 returns the next page with sequences, plus `first_seq`, `last_seq`, `next_seq`,
-`remaining`, `dropped` and `gap`. A normal viewer poll sends its cursor and
-applies the returned rows, so it does not fetch the whole table.
+`coalesced`, `remaining`, `dropped` and `gap`. A normal viewer poll sends its
+cursor and applies the returned rows, so it does not fetch the whole table.
+
+Repeated updates for one source are coalesced into a single queued event.
+The event keeps the first observation's sequence in `first_seq`, the latest in
+`seq` and the number folded in `updates`. Its row is the complete latest state,
+so the consumer can apply it directly. An eviction removes the victim's older
+queued event and is carried by the new source's event. The queue therefore
+holds at most one pending event per source, which keeps it far below 512 slots.
 
 `epoch` changes when the responder starts. `seq` climbs within an epoch on every
-observation. If `gap` is true, if the epoch changed, or if there is no mirror
-yet, the consumer resyncs with `GET /clients?top=0`. A reader that cannot take
-the hot table for a census should use `distinct` and the totals, not `tracked`.
+observation. Coalescing and evictions leave normal gaps in the returned
+sequences, so a gap in numbers is not an error. `gap` is set only when the
+cursor is past the latest event or an unacknowledged event was overwritten.
+If `gap` is true, if the epoch changed, or if there is no mirror yet, the
+consumer resyncs with `GET /clients?top=0`. A reader that cannot take the hot
+table for a census should use `distinct` and the totals, not `tracked`.
 
 The board reports addresses only. ASN, country, prefix and reverse DNS belong
 to the viewer, which caches them and looks them up without delaying a poll.

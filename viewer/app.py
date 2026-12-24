@@ -590,9 +590,12 @@ class Poller:
                 ip = text(row.get("ip"))
                 if ip:
                     rows[ip] = row
-        for event in response.get("events") or []:
+        events = response.get("events") or []
+        updates = 0
+        for event in events:
             if not isinstance(event, dict):
                 continue
+            updates += max(1, integer(event.get("updates")) or 1)
             evicted = text(event.get("evicted"))
             if evicted:
                 rows.pop(evicted, None)
@@ -611,6 +614,11 @@ class Poller:
             if key in response:
                 doc[key] = response[key]
         doc["seq"] = next_seq
+        # Supporting metadata for coalesced pages. `coalesced` is cumulative
+        # since the board booted; last_events/last_updates describe this page.
+        doc["coalesced"] = integer(response.get("coalesced")) or 0
+        doc["last_events"] = len(events)
+        doc["last_updates"] = updates
         self.clients = doc
         self.client_cursor = next_seq
         self.clients_last_ok = observed_at
@@ -1012,6 +1020,9 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
             "rows": fetched,
             "restored": poller.mirror_restored,
             "reset": poller.mirror_reset,
+            "coalesced": integer(raw.get("coalesced")) or 0,
+            "last_events": integer(raw.get("last_events")) or 0,
+            "last_updates": integer(raw.get("last_updates")) or 0,
         },
         "clients": rows,
     }

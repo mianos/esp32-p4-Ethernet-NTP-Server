@@ -64,17 +64,26 @@ sequenced table changes. Each event carries the complete row after the update
 and, when an insertion evicted another source, that evicted address. The viewer
 upserts or removes rows in sequence order.
 
+Repeated updates for one source are coalesced on the board. The event exposes
+`first_seq`, `seq` and `updates`, and the response reports the cumulative
+`coalesced` count. The viewer stores those in the mirror metadata as
+`coalesced`, `last_events` and `last_updates`. Sequence gaps are normal after
+coalescing or an eviction; `gap` means the cursor is ahead or an unacknowledged
+event was overwritten.
+
 The full table is fetched only on startup, after an epoch change or after a
-`gap`. The board's change queue holds 512 events. If the viewer falls behind
-farther than that, the response reports a gap and the viewer resynchronises with
-`/clients?top=0`. The same snapshot path is used for a box running older
-firmware that only has the old event endpoint.
+`gap`. The board's change queue holds 512 events and at most one pending event
+per source. If the viewer falls behind farther than that, the response reports
+a gap and the viewer resynchronises with `/clients?top=0`. The same snapshot
+path is used for a box running older firmware that only has the old event
+endpoint.
 
 The main page shows the top `CLIENT_TOP` rows. The full mirror is available at
 `/api/clients` and `/api/hot-table`, and the `Hot table mirror` section on the
 `/clients` page shows every row. `/api/clients?top=40` returns a slice. The
 mirror metadata carries `epoch`, `seq` (the applied cursor), `observed_at`,
-`age_s`, `stale`, `rows`, `restored` and `reset`.
+`age_s`, `stale`, `rows`, `restored`, `reset`, `coalesced`, `last_events` and
+`last_updates`.
 
 The latest full snapshot is persisted in the `client_mirror` table at most every
 `MIRROR_SAVE_S` seconds. On viewer startup the saved mirror is restored before

@@ -887,6 +887,7 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
             m.gaugeInt("ntpbox_ntp_clients_distinct", clients->distinct);
             m.counter("ntpbox_ntp_client_evictions_total", clients->evictions);
             m.counter("ntpbox_ntp_client_events_dropped_total", clients->event_dropped);
+            m.counter("ntpbox_ntp_client_events_coalesced_total", clients->event_coalesced);
         }
         m.gauge("ntpbox_ntp_rate_per_minute", counters.perMinute);
         /* The transmit correction, and the ServePath term in dispersion. */
@@ -1003,12 +1004,13 @@ esp_err_t NtpWebServer::clients_events_get_handler(httpd_req_t *req)
     body += std::format(
         "{{\"epoch\":\"{:08x}\",\"seq\":{},\"uptime_s\":{},\"since\":{},"
         "\"first_seq\":{},\"last_seq\":{},\"next_seq\":{},\"dropped\":{},"
-        "\"remaining\":{},\"gap\":{},\"window_s\":{},\"table_slots\":{},"
+        "\"coalesced\":{},\"remaining\":{},\"gap\":{},\"window_s\":{},\"table_slots\":{},"
         "\"tracked\":{},\"active\":{},\"distinct\":{},\"evictions\":{},"
         "\"totals\":{{\"requests\":{},\"answered\":{},\"kod\":{},\"limited\":{},"
         "\"malformed\":{},\"failed\":{},\"control\":{}}},\"events\":[",
         snap->epoch, snap->seq, snap->uptime_s, since, meta.oldest_seq, meta.last_seq,
-        meta.next_seq, meta.dropped, meta.remaining, meta.gap, client_table::kWindowS,
+        meta.next_seq, meta.dropped, meta.coalesced, meta.remaining, meta.gap,
+        client_table::kWindowS,
         static_cast<unsigned>(client_table::kSlots), snap->tracked, snap->active, snap->distinct,
         snap->evictions, snap->totals.requests, snap->totals.answered, snap->totals.kod,
         snap->totals.limited, snap->totals.malformed, snap->totals.failed, snap->totals.control);
@@ -1018,7 +1020,8 @@ esp_err_t NtpWebServer::clients_events_get_handler(httpd_req_t *req)
         if (i != 0) {
             body += ',';
         }
-        body += std::format("{{\"seq\":{}", event.seq);
+        body += std::format("{{\"seq\":{},\"first_seq\":{},\"updates\":{}", event.seq,
+                            event.first_seq, event.updates);
         if (event.has_evicted != 0) {
             body += std::format(",\"evicted\":\"{}\"", clientAddressText(event.evicted));
         }

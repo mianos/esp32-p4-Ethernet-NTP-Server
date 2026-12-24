@@ -448,7 +448,7 @@ function renderLive(payload) {
   const rows = live.clients || [];
   $('livenote').textContent = live.available === false
     ? `unavailable${live.error ? ' (' + live.error + ')' : ''}`
-    : `${fmt(rows.length)} rows · ${fmt(live.active)} active${live.stale ? ' · stale' : ''}`;
+    : `${fmt(rows.length)} rows · ${fmt(live.active)} active${live.stale ? ' · stale' : ''}${live.mirror?.coalesced ? ' · ' + fmt(live.mirror.coalesced) + ' updates coalesced' : ''}`;
   if (!live.available) {
     const tr = document.createElement('tr');
     const tdEl = td('Live table unavailable until the board publishes /clients.');

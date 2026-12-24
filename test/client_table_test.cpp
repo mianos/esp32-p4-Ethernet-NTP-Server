@@ -89,16 +89,17 @@ int main()
     client_table::Event event[16];
     client_table::EventMeta meta;
     size_t got = table.eventsSince(0, event, 16, meta);
-    check("queue has every observation", got == 7 && meta.last_seq == 7 && meta.oldest_seq == 1 &&
-                                             !meta.gap && meta.remaining == 0);
-    check("first event carries full state", event[0].seq == 1 && event[0].entry.requests == 1 &&
-                                                event[0].entry.answered == 1 &&
-                                                event[0].entry.v4 == 1);
-    check("last event carries full state", event[6].seq == 7 && event[6].entry.control == 1 &&
-                                                event[6].entry.v3 == 1);
-    /* Acknowledging up to 3 clears those events and returns the rest. */
-    got = table.eventsSince(3, event, 16, meta);
-    check("ack clears through cursor", got == 4 && event[0].seq == 4 && meta.oldest_seq == 4 &&
+    check("repeated source coalesced", got == 2 && event[0].seq == 6 && event[0].first_seq == 1 &&
+                                             event[0].updates == 5 && event[0].entry.requests == 5 &&
+                                             event[0].entry.answered == 2 && event[0].entry.v4 == 4);
+    check("second source coalesced", event[1].seq == 7 && event[1].first_seq == 3 &&
+                                           event[1].updates == 2 && event[1].entry.requests == 2 &&
+                                           event[1].entry.v3 == 1);
+    check("coalescing count", meta.coalesced == 5 && meta.last_seq == 7 && meta.oldest_seq == 6 &&
+                                    !meta.gap && meta.remaining == 0);
+    /* Acknowledging through 6 clears the first source and returns the other. */
+    got = table.eventsSince(6, event, 16, meta);
+    check("ack clears through cursor", got == 1 && event[0].seq == 7 && meta.oldest_seq == 7 &&
                                            meta.next_seq == 7 && !meta.gap);
     got = table.eventsSince(7, event, 16, meta);
     check("ack all leaves queue empty", got == 0 && meta.last_seq == 7 && meta.oldest_seq == 0 &&
@@ -122,8 +123,9 @@ int main()
     check("totals survive eviction", s->totals.requests == 600 && s->totals.answered == 600);
     static client_table::Event queued[512];
     got = table.eventsSince(0, queued, 512, meta);
-    check("queue bounded", got == 512 && meta.last_seq == 600 && meta.dropped == 88 &&
-                               meta.oldest_seq == 89 && meta.gap && meta.remaining == 0);
+    check("queue holds one event per source", got > 0 && got <= client_table::kSlots &&
+                                                    meta.last_seq == 600 && meta.dropped == 0 &&
+                                                    !meta.gap && meta.oldest_seq != 0);
     bool evictRecorded = false;
     for (size_t i = 0; i < got; ++i) {
         if (queued[i].has_evicted != 0 && queued[i].evicted.family == 4) {
@@ -133,8 +135,20 @@ int main()
     }
     check("eviction named in event", evictRecorded);
     got = table.eventsSince(600, queued, 512, meta);
-    check("queue clears after ack", got == 0 && meta.oldest_seq == 0 && meta.dropped == 88);
+    check("queue clears after ack", got == 0 && meta.oldest_seq == 0 && meta.dropped == 0);
     check("hll grows", s->distinct > 300 && s->distinct < 900);
+
+    /* Heavy repetition of one source is one event, not queue pressure. */
+    table.reset(77);
+    for (unsigned i = 0; i < 1000; ++i) {
+        table.observe(v4(198, 51, 100, 1), client_table::Outcome::Answered, 4, 6, 100 + i);
+    }
+    got = table.eventsSince(0, queued, 512, meta);
+    check("one source one event", got == 1 && queued[0].seq == 1000 &&
+                                        queued[0].first_seq == 1 && queued[0].updates == 1000 &&
+                                        meta.coalesced == 999 && meta.last_seq == 1000 &&
+                                        meta.oldest_seq == 1000 && !meta.gap);
+    check("coalescing avoids gaps", meta.dropped == 0 && meta.remaining == 0);
 
     /* A distinct set large enough for HLL to matter. */
     table.reset(9);

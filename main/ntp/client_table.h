@@ -112,7 +112,9 @@ struct Totals {
  * the observation evicted another source to make room, that source is named
  * here and is removed before the upsert is applied. */
 struct Event {
-    uint64_t seq = 0;
+    uint64_t seq = 0;        /* latest observation represented by this event */
+    uint64_t first_seq = 0;  /* first observation folded into it */
+    uint32_t updates = 0;    /* observations folded, 1 for an uncoalesced event */
     uint8_t  has_evicted = 0;
     Address  evicted;
     Entry    entry;
@@ -122,6 +124,7 @@ struct EventMeta {
     uint64_t oldest_seq = 0;
     uint64_t last_seq = 0;
     uint64_t next_seq = 0;
+    uint64_t coalesced = 0;  /* observations folded into existing queue events */
     uint32_t dropped = 0;
     uint32_t remaining = 0;
     bool     gap = false;
@@ -136,6 +139,7 @@ struct Snapshot {
     uint32_t distinct = 0;
     uint32_t evictions = 0;
     uint32_t event_dropped = 0;
+    uint64_t event_coalesced = 0;
     Totals   totals;
 
     Entry entries[kSlots];
@@ -143,7 +147,8 @@ struct Snapshot {
 
 static_assert(sizeof(Address) <= 18, "Address is stored in every table slot");
 static_assert(sizeof(Entry) <= 80, "client table grew past its slot budget");
-static_assert(sizeof(Event) <= 112, "change event grew past its slot budget");
+static_assert(sizeof(Event) <= 128, "change event grew past its slot budget");
+static_assert(kSlots <= kEventSlots, "queue must hold at least one event per table slot");
 static_assert(sizeof(Snapshot) <= 24576, "snapshot double buffer is too large");
 
 /* HyperLogLog with five one-minute registers. The estimate is for the last
@@ -241,6 +246,8 @@ public:
         m_event_head = 0;
         m_event_count = 0;
         m_event_dropped = 0;
+        m_event_dropped_seq = 0;
+        m_event_coalesced = 0;
         m_event_last_seq = 0;
         std::memset(static_cast<void *>(m_event_queue), 0, sizeof(m_event_queue));
         unlockEvents();
@@ -323,28 +330,19 @@ public:
 
         meta.oldest_seq = oldest;
         meta.last_seq = latest;
+        meta.coalesced = m_event_coalesced;
         meta.dropped = static_cast<uint32_t>(m_event_dropped);
+        /* Coalescing removes intermediate events and evictions remove the
+         * victim's old event, so sequence gaps are normal. A gap is real only
+         * when an unacknowledged event was overwritten or the cursor is past
+         * the latest event. */
         meta.gap = (latest == 0 && since != 0) || since > latest ||
-                   (oldest != 0 && since + 1 < oldest) ||
-                   (oldest == 0 && latest > since);
+                   (m_event_dropped_seq != 0 && since < m_event_dropped_seq);
 
-        size_t copied = 0;
-        while (copied < max && copied < m_event_count) {
-            const Event &event = m_event_queue[(m_event_head + copied) % kEventSlots];
-            if (event.seq <= since) {
-                ++copied;
-                continue;
-            }
-            out[copied] = event;
-            ++copied;
-        }
-        /* The loop above skips any already-acked prefix that remained because
-         * a previous request asked for a smaller since; that is fine. */
         size_t outCount = 0;
-        for (size_t i = 0; i < copied; ++i) {
-            if (out[i].seq > since) {
-                out[outCount++] = out[i];
-            }
+        while (outCount < max && outCount < m_event_count) {
+            out[outCount] = m_event_queue[(m_event_head + outCount) % kEventSlots];
+            ++outCount;
         }
         meta.remaining = m_event_count > outCount ? static_cast<uint32_t>(m_event_count - outCount) : 0;
         meta.next_seq = outCount > 0 ? out[outCount - 1].seq : since;
@@ -366,6 +364,7 @@ public:
         s.distinct = m_hll.estimate(nowS);
         s.evictions = m_evictions;
         s.event_dropped = static_cast<uint32_t>(m_event_dropped);
+        s.event_coalesced = m_event_coalesced;
         s.totals = m_totals;
 
         uint32_t tracked = 0;
@@ -404,13 +403,55 @@ private:
     void pushEvent(uint64_t seq, const Entry &entry, bool hasEvicted, const Address &evicted)
     {
         lockEvents();
+        const auto removeAt = [&](uint32_t position) {
+            for (uint32_t i = position; i + 1 < m_event_count; ++i) {
+                m_event_queue[(m_event_head + i) % kEventSlots] =
+                    m_event_queue[(m_event_head + i + 1) % kEventSlots];
+            }
+            --m_event_count;
+        };
+
+        uint64_t firstSeq = seq;
+        uint32_t updates = 1;
+        /* One pending event per source: fold a repeated update into the old
+         * event's range and move the result to the tail so queue order follows
+         * the latest sequence. */
+        for (uint32_t i = 0; i < m_event_count;) {
+            Event &existing = m_event_queue[(m_event_head + i) % kEventSlots];
+            if (addressEqual(existing.entry.addr, entry.addr)) {
+                firstSeq = existing.first_seq;
+                updates = existing.updates + 1;
+                removeAt(i);
+                ++m_event_coalesced;
+                break;
+            }
+            ++i;
+        }
+        /* An eviction is carried by the new source's event. Drop any pending
+         * older copy of the victim so the queue never holds both a stale row
+         * and the eviction that replaces it. */
+        if (hasEvicted) {
+            for (uint32_t i = 0; i < m_event_count;) {
+                Event &existing = m_event_queue[(m_event_head + i) % kEventSlots];
+                if (addressEqual(existing.entry.addr, evicted)) {
+                    removeAt(i);
+                } else {
+                    ++i;
+                }
+            }
+        }
+
         if (m_event_count == kEventSlots) {
+            const Event &dropped = m_event_queue[m_event_head];
+            m_event_dropped_seq = dropped.seq;
             m_event_head = (m_event_head + 1) % kEventSlots;
             --m_event_count;
             ++m_event_dropped;
         }
         Event event = {};
         event.seq = seq;
+        event.first_seq = firstSeq;
+        event.updates = updates;
         event.has_evicted = hasEvicted ? 1 : 0;
         event.evicted = evicted;
         event.entry = entry;
@@ -475,6 +516,8 @@ private:
     uint32_t    m_event_head = 0;
     uint32_t    m_event_count = 0;
     uint64_t    m_event_dropped = 0;
+    uint64_t    m_event_dropped_seq = 0;
+    uint64_t    m_event_coalesced = 0;
     uint64_t    m_event_last_seq = 0;
     std::atomic_flag m_event_lock = ATOMIC_FLAG_INIT;
     DistinctHll m_hll;
