@@ -189,6 +189,60 @@ int main()
         check("peak resets in next block", pn2 == 1 && pollEntries[0].peak_minute == 1);
     }
 
+    /* Malformed breakdown rides in the entry and the totals. */
+    {
+        client_table::ClientTable malTable;
+        malTable.reset(6);
+        const auto c = v4(198, 51, 100, 3);
+        client_table::MalformedSample legacy;
+        legacy.reason = client_table::MalformedReason::Version;
+        legacy.len    = 48;
+        legacy.b0     = 0x08;
+        legacy.head[0] = 0x08;
+        malTable.observe(c, client_table::Outcome::Malformed, 0, 0, 1000, &legacy);
+        malTable.observe(c, client_table::Outcome::Malformed, 0, 0, 1001, &legacy);
+        client_table::MalformedSample v2;
+        v2.reason = client_table::MalformedReason::Version;
+        v2.len    = 48;
+        v2.b0     = 0x12; /* version 2, mode 2 */
+        v2.head[0] = 0x12;
+        malTable.observe(c, client_table::Outcome::Malformed, 0, 0, 1002, &v2);
+        client_table::MalformedSample mode;
+        mode.reason = client_table::MalformedReason::Mode;
+        mode.len    = 48;
+        mode.b0     = 0x19; /* version 3, mode 1 */
+        mode.head[0] = 0x19;
+        malTable.observe(c, client_table::Outcome::Malformed, 0, 0, 1003, &mode);
+        client_table::MalformedSample shortPacket;
+        shortPacket.reason = client_table::MalformedReason::Short;
+        shortPacket.len    = 12;
+        shortPacket.b0     = 0x23;
+        shortPacket.head[0] = 0x23;
+        malTable.observe(c, client_table::Outcome::Malformed, 0, 0, 1004, &shortPacket);
+        client_table::Entry malEntries[2];
+        client_table::Meta malMeta;
+        const size_t mn = malTable.readEntries(malEntries, 2, 1100, malMeta);
+        check("malformed total kept", mn == 1 && malEntries[0].malformed == 5);
+        check("malformed reasons split", malEntries[0].malformed_v1 == 2 &&
+                                             malEntries[0].malformed_version == 1 &&
+                                             malEntries[0].malformed_mode == 1 &&
+                                             malEntries[0].malformed_short == 1);
+        check("malformed shapes recorded",
+              (malEntries[0].malformed_shapes[0] & (1u << (1 * 8 + 0))) != 0 &&
+              (malEntries[0].malformed_shapes[0] & (1u << (2 * 8 + 2))) != 0 &&
+              (malEntries[0].malformed_shapes[0] & (1u << (3 * 8 + 1))) != 0 &&
+              (malEntries[0].malformed_shapes[0] & (1u << (3 * 8 + 3))) == 0);
+        check("malformed last sample", malEntries[0].last_malformed_len == 12 &&
+                                           malEntries[0].last_malformed_b0 == 0x23 &&
+                                           malEntries[0].last_malformed_head[0] == 0x23 &&
+                                           malEntries[0].last_malformed_head[1] == 0);
+        check("malformed totals split", malMeta.totals.malformed == 5 &&
+                                            malMeta.totals.malformed_v1 == 2 &&
+                                            malMeta.totals.malformed_version == 1 &&
+                                            malMeta.totals.malformed_mode == 1 &&
+                                            malMeta.totals.malformed_short == 1);
+    }
+
     std::printf("%d checks, %d failed\n", checks, failed);
     return failed == 0 ? 0 : 1;
 }

@@ -446,22 +446,30 @@ struct Request {
     uint8_t transmit[kStampBytes] = {};
 };
 
+enum class ParseResult : uint8_t {
+    Ok,
+    Short,
+    BadVersion,
+    BadMode,
+};
+
 /* A client-mode (3) request of version 3 or 4 and at least 48 bytes. Other
  * modes are not answered (mode 6 is handled before this). Extension fields are
- * ignored. */
-bool parseRequest(const uint8_t *packet, int len, Request &req)
+ * ignored. The rejection reason comes back so the client table can keep a
+ * breakdown instead of one opaque malformed counter. */
+ParseResult parseRequest(const uint8_t *packet, int len, Request &req)
 {
     if (len < static_cast<int>(kPacketBytes)) {
-        return false;
+        return ParseResult::Short;
     }
 
     req.version = static_cast<uint8_t>((packet[0] >> 3) & 0x07);
     req.mode    = static_cast<uint8_t>(packet[0] & 0x07);
     if (req.version != 3 && req.version != 4) {
-        return false;
+        return ParseResult::BadVersion;
     }
     if (req.mode != kModeClient) {
-        return false;
+        return ParseResult::BadMode;
     }
 
     /* Echoed, as RFC 5905 requires. */
@@ -469,7 +477,7 @@ bool parseRequest(const uint8_t *packet, int len, Request &req)
     std::memcpy(req.origin, packet + kOriginOffset, kStampBytes);
     std::memcpy(req.receive, packet + kReceiveOffset, kStampBytes);
     std::memcpy(req.transmit, packet + kTransmitOffset, kStampBytes);
-    return true;
+    return ParseResult::Ok;
 }
 
 /* Always 48 bytes, never more than the request. A non-null `savedTransmit`
@@ -1131,13 +1139,26 @@ void NtpServer::serveLoop()
         const client_table::Address caddr     = clientAddress(from);
         const bool                   haveClient = caddr.family != 0;
         const uint32_t               clientNowS = nowMs / 1000;
-        if (!parseRequest(packet, len, req)) {
+        const ParseResult parsed = parseRequest(packet, len, req);
+        if (parsed != ParseResult::Ok) {
             ++dropped;
             ++winDropped;
             m_dropped.fetch_add(1, std::memory_order_relaxed);
             m_malformed.fetch_add(1, std::memory_order_relaxed);
             if (haveClient) {
-                m_client_table->observe(caddr, client_table::Outcome::Malformed, 0, 0, clientNowS);
+                client_table::MalformedSample sample;
+                sample.reason = parsed == ParseResult::Short
+                                    ? client_table::MalformedReason::Short
+                                : parsed == ParseResult::BadVersion
+                                    ? client_table::MalformedReason::Version
+                                    : client_table::MalformedReason::Mode;
+                sample.len = len;
+                sample.b0  = len > 0 ? packet[0] : 0;
+                for (int i = 0; i < 4 && i < len; ++i) {
+                    sample.head[i] = packet[i];
+                }
+                m_client_table->observe(caddr, client_table::Outcome::Malformed, 0, 0, clientNowS,
+                                        &sample);
             }
             return;
         }

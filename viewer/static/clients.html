@@ -85,6 +85,12 @@
   td.bad { color: var(--warn); }
   td.fault { color: var(--bad); }
   td.rate { color: var(--warn); }
+  td.detail { white-space: normal; min-width: 150px; max-width: 280px; }
+  .flagblock { display: flex; flex-direction: column; gap: 1px; font-size: 11px; line-height: 1.35; }
+  .flagblock .flaghead { color: var(--bad); font-weight: 600; }
+  .flagblock .reason { color: var(--ink); }
+  .flagblock .shape { color: var(--dim); }
+  .flagblock .sample { color: var(--warn); }
   .muted { color: var(--faint); }
   .foot { color: var(--faint); font-size: 11px; margin-top: 12px; font-family: var(--mono); }
   .share { width: 64px; height: 5px; background: #232e37; border-radius: 3px; overflow: hidden; display: inline-block; vertical-align: middle; margin-left: 6px; }
@@ -171,7 +177,7 @@
     <table>
       <thead><tr><th>Source</th><th>Network / ASN</th><th>PTR</th>
         <th>Poll</th><th class="num">q/min 15m</th><th class="num">Total</th>
-        <th>Flag</th><th>Outcome</th><th>Last seen</th></tr></thead>
+        <th>Flag</th><th>Malformed detail</th><th>Outcome</th><th>Last seen</th></tr></thead>
       <tbody id="liveclients"></tbody>
     </table>
   </div>
@@ -472,6 +478,71 @@ function flagDetails(row) {
   return { text: flags.join(' · '), cls: faults.length ? 'fault' : 'rate' };
 }
 
+function shapeLabel(shape) {
+  const m = /^v(\d)\/m(\d)$/.exec(shape || '');
+  if (!m) return shape;
+  const version = Number(m[1]);
+  const mode = Number(m[2]);
+  if (version === 1 && mode === 0) return 'v1/mode0 (NTPv1 legacy)';
+  return `v${version}/mode${mode}`;
+}
+
+function headHex(head) {
+  return String(head || '').replace(/(..)/g, '$1 ').trim();
+}
+
+/* The malformed row block is rebuilt from the board payload on every poll;
+ * renderLive() replaces the whole table body, so nothing is cached in DOM. */
+function malformedCell(row) {
+  const cell = td('', 'detail');
+  if (!row.malformed) {
+    cell.classList.add('muted');
+    return cell;
+  }
+  cell.textContent = '';
+  const block = document.createElement('div');
+  block.className = 'flagblock';
+  const head = document.createElement('div');
+  head.className = 'flaghead';
+  head.textContent = `${fmt(row.malformed)} malformed`;
+  block.appendChild(head);
+  const reasons = [];
+  if (row.malformed_v1) reasons.push(`${fmt(row.malformed_v1)} NTPv1 (legacy)`);
+  if (row.malformed_version) reasons.push(`${fmt(row.malformed_version)} bad version`);
+  if (row.malformed_mode) reasons.push(`${fmt(row.malformed_mode)} wrong mode`);
+  if (row.malformed_short) reasons.push(`${fmt(row.malformed_short)} short (<48 B)`);
+  for (const reason of reasons) {
+    const line = document.createElement('div');
+    line.className = 'reason';
+    line.textContent = reason;
+    block.appendChild(line);
+  }
+  const shapes = row.malformed_shapes || [];
+  if (shapes.length) {
+    const line = document.createElement('div');
+    line.className = 'shape';
+    line.textContent = `seen: ${shapes.slice(0, 6).map(shapeLabel).join(', ')}${shapes.length > 6 ? ' …' : ''}`;
+    block.appendChild(line);
+  }
+  const last = row.malformed_last;
+  if (last && (last.len != null || last.head)) {
+    const line = document.createElement('div');
+    line.className = 'sample';
+    const parts = [];
+    if (last.len != null) parts.push(`${fmt(last.len)} B`);
+    if (last.head) parts.push(headHex(last.head));
+    if (last.b0 != null) {
+      const version = (Number(last.b0) >> 3) & 7;
+      const mode = Number(last.b0) & 7;
+      parts.push(`v${version}/mode${mode}`);
+    }
+    line.textContent = `last: ${parts.join(' · ')}`;
+    block.appendChild(line);
+  }
+  cell.appendChild(block);
+  return cell;
+}
+
 function renderLive(payload) {
   const tbody = $('liveclients');
   tbody.replaceChildren();
@@ -483,13 +554,13 @@ function renderLive(payload) {
   if (!live.available) {
     const tr = document.createElement('tr');
     const tdEl = td('Live table unavailable until the board publishes /clients.');
-    tdEl.colSpan = 9; tdEl.className = 'empty'; tr.appendChild(tdEl); tbody.appendChild(tr);
+    tdEl.colSpan = 10; tdEl.className = 'empty'; tr.appendChild(tdEl); tbody.appendChild(tr);
     return;
   }
   if (!rows.length) {
     const tr = document.createElement('tr');
     const tdEl = td('No live clients in the table yet.');
-    tdEl.colSpan = 9; tdEl.className = 'empty'; tr.appendChild(tdEl); tbody.appendChild(tr);
+    tdEl.colSpan = 10; tdEl.className = 'empty'; tr.appendChild(tdEl); tbody.appendChild(tr);
     return;
   }
   for (const row of rows) {
@@ -506,6 +577,7 @@ function renderLive(payload) {
     tr.appendChild(td(fmt(row.queries), 'num'));
     const flagInfo = flagDetails(row);
     tr.appendChild(td(flagInfo.text, flagInfo.cls));
+    tr.appendChild(malformedCell(row));
     const out = td(outcomeText(row)); if (row.limited || row.malformed || row.failed) out.className = 'bad'; tr.appendChild(out);
     tr.appendChild(td(ago(row.last_seen_age_s)));
     tbody.appendChild(tr);

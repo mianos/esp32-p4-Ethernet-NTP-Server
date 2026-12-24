@@ -45,6 +45,22 @@ enum class Outcome : uint8_t {
     Control,
 };
 
+/* Why parseRequest() rejected a packet. Kept per entry so the viewer can
+ * show what a malformed client actually sent instead of one opaque count. */
+enum class MalformedReason : uint8_t {
+    Short,   /* fewer than 48 bytes */
+    Version, /* version is not 3 or 4 (legacy v1 is the common case) */
+    Mode,    /* version 3 or 4, but mode is not client (3) */
+};
+
+/* What the responder saw for one rejected packet. */
+struct MalformedSample {
+    MalformedReason reason = MalformedReason::Short;
+    int             len    = 0;
+    uint8_t         b0     = 0; /* first byte: LI, version, mode; 0 when len == 0 */
+    uint8_t         head[4] = {}; /* first four wire bytes, zero-filled */
+};
+
 struct Address {
     uint8_t family = 0; /* 4 or 6 */
     uint8_t bytes[16] = {};
@@ -104,6 +120,17 @@ struct Entry {
     uint32_t v3 = 0;
     uint32_t v4 = 0;
     uint32_t peak_minute = 0; /* busiest minute in the current kPeakBlockMin block */
+    /* Malformed detail, so a rejected packet is a breakdown rather than one
+     * opaque counter. Sixteen-bit reason counts saturate; the total
+     * `malformed` above stays 32-bit. */
+    uint32_t malformed_shapes[2] = {}; /* bit (version * 8 + mode), 0..63 */
+    uint16_t malformed_short = 0;      /* fewer than 48 bytes */
+    uint16_t malformed_v1 = 0;         /* version 1, the legacy layout */
+    uint16_t malformed_version = 0;    /* other bad version (not 1, 3 or 4) */
+    uint16_t malformed_mode = 0;       /* version 3/4, mode != client */
+    uint16_t last_malformed_len = 0;   /* clamped to 0xffff */
+    uint8_t  last_malformed_b0 = 0;    /* first byte: LI, version, mode */
+    uint8_t  last_malformed_head[4] = {}; /* first four wire bytes, zero-filled */
     uint8_t  last_poll = 0;   /* most recent valid poll exponent */
     uint8_t  poll_min = 0;    /* smallest poll exponent seen (v3/v4 only) */
     uint8_t  poll_max = 0;    /* largest poll exponent seen (v3/v4 only) */
@@ -115,9 +142,54 @@ struct Totals {
     uint32_t kod = 0;
     uint32_t limited = 0;
     uint32_t malformed = 0;
+    uint32_t malformed_short = 0;
+    uint32_t malformed_v1 = 0;
+    uint32_t malformed_version = 0;
+    uint32_t malformed_mode = 0;
     uint32_t failed = 0;
     uint32_t control = 0;
 };
+
+/* Fold one rejected packet into an entry and the totals. */
+inline void recordMalformed(Entry &e, Totals &totals, const MalformedSample &m)
+{
+    e.last_malformed_len = m.len < 0 ? 0
+                          : (m.len > 0xffff ? 0xffff : static_cast<uint16_t>(m.len));
+    e.last_malformed_b0 = m.b0;
+    std::memcpy(e.last_malformed_head, m.head, sizeof(e.last_malformed_head));
+    const auto bump16 = [](uint16_t &value) {
+        if (value != 0xffffu) {
+            ++value;
+        }
+    };
+    switch (m.reason) {
+    case MalformedReason::Short:
+        bump16(e.malformed_short);
+        ++totals.malformed_short;
+        break;
+    case MalformedReason::Version: {
+        const uint8_t version = static_cast<uint8_t>((m.b0 >> 3) & 0x07);
+        if (version == 1) {
+            bump16(e.malformed_v1);
+            ++totals.malformed_v1;
+        } else {
+            bump16(e.malformed_version);
+            ++totals.malformed_version;
+        }
+        break;
+    }
+    case MalformedReason::Mode:
+        bump16(e.malformed_mode);
+        ++totals.malformed_mode;
+        break;
+    }
+    if (m.reason != MalformedReason::Short) {
+        const uint8_t version = static_cast<uint8_t>((m.b0 >> 3) & 0x07);
+        const uint8_t mode    = static_cast<uint8_t>(m.b0 & 0x07);
+        const uint8_t bit     = static_cast<uint8_t>(version * 8 + mode);
+        e.malformed_shapes[bit / 32] |= (1u << (bit % 32));
+    }
+}
 
 /* One observation, carrying the complete entry state after it. The consumer
  * replaces its copy of this source, so replaying an event is idempotent. If
@@ -160,8 +232,8 @@ struct Meta {
 
 static_assert(kWindowS == kPeakBlockMin * 60, "peak block is the window in minutes");
 static_assert(sizeof(Address) <= 18, "Address is stored in every table slot");
-static_assert(sizeof(Entry) <= 80, "client table grew past its slot budget");
-static_assert(sizeof(Event) <= 128, "change event grew past its slot budget");
+static_assert(sizeof(Entry) <= 104, "client table grew past its slot budget");
+static_assert(sizeof(Event) <= 144, "change event grew past its slot budget");
 /* The table and the queue are one PSRAM allocation made at boot. Keep them a
  * small slice of the 32 MB pool, and keep the table at least as wide as the
  * queue. The queue may be narrower: an overflow is reported in `dropped`. */
@@ -277,7 +349,8 @@ public:
     uint32_t epoch() const { return m_epoch; }
     uint64_t seq() const { return m_seq; }
 
-    void observe(const Address &addr, Outcome outcome, uint8_t version, uint8_t poll, uint32_t nowS)
+    void observe(const Address &addr, Outcome outcome, uint8_t version, uint8_t poll,
+                 uint32_t nowS, const MalformedSample *malformed = nullptr)
     {
         if (addr.family != 4 && addr.family != 6) {
             return;
@@ -337,6 +410,9 @@ public:
         case Outcome::Malformed: ++e->malformed; ++m_totals.malformed; break;
         case Outcome::Failed:    ++e->failed;    ++m_totals.failed;    break;
         case Outcome::Control:   ++e->control;   ++m_totals.control;   break;
+        }
+        if (outcome == Outcome::Malformed && malformed != nullptr) {
+            recordMalformed(*e, m_totals, *malformed);
         }
         m_hll.observe(addr, nowS);
         pushEvent(m_seq, *e, evicted.family != 0, evicted);

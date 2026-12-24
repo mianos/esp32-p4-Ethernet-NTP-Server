@@ -1049,6 +1049,18 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         origin = poller.enricher.get(ip) or {}
         first = integer(row.get("first_seen_s"))
         last = integer(row.get("last_seen_s"))
+        shapes = row.get("malformed_shapes")
+        shapes = [text(shape, 8) for shape in shapes if isinstance(shape, str)] \
+            if isinstance(shapes, list) else []
+        malformed_last = row.get("malformed_last")
+        if isinstance(malformed_last, dict):
+            malformed_last = {
+                "len": integer(malformed_last.get("len")) or 0,
+                "b0": integer(malformed_last.get("b0")) or 0,
+                "head": text(malformed_last.get("head"), 16) or "",
+            }
+        else:
+            malformed_last = None
         entry: dict[str, Any] = {
             "ip": _mask_ip(ip) if CLIENT_IPS == "masked" else ip,
             "family": integer(row.get("family")),
@@ -1057,6 +1069,12 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
             "kod": integer(row.get("kod")) or 0,
             "limited": integer(row.get("limited")) or 0,
             "malformed": integer(row.get("malformed")) or 0,
+            "malformed_short": integer(row.get("malformed_short")) or 0,
+            "malformed_v1": integer(row.get("malformed_v1")) or 0,
+            "malformed_version": integer(row.get("malformed_version")) or 0,
+            "malformed_mode": integer(row.get("malformed_mode")) or 0,
+            "malformed_shapes": shapes,
+            "malformed_last": malformed_last,
             "failed": integer(row.get("failed")) or 0,
             "control": integer(row.get("control")) or 0,
             "v3": integer(row.get("v3")) or 0,

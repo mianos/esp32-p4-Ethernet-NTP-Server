@@ -181,9 +181,10 @@ private:
                              const uint8_t *origin);
     void     reportServePath(int64_t nowUs);
 
-    /* The hot table and change queue are the largest objects here (~198 KB),
-     * so they are allocated once by makeClientTable(), which prefers PSRAM.
-     * Everything below stays in internal SRAM. */
+    /* The hot table and change queue are the largest objects here (~953 KiB:
+     * 8,000 x 104 B table plus 1,000 x 144 B queue), so they are allocated
+     * once by makeClientTable(), which prefers PSRAM. Everything below stays
+     * in internal SRAM. */
     static client_table::ClientTable *makeClientTable();
 
     std::unique_ptr<TimeRef> m_ref;

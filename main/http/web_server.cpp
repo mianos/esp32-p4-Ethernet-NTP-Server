@@ -80,6 +80,42 @@ std::string clientAddressText(const client_table::Address &addr)
     return text;
 }
 
+/* The (version, mode) combinations seen in rejected packets, as compact
+ * labels for the viewer text block. */
+std::string malformedShapesJson(const client_table::Entry &e)
+{
+    std::string out = "[";
+    bool        first = true;
+    for (unsigned version = 0; version < 8; ++version) {
+        for (unsigned mode = 0; mode < 8; ++mode) {
+            const unsigned bit = version * 8 + mode;
+            if ((e.malformed_shapes[bit / 32] & (1u << (bit % 32))) == 0) {
+                continue;
+            }
+            if (!first) {
+                out += ",";
+            }
+            first = false;
+            out += std::format("\"v{}/m{}\"", version, mode);
+        }
+    }
+    out += "]";
+    return out;
+}
+
+std::string malformedLastJson(const client_table::Entry &e)
+{
+    if (e.malformed == 0) {
+        return "null";
+    }
+    char head[9];
+    std::snprintf(head, sizeof(head), "%02x%02x%02x%02x", e.last_malformed_head[0],
+                  e.last_malformed_head[1], e.last_malformed_head[2], e.last_malformed_head[3]);
+    return std::format("{{\"len\":{},\"b0\":{},\"head\":\"{}\"}}",
+                       static_cast<unsigned>(e.last_malformed_len),
+                       static_cast<unsigned>(e.last_malformed_b0), head);
+}
+
 std::string clientRowJson(const client_table::Entry &e, uint32_t uptimeMinute)
 {
     const uint32_t perMinute = e.minute == uptimeMinute ? e.minute_requests : 0;
@@ -90,10 +126,15 @@ std::string clientRowJson(const client_table::Entry &e, uint32_t uptimeMinute)
         "{{\"ip\":\"{}\",\"family\":{},\"requests\":{},\"answered\":{},\"kod\":{},"
         "\"limited\":{},\"malformed\":{},\"failed\":{},\"control\":{},\"v3\":{},\"v4\":{},"
         "\"per_minute\":{},\"last_poll\":{},\"poll_min\":{},\"poll_max\":{},"
-        "\"peak_minute\":{},\"first_seen_s\":{},\"last_seen_s\":{}}}",
+        "\"peak_minute\":{},\"first_seen_s\":{},\"last_seen_s\":{},"
+        "\"malformed_short\":{},\"malformed_v1\":{},\"malformed_version\":{},"
+        "\"malformed_mode\":{},\"malformed_shapes\":{},\"malformed_last\":{}}}",
         clientAddressText(e.addr), static_cast<unsigned>(e.addr.family), e.requests, e.answered,
         e.kod, e.limited, e.malformed, e.failed, e.control, e.v3, e.v4, perMinute,
-        static_cast<unsigned>(e.last_poll), pollMin, pollMax, e.peak_minute, e.first_s, e.last_s);
+        static_cast<unsigned>(e.last_poll), pollMin, pollMax, e.peak_minute, e.first_s, e.last_s,
+        static_cast<unsigned>(e.malformed_short), static_cast<unsigned>(e.malformed_v1),
+        static_cast<unsigned>(e.malformed_version), static_cast<unsigned>(e.malformed_mode),
+        malformedShapesJson(e), malformedLastJson(e));
 }
 
 const char *resetReasonText()
@@ -954,7 +995,7 @@ esp_err_t NtpWebServer::clients_get_handler(httpd_req_t *req)
         top = static_cast<unsigned>(client_table::kSlots);
     }
 
-    /* The copy is the whole table (608 KB at 8,000 entries), so it comes from
+    /* The copy is the whole table (832 KB at 8,000 entries), so it comes from
      * PSRAM; the internal heap only takes it when PSRAM is absent. free()
      * releases either, because ESP-IDF routes it through heap_caps_free(). */
     client_table::Entry *entries = static_cast<client_table::Entry *>(
@@ -993,11 +1034,15 @@ esp_err_t NtpWebServer::clients_get_handler(httpd_req_t *req)
         "{{\"epoch\":\"{:08x}\",\"seq\":{},\"uptime_s\":{},\"window_s\":{},"
         "\"table_slots\":{},\"tracked\":{},\"active\":{},\"distinct\":{},\"evictions\":{},"
         "\"top\":{},\"totals\":{{\"requests\":{},\"answered\":{},\"kod\":{},\"limited\":{},"
-        "\"malformed\":{},\"failed\":{},\"control\":{}}},\"clients\":[",
+        "\"malformed\":{},\"malformed_short\":{},\"malformed_v1\":{},"
+        "\"malformed_version\":{},\"malformed_mode\":{},\"failed\":{},\"control\":{}}},"
+        "\"clients\":[",
         meta.epoch, meta.seq, meta.uptime_s, client_table::kWindowS,
         static_cast<unsigned>(client_table::kSlots), meta.tracked, meta.active, meta.distinct,
         meta.evictions, top, meta.totals.requests, meta.totals.answered, meta.totals.kod,
-        meta.totals.limited, meta.totals.malformed, meta.totals.failed, meta.totals.control);
+        meta.totals.limited, meta.totals.malformed, meta.totals.malformed_short,
+        meta.totals.malformed_v1, meta.totals.malformed_version, meta.totals.malformed_mode,
+        meta.totals.failed, meta.totals.control);
     for (size_t i = 0; i < show; ++i) {
         if (i != 0) {
             body += ',';
@@ -1051,13 +1096,17 @@ esp_err_t NtpWebServer::clients_events_get_handler(httpd_req_t *req)
         "\"coalesced\":{},\"remaining\":{},\"gap\":{},\"window_s\":{},\"table_slots\":{},"
         "\"tracked\":{},\"active\":{},\"distinct\":{},\"evictions\":{},"
         "\"totals\":{{\"requests\":{},\"answered\":{},\"kod\":{},\"limited\":{},"
-        "\"malformed\":{},\"failed\":{},\"control\":{}}},\"events\":[",
+        "\"malformed\":{},\"malformed_short\":{},\"malformed_v1\":{},"
+        "\"malformed_version\":{},\"malformed_mode\":{},\"failed\":{},\"control\":{}}},"
+        "\"events\":[",
         table.epoch, table.seq, table.uptime_s, since, meta.oldest_seq, meta.last_seq,
         meta.next_seq, meta.dropped, meta.coalesced, meta.remaining, meta.gap,
         client_table::kWindowS, static_cast<unsigned>(client_table::kSlots), table.tracked,
         table.active, table.distinct, table.evictions, table.totals.requests,
         table.totals.answered, table.totals.kod, table.totals.limited, table.totals.malformed,
-        table.totals.failed, table.totals.control);
+        table.totals.malformed_short, table.totals.malformed_v1,
+        table.totals.malformed_version, table.totals.malformed_mode, table.totals.failed,
+        table.totals.control);
     const uint32_t minute = table.uptime_s / 60;
     for (size_t i = 0; i < got; ++i) {
         const client_table::Event &event = s_events[i];

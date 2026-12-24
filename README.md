@@ -1151,6 +1151,15 @@ versions. Each entry keeps the smallest and largest poll exponent seen in
 valid requests. It records the last poll exponent, requests in the current
 minute and the busiest minute in the current five-minute block.
 
+Malformed requests are kept as a breakdown rather than one opaque counter.
+The reasons are too short (< 48 bytes), NTPv1 (version 1, the legacy mode-0
+layout), another bad version, or a wrong mode. Each entry also keeps a bitmask
+of the (version, mode) pairs seen in rejected packets. The last rejected packet
+keeps its length, first byte and first four bytes. The total and the per-reason
+counts are in the `/clients` and `/clients/events` `totals` object. Each row
+carries `malformed_short`, `malformed_v1`, `malformed_version`,
+`malformed_mode`, `malformed_shapes` and `malformed_last`.
+
 When the table is full, the least recently seen probe is evicted. A small HyperLogLog
 over five one-minute bins estimates distinct sources when eviction makes the
 table an incomplete count. The estimate is exposed as `distinct` and is
@@ -1160,7 +1169,7 @@ There is no published snapshot copy. `GET /clients` reads the live table under
 its table lock and streams the JSON. The table copy blocks updates only for one
 copy of the entry array. `GET /clients?top=64` returns the requested rows plus
 `epoch`, `seq`, totals, tracked and active counts, evictions and the approximate
-distinct count. `top=0` returns the whole table through a 608 KB PSRAM copy
+distinct count. `top=0` returns the whole table through an 832 KB PSRAM copy
 buffer. The full read is the bootstrap and resync path, not the normal poll.
 
 Every observation also appends one event to a 1,000-entry sequenced change queue.
@@ -1395,7 +1404,11 @@ the main page, and persists the mirror in its SQLite file. `/api/clients` and
 The live client table on both pages shows the poll exponent range, a rolling
 15-minute queries-per-minute rate and behaviour flags. Flags mark KoD, rate
 limiting, malformed, failed and control requests. They also mark sustained fast
-polling and bursty minutes.
+polling and bursty minutes. On the `/clients` page a malformed row also shows a
+detail block built from each pull. It lists the reason split, the (version,
+mode) pairs seen and the last rejected packet's length and leading bytes. The
+block is rebuilt on every poll with the rest of the row, so it never outlives
+the data the viewer pulled.
 
 The history lives in the viewer's SQLite file, not on the board. The board still
 keeps only its bounded RAM table and change queue. Its queue is bounded to
