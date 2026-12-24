@@ -1582,6 +1582,7 @@ once with network.
 | **elsewhere** | |
 | `partitions.csv` | IDF's `two_ota_large` plus a 128 KB `coredump` partition |
 | `test/run.sh` | host tests: each `*_test.cpp` compiles the firmware's own headers, no board needed |
+| `test/fuzz/` | host ASan/UBSan fuzz harnesses for the network-facing parsers, run with `test/fuzz/run.sh` |
 | `tools/ntp_test.py` | wire-level probe: silence cases, origin echo, IPv6, the rate limiter |
 | `tools/ubx.py`, `tools/ubx_test.py` | host twin of the decoder, and its tests |
 | `tools/serial_cap.py` | console capture that does not reset the board |
