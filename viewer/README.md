@@ -37,7 +37,7 @@ rolling 15-minute queries-per-minute rate and behaviour flags for faults and
 fast or bursty polling. The fast flag compares the rate with what the client's
 own fastest poll exponent allows. A legitimate 16-second or 32-second poll is
 not flagged. A malformed row also gets a "Malformed detail" text block in the
-live table: the reason split (NTPv1, other bad version, wrong mode, too short),
+live table: the reason split (NTPv1 non-client, other bad version, wrong mode, too short),
 the (version, mode) pairs seen and the last rejected packet's length and
 leading bytes. The block is rebuilt on every poll with the row, so it is
 recycled whenever the viewer pulls the mirror.

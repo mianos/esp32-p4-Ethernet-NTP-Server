@@ -140,6 +140,21 @@ int main()
               ntp_fastpath::classify(f.data(), f.size(), own, 0, true, req, &udp123));
     }
     {
+        auto f = frameFor(false, 0x0b, 123, 12345, own, 56);
+        check("v1 mode 3 classified",
+              ntp_fastpath::classify(f.data(), f.size(), own, 0, true, req, &udp123));
+    }
+    {
+        auto f = frameFor(false, 0x13, 123, 12345, own, 56);
+        check("v2 mode 3 classified",
+              ntp_fastpath::classify(f.data(), f.size(), own, 0, true, req, &udp123));
+    }
+    {
+        auto f = frameFor(false, 0x08, 123, 12345, own, 56);
+        check("v1 mode 0 passed",
+              !ntp_fastpath::classify(f.data(), f.size(), own, 0, true, req, &udp123));
+    }
+    {
         auto f = frameFor(false, 0x27, 123, 12345, own, 56);
         check("mode 7 passed", !ntp_fastpath::classify(f.data(), f.size(), own, 0, true, req, &udp123));
     }

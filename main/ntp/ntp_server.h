@@ -101,7 +101,7 @@ public:
     uint32_t txCorrected() const { return m_txCorrected.load(std::memory_order_relaxed); }
     uint32_t interleavedHit() const { return m_ilHit.load(std::memory_order_relaxed); }
     uint32_t interleavedSaved() const { return m_ilSaved.load(std::memory_order_relaxed); }
-    /* Requests whose header was not a mode 3 v3/v4 request of 48+ bytes, and
+    /* Requests whose header was not a client-mode v1-v4 request of 48+ bytes, and
      * those the rate limiter dropped. Both are also in `dropped`. */
     uint32_t malformed() const { return m_malformed.load(std::memory_order_relaxed); }
     uint32_t limited() const { return m_limited.load(std::memory_order_relaxed); }

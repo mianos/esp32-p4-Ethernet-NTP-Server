@@ -119,7 +119,7 @@ std::string malformedLastJson(const client_table::Entry &e)
 std::string clientRowJson(const client_table::Entry &e, uint32_t uptimeMinute)
 {
     const uint32_t perMinute = e.minute == uptimeMinute ? e.minute_requests : 0;
-    const bool     hasPoll   = (e.v3 + e.v4) > 0;
+    const bool     hasPoll   = e.poll_seen != 0;
     const std::string pollMin = hasPoll ? std::to_string(e.poll_min) : "null";
     const std::string pollMax = hasPoll ? std::to_string(e.poll_max) : "null";
     return std::format(

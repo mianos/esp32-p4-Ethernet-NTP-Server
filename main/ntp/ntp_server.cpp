@@ -12,6 +12,7 @@
 #include "clock/clock_source.h"
 #include "ntp/fastpath.h"
 #include "ntp/ntp_control.h"
+#include "ntp/request.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -77,7 +78,6 @@ constexpr size_t kTransmitOffset = 40;
 /* Seconds between 1900-01-01 and 1970-01-01. */
 constexpr uint32_t kNtpUnixDelta = 2208988800u;
 
-constexpr uint8_t kModeClient  = 3; /* the only data mode this device answers */
 constexpr uint8_t kModeServer  = 4;
 constexpr uint8_t kModeControl = 6; /* ntpq: read-only, see ntp_control.cpp */
 
@@ -446,31 +446,25 @@ struct Request {
     uint8_t transmit[kStampBytes] = {};
 };
 
-enum class ParseResult : uint8_t {
-    Ok,
-    Short,
-    BadVersion,
-    BadMode,
-};
+using ParseResult = ntp_request::ParseResult;
+static_assert(kPacketBytes == static_cast<size_t>(ntp_request::kHeaderBytes),
+              "NTP header size disagrees with request.h");
 
-/* A client-mode (3) request of version 3 or 4 and at least 48 bytes. Other
- * modes are not answered (mode 6 is handled before this). Extension fields are
- * ignored. The rejection reason comes back so the client table can keep a
- * breakdown instead of one opaque malformed counter. */
+/* A client-mode (3) request of version 1 through 4 and at least 48 bytes.
+ * Legacy v1/v2 clients share this header and are answered in their version.
+ * Other modes are not answered (mode 6 is handled before this). Extension
+ * fields are ignored. The rejection reason comes back so the client table can
+ * keep a breakdown instead of one opaque malformed counter. */
 ParseResult parseRequest(const uint8_t *packet, int len, Request &req)
 {
-    if (len < static_cast<int>(kPacketBytes)) {
-        return ParseResult::Short;
+    const uint8_t     first  = len > 0 ? packet[0] : 0;
+    const ParseResult parsed = ntp_request::classify(len, first);
+    if (parsed != ParseResult::Ok) {
+        return parsed;
     }
 
-    req.version = static_cast<uint8_t>((packet[0] >> 3) & 0x07);
-    req.mode    = static_cast<uint8_t>(packet[0] & 0x07);
-    if (req.version != 3 && req.version != 4) {
-        return ParseResult::BadVersion;
-    }
-    if (req.mode != kModeClient) {
-        return ParseResult::BadMode;
-    }
+    req.version = static_cast<uint8_t>((first >> 3) & 0x07);
+    req.mode    = static_cast<uint8_t>(first & 0x07);
 
     /* Echoed, as RFC 5905 requires. */
     req.poll = packet[2];
@@ -1396,8 +1390,9 @@ void NtpServer::serveLoop()
             }
         }
 
-        /* Drain the socket. Fast-path mode 3 is already gone; mode 6, and
-         * mode 3 when the feature is off, arrive here. */
+        /* Drain the socket. Fast-path client requests are already gone; mode 6,
+         * malformed and non-client packets, and client requests when the
+         * fast-path feature is off, arrive here. */
         for (;;) {
             sockaddr_storage from    = {};
             socklen_t        fromLen = sizeof(from);

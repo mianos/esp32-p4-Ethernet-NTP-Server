@@ -49,8 +49,8 @@ enum class Outcome : uint8_t {
  * show what a malformed client actually sent instead of one opaque count. */
 enum class MalformedReason : uint8_t {
     Short,   /* fewer than 48 bytes */
-    Version, /* version is not 3 or 4 (legacy v1 is the common case) */
-    Mode,    /* version 3 or 4, but mode is not client (3) */
+    Version, /* legacy v1 non-client mode, or version outside 1-4 */
+    Mode,    /* version 2-4, but mode is not client (3) */
 };
 
 /* What the responder saw for one rejected packet. */
@@ -125,15 +125,16 @@ struct Entry {
      * `malformed` above stays 32-bit. */
     uint32_t malformed_shapes[2] = {}; /* bit (version * 8 + mode), 0..63 */
     uint16_t malformed_short = 0;      /* fewer than 48 bytes */
-    uint16_t malformed_v1 = 0;         /* version 1, the legacy layout */
-    uint16_t malformed_version = 0;    /* other bad version (not 1, 3 or 4) */
-    uint16_t malformed_mode = 0;       /* version 3/4, mode != client */
+    uint16_t malformed_v1 = 0;         /* legacy v1 in a non-client mode */
+    uint16_t malformed_version = 0;    /* version outside 1-4 */
+    uint16_t malformed_mode = 0;       /* version 2-4, mode != client */
     uint16_t last_malformed_len = 0;   /* clamped to 0xffff */
     uint8_t  last_malformed_b0 = 0;    /* first byte: LI, version, mode */
     uint8_t  last_malformed_head[4] = {}; /* first four wire bytes, zero-filled */
     uint8_t  last_poll = 0;   /* most recent valid poll exponent */
-    uint8_t  poll_min = 0;    /* smallest poll exponent seen (v3/v4 only) */
-    uint8_t  poll_max = 0;    /* largest poll exponent seen (v3/v4 only) */
+    uint8_t  poll_min = 0;    /* smallest poll exponent seen */
+    uint8_t  poll_max = 0;    /* largest poll exponent seen */
+    uint8_t  poll_seen = 0;   /* an accepted version 1-4 request set the range */
 };
 
 struct Totals {
@@ -382,16 +383,17 @@ public:
         if (e->minute_requests > e->peak_minute) {
             e->peak_minute = e->minute_requests;
         }
-        if (version == 3 || version == 4) {
+        if (version >= 1 && version <= 4) {
             if (version == 3) {
                 ++e->v3;
-            } else {
+            } else if (version == 4) {
                 ++e->v4;
             }
             e->last_poll = poll;
-            if (e->v3 + e->v4 == 1) {
-                e->poll_min = poll;
-                e->poll_max = poll;
+            if (!e->poll_seen) {
+                e->poll_seen = 1;
+                e->poll_min  = poll;
+                e->poll_max  = poll;
             } else {
                 if (poll < e->poll_min) {
                     e->poll_min = poll;

@@ -991,9 +991,11 @@ reference, and under-claiming is the safe error.
 
 On the wire:
 
-- **Answers mode 3 only, version 3 or 4, and replies in the request's version.**
-Everything else gets silence: a mode 4 packet (another server), mode 1, version
-2, or anything under 48 bytes.
+- **Answers client mode 3, versions 1 through 4, and replies in the request's
+version.** Legacy v1/v2 clients share the 48-byte header and are answered
+instead of being counted malformed. Everything else gets silence: a mode 4
+packet (another server), mode 1, mode 7 private probes, or anything under 48
+bytes. A version 1 packet in a non-client mode stays in the malformed split.
 - **Always 48 bytes out, never more than came in.** No MAC, no extension fields
 echoed.
 - **Replies go out as raw frames**, built here. The transmit stamp comes from
@@ -1152,13 +1154,14 @@ valid requests. It records the last poll exponent, requests in the current
 minute and the busiest minute in the current five-minute block.
 
 Malformed requests are kept as a breakdown rather than one opaque counter.
-The reasons are too short (< 48 bytes), NTPv1 (version 1, the legacy mode-0
-layout), another bad version, or a wrong mode. Each entry also keeps a bitmask
-of the (version, mode) pairs seen in rejected packets. The last rejected packet
-keeps its length, first byte and first four bytes. The total and the per-reason
-counts are in the `/clients` and `/clients/events` `totals` object. Each row
-carries `malformed_short`, `malformed_v1`, `malformed_version`,
-`malformed_mode`, `malformed_shapes` and `malformed_last`.
+The reasons are too short (< 48 bytes), NTPv1 in a non-client mode (legacy mode 0), or a version outside 1-4.
+A wrong mode in versions 2-4 is the other reason.
+A version-1 client-mode request is answered instead of being malformed.
+
+Each entry also keeps a bitmask of the (version, mode) pairs seen in rejected packets.
+It keeps the last rejected packet's length, first byte and first four bytes too.
+The total and per-reason counts are in the `/clients` and `/clients/events` `totals` object.
+Each row carries `malformed_short`, `malformed_v1`, `malformed_version`, `malformed_mode`, `malformed_shapes` and `malformed_last`.
 
 When the table is full, the least recently seen probe is evicted. A small HyperLogLog
 over five one-minute bins estimates distinct sources when eviction makes the

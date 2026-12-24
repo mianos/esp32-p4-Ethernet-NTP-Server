@@ -1,8 +1,8 @@
 /*
  * The UDP/123 fast path, between the EMAC receive hook and the responder task.
  *
- * Only a client-mode version 3/4 request addressed to our MAC is copied into
- * the ring. Everything else is passed to lwIP unchanged. The ring has one
+ * Only a client-mode request of version 1 through 4 addressed to our MAC is
+ * copied into the ring. Everything else is passed to lwIP unchanged. The ring has one
  * producer (the EMAC receive task) and one consumer (the responder task).
  * It never allocates and drops the newcomer when full.
  */
@@ -131,7 +131,7 @@ inline void reset()
 }
 
 /*
- * Return true for a client-mode v3/v4 request addressed to our MAC. The UDP
+ * Return true for a client-mode v1-v4 request addressed to our MAC. The UDP
  * destination port must be 123. `udp123` is set for any well-formed UDP/123
  * frame, including mode 6 and packets for other MACs, so the caller can wake
  * the socket path and record its receive stamp.
@@ -207,7 +207,7 @@ inline bool classify(const uint8_t *frame, size_t len, const uint8_t ownMac[6], 
     }
     const uint8_t version = static_cast<uint8_t>((ntp[0] >> 3) & 0x07);
     const uint8_t mode    = static_cast<uint8_t>(ntp[0] & 0x07);
-    if ((version != 3 && version != 4) || mode != 3) {
+    if (version < 1 || version > 4 || mode != 3) {
         return false;
     }
 

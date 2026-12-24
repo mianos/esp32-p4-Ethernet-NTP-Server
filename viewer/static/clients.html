@@ -507,7 +507,7 @@ function malformedCell(row) {
   head.textContent = `${fmt(row.malformed)} malformed`;
   block.appendChild(head);
   const reasons = [];
-  if (row.malformed_v1) reasons.push(`${fmt(row.malformed_v1)} NTPv1 (legacy)`);
+  if (row.malformed_v1) reasons.push(`${fmt(row.malformed_v1)} NTPv1 non-client mode`);
   if (row.malformed_version) reasons.push(`${fmt(row.malformed_version)} bad version`);
   if (row.malformed_mode) reasons.push(`${fmt(row.malformed_mode)} wrong mode`);
   if (row.malformed_short) reasons.push(`${fmt(row.malformed_short)} short (<48 B)`);
