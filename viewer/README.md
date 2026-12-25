@@ -45,8 +45,12 @@ the (version, mode) pairs seen and the last rejected packet's length and
 leading bytes. The block is rebuilt on every poll with the row, so it is
 recycled whenever the viewer pulls the mirror.
 
-The board's malformed counter is lifetime, so the viewer computes a recent
-count from its 5-minute usage bins over the rolling window (`malformed_15m`).
+The board's per-source counters are lifetime, so the viewer computes recent
+counts from its 5-minute usage bins over the rolling window: `malformed_15m`,
+`kod_15m`, `limited_15m` and `failed_15m`. A flag needs a recent count, so one
+old KOD or one old rejected packet does not stay lit for the life of the table
+entry. Control requests are the exception: a mode 6 packet is a config probe
+and one is worth showing whenever it arrived.
 The malformed flag and red detail block stay lit only while recent malformed
 traffic is present. A row with only lifetime malformed is muted and says "none
 recent". If the history cannot be read, the lifetime count is used rather than
@@ -170,8 +174,12 @@ rows every time and the sort state lives outside them.
 One row per source. It carries the totals, a queries-per-minute rate, the
 interval that rate implies, the poll interval the client declared and a
 `reasons` list. Reasons are faster than a floor, overrunning its own declared
-poll, a malformed share, KOD or rate-limit replies, control requests, NTPv3,
-and a burst inside one bin. `severity` counts them, worst first. `poll_tag`
+poll, and a malformed, KOD, rate-limit or failed *share* of that source's own
+traffic, plus control requests and a burst inside one bin. A fault has to be a
+share, not a single event: one KOD in a thousand queries is the server saying
+no once. NTP version is not a reason at all. A client still speaking NTPv3 is
+answered in its own version and gets the same reply as anything else, so it is
+old rather than abusive; `v3` and `v4` are columns to read, not scores. `severity` counts them, worst first. `poll_tag`
 labels the implied interval, so `about_60s` is the one-minute poller. The
 thresholds sit in the `params` CTE. They are judgement calls, not measurements.
 

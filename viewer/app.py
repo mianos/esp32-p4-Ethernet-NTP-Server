@@ -1011,37 +1011,44 @@ def _mask_ip(ip: str) -> str:
         return ip
 
 
-_rates_cache: dict[str, Any] = {"t": 0.0, "qpm": {}, "malformed": {}}
+_rates_cache: dict[str, Any] = {"t": 0.0, "qpm": {}, "malformed": {}, "faults": {}}
 
 
-def rolling_rates(now: float) -> tuple[dict[str, float], dict[str, int] | None]:
-    """Recent queries per minute and malformed count per source.
+def rolling_rates(
+    now: float,
+) -> tuple[dict[str, float], dict[str, int] | None, dict[str, dict[str, int]] | None]:
+    """Recent queries per minute, malformed count and other faults per source.
 
-    Both come from the usage bins. Bins are 5 minutes wide, so the window is
-    aligned to the bin grid and is between 15 and 20 minutes long; dividing
-    the query sum by the actual elapsed time keeps the rate honest. The
-    malformed count over the same window is what separates recent malformed
-    traffic from the board's lifetime counter. Cached briefly so a 2-second
-    snapshot build does not hit sqlite on every poll. malformed is None when
-    the history could not be read, so callers can fall back to the lifetime
-    count instead of claiming zero recent malformed requests.
+    All of it comes from the usage bins. Bins are 5 minutes wide, so the window
+    is aligned to the bin grid and is between 15 and 20 minutes long; dividing
+    the query sum by the actual elapsed time keeps the rate honest.
+
+    The board's per-source counters are lifetime. A single KOD or rate limit
+    years ago would otherwise flag that source for the life of its table entry,
+    which is how a healthy local camera came to look like a fault. The counts
+    over this window are what separate a fault that is happening from one that
+    happened. Cached briefly so a 2-second snapshot build does not hit sqlite
+    on every poll. Malformed and faults are None when the history could not be
+    read, so callers fall back to the lifetime count rather than claiming zero
+    recent faults.
     """
     if now - _rates_cache["t"] < QPM_CACHE_S:
-        return _rates_cache["qpm"], _rates_cache["malformed"]
+        return _rates_cache["qpm"], _rates_cache["malformed"], _rates_cache["faults"]
     qpm: dict[str, float] = {}
     malformed: dict[str, int] | None = {}
+    faults: dict[str, dict[str, int]] | None = {}
     try:
         bin_s = CLIENT_USAGE_BIN_S
         start = int((now - CLIENT_QPM_WINDOW_S) // bin_s * bin_s)
         minutes = max(1.0, (now - start) / 60.0)
         db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
         rows = db.execute(
-            "SELECT ip, SUM(queries), SUM(malformed)"
+            "SELECT ip, SUM(queries), SUM(malformed), SUM(kod), SUM(limited), SUM(failed)"
             " FROM client_usage WHERE bin >= ? GROUP BY ip",
             (start,),
         ).fetchall()
         db.close()
-        for ip_value, queries, malformed_count in rows:
+        for ip_value, queries, malformed_count, kod, limited, failed in rows:
             ip = text(ip_value)
             if not ip:
                 continue
@@ -1049,13 +1056,20 @@ def rolling_rates(now: float) -> tuple[dict[str, float], dict[str, int] | None]:
                 qpm[ip] = float(queries) / minutes
             if malformed_count and malformed_count > 0:
                 malformed[ip] = int(malformed_count)
+            recent = {name: int(value or 0)
+                      for name, value in (("kod", kod), ("limited", limited), ("failed", failed))
+                      if value}
+            if recent:
+                faults[ip] = recent
     except sqlite3.Error:
         qpm = {}
         malformed = None
+        faults = None
     _rates_cache["t"] = now
     _rates_cache["qpm"] = qpm
     _rates_cache["malformed"] = malformed
-    return qpm, malformed
+    _rates_cache["faults"] = faults
+    return qpm, malformed, faults
 
 
 def client_flags(row: dict[str, Any]) -> list[str]:
@@ -1066,19 +1080,28 @@ def client_flags(row: dict[str, Any]) -> list[str]:
     clients, which ask for 16 s or 32 s intervals.
     """
     flags: list[str] = []
-    if row.get("kod"):
+
+    def recent(name: str, lifetime_key: str) -> bool:
+        """Whether a lifetime counter is also a current fault.
+
+        The board counts these for the life of the table entry. Only flag while
+        the rolling window has any, so one old rejected packet or one old KOD
+        does not stay lit until the entry is evicted. When the history cannot
+        be read (None) the lifetime count is kept rather than hidden.
+        """
+        window = row.get(f"{name}_15m")
+        return bool(row.get(lifetime_key)) and (window is None or window > 0)
+
+    if recent("kod", "kod"):
         flags.append("kod")
-    if row.get("limited"):
+    if recent("limited", "limited"):
         flags.append("limited")
-    # The board's malformed counter is lifetime. Only flag it while there is
-    # recent malformed traffic; an old rejected packet should not stay red for
-    # the life of the table entry. If the history window is unavailable
-    # (None), keep the lifetime fault rather than silently hiding it.
-    recent_malformed = row.get("malformed_15m")
-    if row.get("malformed") and (recent_malformed is None or recent_malformed > 0):
+    if recent("malformed", "malformed"):
         flags.append("malformed")
-    if row.get("failed"):
+    if recent("failed", "failed"):
         flags.append("failed")
+    # Control requests are not counted per window: a mode 6 packet is a config
+    # probe, and one is worth showing whichever minute it arrived in.
     if row.get("control"):
         flags.append("control")
     if (row.get("qpm_15m") or 0.0) > fast_qpm_limit(row):
@@ -1100,7 +1123,7 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         }
 
     uptime = integer(raw.get("uptime_s")) or 0
-    qpm_by_ip, malformed_by_ip = rolling_rates(now)
+    qpm_by_ip, malformed_by_ip, faults_by_ip = rolling_rates(now)
     rows: list[dict[str, Any]] = []
     for row in raw.get("clients") or []:
         if not isinstance(row, dict):
@@ -1120,6 +1143,7 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         if idle or (last_age is not None and last_age >= CLIENT_CURRENT_MINUTE_S):
             per_minute = 0
         malformed_15m = None if malformed_by_ip is None else int(malformed_by_ip.get(ip, 0))
+        recent_faults = {} if faults_by_ip is None else (faults_by_ip.get(ip) or {})
         shapes = row.get("malformed_shapes")
         shapes = [text(shape, 8) for shape in shapes if isinstance(shape, str)] \
             if isinstance(shapes, list) else []
@@ -1158,6 +1182,9 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
             "peak_minute": integer(row.get("peak_minute")) or 0,
             "qpm_15m": round(qpm_by_ip.get(ip, 0.0), 2),
             "malformed_15m": malformed_15m,
+            "kod_15m": None if faults_by_ip is None else int(recent_faults.get("kod", 0)),
+            "limited_15m": None if faults_by_ip is None else int(recent_faults.get("limited", 0)),
+            "failed_15m": None if faults_by_ip is None else int(recent_faults.get("failed", 0)),
             "first_seen_age_s": None if first is None else max(0, uptime - first),
             "last_seen_age_s": last_age,
             "asn": origin.get("asn"),

@@ -13,7 +13,14 @@
 --   qpm_floor     queries per minute that is faster than any sane client
 --   over_run      how much faster than its own declared poll is overrunning
 --   malformed_pct malformed share of a source's own queries that is suspicious
+--   fault_pct     KOD, rate-limit and failed share of a source's own queries
+--                 before they count as a fault rather than a one-off
 --   burst_bin     queries in one 5-minute bin that reads as a burst
+--
+-- NTP version is deliberately not a reason. A client still speaking NTPv3 is
+-- old, not abusive: it is answered in its own version and gets the same
+-- stratum-1 reply as anything else. The v3 and v4 counts are reported as
+-- columns so they can be read, not scored.
 WITH params AS (
     SELECT (SELECT MAX(bin) FROM client_usage) AS now_bin,
            86400 /* span_s */ AS span_s,   -- /api/bad-actors?span=N replaces this literal
@@ -22,6 +29,7 @@ WITH params AS (
            4.0        AS qpm_floor,
            1.5        AS over_run,
            20.0       AS malformed_pct,
+           5.0        AS fault_pct,
            40         AS burst_bin
 ),
 -- 2**n without the math functions, which need SQLITE_ENABLE_MATH_FUNCTIONS.
@@ -120,11 +128,10 @@ tagged AS (
            + (CASE WHEN queries >= (SELECT min_queries FROM params)
                         AND malformed_pct >= (SELECT malformed_pct FROM params)
                    THEN 1 ELSE 0 END)
-           + (CASE WHEN kod > 0 THEN 1 ELSE 0 END)
-           + (CASE WHEN limited > 0 THEN 1 ELSE 0 END)
-           + (CASE WHEN failed > 0 THEN 1 ELSE 0 END)
+           + (CASE WHEN kod >= (SELECT fault_pct FROM params) * queries / 100.0 THEN 1 ELSE 0 END)
+           + (CASE WHEN limited >= (SELECT fault_pct FROM params) * queries / 100.0 THEN 1 ELSE 0 END)
+           + (CASE WHEN failed >= (SELECT fault_pct FROM params) * queries / 100.0 THEN 1 ELSE 0 END)
            + (CASE WHEN control > 0 THEN 1 ELSE 0 END)
-           + (CASE WHEN v3 > 0 THEN 1 ELSE 0 END)
            + (CASE WHEN peak_bin >= (SELECT burst_bin FROM params) THEN 1 ELSE 0 END)
                                                        AS severity,
            TRIM(
@@ -141,11 +148,19 @@ tagged AS (
                                  AND malformed_pct >= (SELECT malformed_pct FROM params)
                             THEN 'malformed ' || printf('%.0f%%', malformed_pct)
                         ELSE '' END
-             || ' ' || CASE WHEN kod > 0 THEN 'kod ' || kod ELSE '' END
-             || ' ' || CASE WHEN limited > 0 THEN 'limited ' || limited ELSE '' END
-             || ' ' || CASE WHEN failed > 0 THEN 'failed ' || failed ELSE '' END
+             -- A fault has to be a share of the source's own traffic. One KOD
+             -- in a thousand queries is a server saying no once, not a client
+             -- misbehaving, and listing it makes a healthy source look bad.
+             || ' ' || CASE WHEN kod >= (SELECT fault_pct FROM params) * queries / 100.0
+                            THEN 'kod ' || kod || ' (' || printf('%.0f%%', 100.0 * kod / queries) || ')'
+                       ELSE '' END
+             || ' ' || CASE WHEN limited >= (SELECT fault_pct FROM params) * queries / 100.0
+                            THEN 'limited ' || limited || ' (' || printf('%.0f%%', 100.0 * limited / queries) || ')'
+                       ELSE '' END
+             || ' ' || CASE WHEN failed >= (SELECT fault_pct FROM params) * queries / 100.0
+                            THEN 'failed ' || failed || ' (' || printf('%.0f%%', 100.0 * failed / queries) || ')'
+                       ELSE '' END
              || ' ' || CASE WHEN control > 0 THEN 'control ' || control ELSE '' END
-             || ' ' || CASE WHEN v3 > 0 THEN 'v3 ' || v3 ELSE '' END
              || ' ' || CASE WHEN peak_bin >= (SELECT burst_bin FROM params)
                             THEN 'burst ' || peak_bin || ' per bin' ELSE '' END
            ) AS reasons
