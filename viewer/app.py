@@ -403,6 +403,10 @@ class Recorder:
             return None
         if not isinstance(values, dict):
             return None
+        # Baselines written before the probe-drop counter existed cannot
+        # separate dropped edges from absent pulses; roll a new one.
+        if "probe_drops" not in values:
+            return None
         return float(row[0]), values
 
     def observe(self, info: dict[str, Any]) -> None:
@@ -1683,6 +1687,9 @@ def counter_snapshot(health: dict[str, Any], info: dict[str, Any]) -> dict[str, 
         # counter of its own.
         "pps": integer(health.get("gps_pps_count")) or 0,
         "uptime_s": int(num(health.get("uptime")) or 0),
+        # Edges the latency probe discarded; they are part of the shortfall,
+        # not absent GPS pulses.
+        "probe_drops": integer(info.get("pps_latency_dropped")) or 0,
     }
 
 
@@ -1790,6 +1797,10 @@ def build(poller: Poller) -> dict[str, Any]:
     short_now = max(0, int(uptime) - edges)
     short_base = None if snap is None else max(
         0, int(snap.get("uptime_s") or 0) - int(snap.get("pps") or 0))
+    probe_now = integer(info.get("pps_latency_dropped")) or 0
+    probe_base = None if snap is None else (integer(snap.get("probe_drops")) or 0)
+    missing_now = max(0, short_now - probe_now)
+    missing_base = None if snap is None else max(0, short_base - (probe_base or 0))
 
     def since_of(key: str) -> int | None:
         """The counter as it stood at the baseline, or None if there is none."""
@@ -1855,14 +1866,18 @@ def build(poller: Poller) -> dict[str, Any]:
             # extra signals, so the panel shows the physical fact instead: how
             # many pulses the board is short of. The two counters go in the
             # tooltip as the pair they are.
-            _moving("missing_pps", "missing pulses", short_now, uptime,
-                    "no pulse for that second; the next edge is refused too",
-                    per_hour=True, since=short_base, window_s=window_s,
+            _moving("missing_pps", "missing pulses", missing_now, uptime,
+                    "no GPS pulse for that second; the next edge is refused too",
+                    per_hour=True, since=missing_base, window_s=window_s,
                     settled=settled, limit=MISSING_PPS_LIMIT,
                     parts={
                         "frames with no pulse": integer(health.get("gps_anchor_dup_edge")) or 0,
                         "edges refused after": integer(health.get("gps_anchor_untrusted")) or 0,
                     }),
+            _moving("probe_drops", "dropped edges", probe_now, uptime,
+                    "PPS edge discarded because the latency probe could not place it",
+                    per_hour=True, since=probe_base, window_s=window_s,
+                    settled=settled, limit=MISSING_PPS_LIMIT),
             _moving("rate_resets", "rate fit resets", health.get("gps_rate_resets"),
                     uptime, "rate window refitted",
                     per_hour=True, since=since_of("rate_resets"),
