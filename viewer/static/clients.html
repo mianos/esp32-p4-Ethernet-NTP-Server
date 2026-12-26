@@ -209,7 +209,13 @@
 </section>
 
 <section class="panel" style="margin-top:12px">
-  <div class="panelhead"><h2>Hot table mirror <span class="muted" id="livenote"></span></h2></div>
+  <div class="panelhead"><h2>Hot table mirror <span class="muted" id="livenote"></span>
+    <span id="liveranges" style="float:right">
+      <button class="btn" data-top="50">50</button>
+      <button class="btn on" data-top="200">200</button>
+      <button class="btn" data-top="1000">1000</button>
+      <button class="btn" data-top="0">all</button>
+    </span></h2></div>
   <div class="tablewrap">
     <table>
       <thead><tr><th>Source</th><th>Network / ASN</th><th>PTR</th>
@@ -227,7 +233,11 @@
 
 const $ = (id) => document.getElementById(id);
 let SPAN = 86400;
+let LIVE_TOP = 200;
 let loading = false;
+/* The last live table drawn, so an unchanged one is not rebuilt and re-sorted
+ * every ten seconds. Keyed on the board's own epoch and sequence. */
+let lastLive = '';
 
 function fmt(value, digits = 0) {
   if (value == null || Number.isNaN(Number(value))) return '—';
@@ -601,13 +611,18 @@ function malformedCell(row) {
 
 function renderLive(payload) {
   const tbody = $('liveclients');
-  tbody.replaceChildren();
   const live = payload.live || {};
+  const stamp = `${live.epoch}|${live.seq}|${LIVE_TOP}`;
+  if (stamp === lastLive) return;
+  lastLive = stamp;
+  tbody.replaceChildren();
   const rows = live.clients || [];
   const idleRows = rows.filter((row) => row.idle).length;
+  const shown = fmt(rows.length);
+  const total = fmt(live.fetched ?? rows.length);
   $('livenote').textContent = live.available === false
     ? `unavailable${live.error ? ' (' + live.error + ')' : ''}`
-    : `${fmt(rows.length)} rows · ${fmt(live.active)} active${idleRows ? ` · ${fmt(idleRows)} idle faded (>${duration(live.idle_s || 300)})` : ''}${live.stale ? ' · stale' : ''}${live.mirror?.coalesced ? ' · ' + fmt(live.mirror.coalesced) + ' updates coalesced' : ''}`;
+    : `${shown} of ${total} rows · ${fmt(live.active)} active${idleRows ? ` · ${fmt(idleRows)} idle faded` : ''}${live.stale ? ' · stale' : ''}`;
   if (!live.available) {
     const tr = document.createElement('tr');
     const tdEl = td('Live table unavailable until the board publishes /clients.');
@@ -889,7 +904,7 @@ async function load() {
   if (loading) return;
   loading = true;
   try {
-    const response = await fetch(`/api/client-usage?span=${SPAN}`, { cache: 'no-store' });
+    const response = await fetch(`/api/client-usage?span=${SPAN}&top=${LIVE_TOP}`, { cache: 'no-store' });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = await response.json();
     $('boxname').textContent = payload.box || '';
@@ -921,6 +936,16 @@ for (const button of document.querySelectorAll('#ranges [data-span]')) {
   button.addEventListener('click', () => {
     SPAN = Number(button.dataset.span) || 86400;
     for (const other of document.querySelectorAll('#ranges [data-span]')) other.classList.toggle('on', other === button);
+    load();
+  });
+}
+
+for (const button of document.querySelectorAll('#liveranges [data-top]')) {
+  button.addEventListener('click', () => {
+    LIVE_TOP = Number(button.dataset.top);
+    for (const other of document.querySelectorAll('#liveranges [data-top]')) {
+      other.classList.toggle('on', other === button);
+    }
     load();
   });
 }

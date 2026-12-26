@@ -102,8 +102,12 @@ that, the response reports a gap and the viewer resynchronises with
 firmware that only has the old event endpoint.
 
 The main page shows the top `CLIENT_TOP` rows. The full mirror is available at
-`/api/clients` and `/api/hot-table`, and the `Hot table mirror` section on the
-`/clients` page shows every row. `/api/clients?top=40` returns a slice. The
+`/api/clients` and `/api/hot-table`. The `Hot table mirror` section on the
+`/clients` page asks `/api/client-usage` for `CLIENT_LIVE_TOP` rows, 200 by
+default, because the board's table runs to several thousand and most of them are
+long-idle scanners. The rows are the busiest ones, taken from the top of the
+same ranking the page sorts by, and the buttons switch between 50, 200, 1000 and
+every row. `/api/clients?top=40` returns a slice. The
 mirror metadata carries `epoch`, `seq` (the applied cursor), `observed_at`,
 `age_s`, `stale`, `rows`, `restored`, `reset`, `coalesced`, `last_events` and
 `last_updates`. Each row adds `idle`, `malformed_15m` and a `per_minute` value
@@ -215,37 +219,33 @@ The TTLs still apply on the way back in. An answer older than the success TTL
 is asked for again, exactly as a missing one is, so the file makes a restart
 cheap and does not make an answer permanent. `ENRICH_KEEP` bounds the table.
 
-## Counters that should stay still
+## Counters
 
-The Health panel carries two strips of counters, because they answer different
-questions and one strip for both over-promises.
+The Health panel draws the firmware's counters in two strips, because they
+answer different questions.
 
-The first is machinery that has no reason to fire: bad frames, short frames,
-line rescans, stream recoveries, stale edges, edge spikes, rate clamps, wire
-errors, fast-path drops and missing stamps. Any count in that group is a fault,
-so the cell is red on a nonzero total and the movement over the window is shown
-beside it for context.
+`Counters` holds the machinery that has no reason to fire: bad frames, short
+frames, line rescans, stream recoveries, stale edges, edge spikes, rate clamps,
+wire errors, fast-path drops and missing stamps. The cell shows the total and
+goes red on any count. The heading names the nonzero ones, and says "all zero"
+when there are none.
 
-The second group moves in normal service, and a bare total cannot say whether
-123 is a Tuesday or a crisis. Each of those is quoted as a rate against a
-denominator the board already reports, with the total kept underneath: refused
-edges per million PPS edges, rate-fit resets and servo steps per hour of
-uptime, NTP drops and stamp corrections per ten thousand requests. `MOVING_LIMITS`
-sets where each turns amber and then red, deliberately an order of magnitude
-above what a healthy box produces, so the test catches a board that has changed
-character rather than a bad afternoon. The NTP drop cell also breaks itself
-down, because that total is malformed plus rate-limited plus queue-full and a
-public stratum-1 server is probed all day.
+`Rates` holds the counters that move in normal service. A total cannot say
+whether 123 is a Tuesday or a crisis, so each is drawn as a rate against a
+denominator the board already reports: refused edges per million PPS edges,
+servo events per hour, NTP drops and stamp corrections per ten thousand
+requests. `MOVING_LIMITS` sets where each turns amber and then red, an order of
+magnitude above what a healthy box produces, so the test catches a board that
+has changed character rather than a bad afternoon. Totals, breakdowns and a
+one-line reason sit in the cell's tooltip rather than in prose under the strip.
 
 Both lists come from the server, so a counter added there appears without a
 change to the page. A moving counter past its limit also raises a note in the
-verdict, and the windowed movements do the same, because a transient stops being
-an accusation once it stops happening.
+verdict.
 
-Two of the second group have moved in lockstep since boot, duplicate edges and
-untrusted edges both at 123. The firmware counts them on different early-return
-paths and nothing requires them to agree, so they are worth watching rather than
-explaining away.
+Duplicate edges and untrusted edges have moved in lockstep since boot. The
+firmware counts them on different early-return paths and nothing requires them
+to agree, so that is worth watching rather than explaining away.
 
 ## Counter watch
 
@@ -326,6 +326,7 @@ poll dims a label instead of blanking the page.
 | `ENRICH_KEEP` | `32768` | addresses the `enrich` table keeps, so the cache survives a restart |
 | `CLIENT_IPS` | `full` | set to `masked` on a public page |
 | `CLIENT_TOP` | `40` | client rows sent to the main page |
+| `CLIENT_LIVE_TOP` | `200` | live rows the `/clients` page asks for by default |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |
 | `CLIENT_RETENTION_D` | `30` | days of client summary and usage history |
 | `CLIENT_QPM_WINDOW_S` | `900` | rolling window for rate and recent malformed, aligned to 5-minute bins (15–20 min) |

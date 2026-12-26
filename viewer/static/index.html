@@ -200,13 +200,10 @@
     <div class="panel">
       <h2>Health</h2>
       <div class="strip" id="healthstrip"></div>
-      <h2 style="margin-top:10px">Counters that should stay still
-        <span class="muted" id="faultnote"></span></h2>
+      <h2 style="margin-top:10px">Counters <span class="muted" id="faultnote"></span></h2>
       <div class="strip" id="faultstrip"></div>
-      <h2 style="margin-top:10px">Counters that move, and how fast
-        <span class="muted" id="movernote"></span></h2>
+      <h2 style="margin-top:10px">Rates <span class="muted" id="movernote"></span></h2>
       <div class="strip" id="movestrip"></div>
-      <div class="foot" id="movesnote">—</div>
     </div>
 
     <div class="panel">
@@ -338,9 +335,10 @@ function fmt(value, digits = 0, unit = '') {
   return unit ? `${n}${unit}` : n;
 }
 
-function cell(key, value, cls, unit) {
+function cell(key, value, cls, unit, tip) {
   const d = document.createElement('div');
   d.className = 'cell' + (cls ? ' ' + cls : '');
+  if (tip) d.title = tip;
   const k = document.createElement('div'); k.className = 'k'; k.textContent = key;
   const v = document.createElement('div'); v.className = 'v'; v.textContent = value;
   if (unit) {
@@ -600,7 +598,6 @@ function render(body) {
     fill('movestrip', []);
     $('faultnote').textContent = '';
     $('movernote').textContent = '';
-    $('movesnote').textContent = '—';
     fill('tiestrip', []);
     fill('sigstrip', []);
     fill('rxstrip', []);
@@ -648,38 +645,31 @@ function render(body) {
     cell('Version', body.device.version || '—'),
   ]);
 
-  /* Two groups, because they answer different questions. The first is machinery
-   * that has no reason to fire, so any count at all is red and the total is the
-   * whole story. The second fires in normal service, so it is judged on its rate
-   * against a limit the server supplies, and the total is only context. */
+  /* Two groups. The first must be zero, so the total is the whole story and
+   * any count is red. The second moves in normal service, so it is drawn as a
+   * rate against a limit and the total waits in the tooltip. */
   const faults = body.faults || { still: [], moves: [] };
-  $('faultnote').textContent = faults.window_s
-    ? `movement over the last ${duration(faults.window_s)}`
-    : 'no window yet';
-  fill('faultstrip', (faults.still || []).map((item) => {
-    const moved = body.recent?.[item.key] || 0;
-    return cell(item.name, windowed(body, item.key, item.total),
-      (item.total || moved) ? 'bad' : 'good');
-  }));
+  const still = faults.still || [];
+  const hot = still.filter((item) => item.total);
+  $('faultnote').textContent = hot.length
+    ? `${hot.length} nonzero: ${hot.map((item) => `${item.name} ${item.total}`).join(', ')}`
+    : 'all zero';
+  fill('faultstrip', still.map((item) =>
+    cell(item.name, fmt(item.total), item.total ? 'bad' : 'good')));
 
   const moves = faults.moves || [];
-  $('movernote').textContent = `rate since boot, over ${duration(faults.uptime_s)} of uptime`;
+  $('movernote').textContent = 'per unit since boot';
   fill('movestrip', moves.map((item) => {
     const rate = item.rate;
-    const cls = rate == null ? '' : item.limit && rate > item.limit ? 'bad'
-      : item.limit && rate > item.limit / 2 ? 'warn' : 'good';
-    return cell(item.name, rate == null ? fmt(item.total) : `${rate} ${item.rate_brief}`, cls);
-  }));
-  const lines = moves.map((item) => {
-    const rate = item.rate == null ? 'no rate yet' : `${item.rate} ${item.rate_unit}`;
+    const over = rate != null && item.limit && rate > item.limit;
+    const near = rate != null && item.limit && rate > item.limit / 2;
     const parts = item.parts
       ? ` = ${Object.entries(item.parts).map(([k, v]) => `${v} ${k}`).join(' + ')}`
       : '';
-    const limit = item.limit ? `, limit ${item.limit}` : '';
-    return `${item.name}: ${item.total} (${rate}${parts}${limit}) — ${item.why}`;
-  });
-  if (faults.reset_reason) lines.push(`Last reset: ${faults.reset_reason}`);
-  $('movesnote').textContent = lines.length ? `${lines.join('. ')}.` : '—';
+    const tip = `${item.name}: ${fmt(item.total)} since boot${parts}. ${item.why}.`;
+    return cell(item.name, rate == null ? fmt(item.total) : `${rate}${item.rate_suffix || ''}`,
+      over ? 'bad' : near ? 'warn' : 'good', '', tip);
+  }));
 
   const stab = body.stability || {};
   fill('tiestrip', [

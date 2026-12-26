@@ -116,6 +116,11 @@ POLL_S = float(os.environ.get("POLL_S", "2"))
 CLIENT_IPS = os.environ.get("CLIENT_IPS", "full").strip().lower()
 CLIENT_ENRICH = os.environ.get("CLIENT_ENRICH", "1").strip().lower() not in ("0", "false", "no")
 CLIENT_TOP = int(os.environ.get("CLIENT_TOP", "40"))
+# The board's hot table holds thousands of entries, most of them long-idle
+# scanners, and a browser table does not want all of them. This is how many the
+# usage endpoint sends by default, taken from the top of the same ranking the
+# page sorts by. Pass top=0 to ask for the whole table.
+CLIENT_LIVE_TOP = int(os.environ.get("CLIENT_LIVE_TOP", "200"))
 # Client usage history: one summary sample and per-client delta rollup every
 # CLIENT_RECORD_S, with per-client rows kept in 5-minute bins. Full addresses
 # stay in the board's RAM only; the viewer's history is its own copy.
@@ -1446,7 +1451,7 @@ def _usage_delta(row: tuple[Any, ...], prev: tuple[Any, ...] | None) -> list[int
     return counters
 
 
-def build_client_usage(span: int) -> dict[str, Any]:
+def build_client_usage(span: int, top: int = 0) -> dict[str, Any]:
     """Bucketed client usage from the viewer's own samples and usage bins.
 
     The board's hot table is authoritative for live state. This function reads
@@ -1567,7 +1572,7 @@ def build_client_usage(span: int) -> dict[str, Any]:
             group["country"] = client["country"]
     top_asns = sorted(groups.values(), key=lambda item: -item["queries"])[:20]
 
-    live = build_clients(poller)
+    live = build_clients(poller, top)
     totals = {
         name: sum(bucket[name] for bucket in buckets)
         for name in ("queries", "answered", "kod", "limited", "malformed", "failed", "control")
@@ -1644,11 +1649,11 @@ def _moving(key: str, name: str, total: Any, base: float, why: str,
     """
     got = integer(total) or 0
     if per_hour:
-        unit, brief, step = "per hour", "per h", 3600.0
+        unit, suffix, step = "per hour", "/h", 3600.0
     elif per_10k:
-        unit, brief, step = "per 10k requests", "per 10k", 1e4
+        unit, suffix, step = "per 10k requests", "/10k", 1e4
     else:
-        unit, brief, step = "per million edges", "per M edges", 1e6
+        unit, suffix, step = "per million edges", "/M", 1e6
     rate = round(got * step / base, 2) if base else None
     return {
         "key": key,
@@ -1657,7 +1662,7 @@ def _moving(key: str, name: str, total: Any, base: float, why: str,
         "why": why,
         "rate": rate,
         "rate_unit": unit,
-        "rate_brief": brief,
+        "rate_suffix": suffix,
         "limit": MOVING_LIMITS.get(unit),
         "parts": parts,
     }
@@ -1752,23 +1757,23 @@ def build(poller: Poller) -> dict[str, Any]:
         ],
         "moves": [
             _moving("anchor_dup", "duplicate edges", health.get("gps_anchor_dup_edge"),
-                    edges, "an edge the receiver reported twice"),
+                    edges, "edge reported twice"),
             _moving("anchor_untrusted", "untrusted edges", health.get("gps_anchor_untrusted"),
-                    edges, "an edge that failed the rate, spacing or second gate"),
+                    edges, "edge failed the rate, spacing or second gate"),
             _moving("rate_resets", "rate fit resets", health.get("gps_rate_resets"),
-                    uptime, "the rate window refitted after a gap, a step or a refusal",
+                    uptime, "rate window refitted",
                     per_hour=True),
             _moving("steps", "servo steps", info.get("servo_steps"), uptime,
-                    "CLOCK_REALTIME stepped rather than slewed", per_hour=True),
+                    "clock stepped, not slewed", per_hour=True),
             _moving("dropped", "NTP dropped", health.get("ntp_dropped"), requests,
-                    "malformed, rate-limited or queue-full requests", per_10k=True,
+                    "malformed, rate limited or queue full", per_10k=True,
                     parts={
                         "malformed": integer(health.get("ntp_malformed")) or 0,
                         "rate limited": integer(health.get("ntp_limited")) or 0,
                         "queue": integer(health.get("ntp_fast_drops")) or 0,
                     }),
             _moving("tx_corrected", "stamps corrected", health.get("ntp_tx_corrected"),
-                    answered, "replies that took the software transmit lag", per_10k=True),
+                    answered, "reply took the software tx lag", per_10k=True),
         ],
         "reset_reason": _reset_reason(integer(health.get("gps_rate_reset_reason"))),
     }
@@ -2006,6 +2011,7 @@ def build(poller: Poller) -> dict[str, Any]:
     }
 
 
+
 poller: Poller
 CLIENT = httpx.AsyncClient(timeout=8.0)
 LONG_CACHE: dict[tuple[int, int | None], tuple[float, dict[str, Any]]] = {}
@@ -2204,8 +2210,11 @@ async def hot_table(top: int = 0) -> JSONResponse:
 
 
 @app.get("/api/client-usage")
-async def client_usage(span: int = 86400) -> JSONResponse:
-    payload = await asyncio.to_thread(build_client_usage, span)
+async def client_usage(span: int = 86400, top: int | None = None) -> JSONResponse:
+    """`top` caps the live table. Omitted means the default, and zero asks for
+    every row the board publishes."""
+    limit = CLIENT_LIVE_TOP if top is None else top
+    payload = await asyncio.to_thread(build_client_usage, span, limit)
     return JSONResponse(payload, headers={"cache-control": "no-store"})
 
 
