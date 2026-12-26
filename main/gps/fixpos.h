@@ -1,15 +1,14 @@
 /* The position hold as NVS keeps it: "x,y,z,acc[,validated]", ECEF in
  * centimetres and the accuracy in millimetres.
  *
- * Two things the stored text can mean that a reader has to get right. An older
- * firmware wrote the survey variance (mm^2) where the accuracy goes, so an
- * accuracy beyond 60 m is square-rooted on the way in: 6762477 is 2.6 m, not
- * 6.7 km, and no real accuracy is that large anyway. And (0,0,0) is not a
- * position -- it is what an empty or half-written record decodes to, and
- * CFG-TMODE2 with it left the clock 10 ms out.
- *
- * Plain values only, no ESP-IDF and no state, so test/fixpos_test.cpp can
- * exercise it on a host. The caller owns the storage. */
+ * An older firmware wrote the survey variance (mm^2) where the accuracy goes,
+ * so an accuracy beyond 60 m is square-rooted on the way in: 6762477 is 2.6 m,
+ * not 6.7 km, and no real accuracy is that large anyway. */
+
+/* (0,0,0) is not a position: it is what an empty or half-written record
+ * decodes to, and CFG-TMODE2 with it left the clock 10 ms out. Plain values
+ * only, no ESP-IDF and no state, so test/fixpos_test.cpp can exercise it on a
+ * host. The caller owns the storage. */
 #pragma once
 
 #include <algorithm>

@@ -1,9 +1,9 @@
 /* The mono counter at the resolution a PPS edge needs.
  *
  * esp_timer reports whole microseconds. The counter underneath it is the
- * systimer, which the P4 runs at 16 MHz (XTAL through a fixed 2.5 divider), so
- * the same instant is available 62.5 ns at a time without leaving the time base
- * the servo already fits against. */
+ * systimer, which the P4 runs at 16 MHz (XTAL through a fixed 2.5 divider). The
+ * same instant is therefore available 62.5 ns at a time, without leaving the
+ * time base the servo already fits against. */
 #pragma once
 
 #include <cstdint>

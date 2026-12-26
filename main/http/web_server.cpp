@@ -1204,7 +1204,7 @@ esp_err_t NtpWebServer::config_reset_post_handler(httpd_req_t *req)
 }
 
 /* POST /ntp/txlag {"enabled":true|false}: switch the sendto() path's transmit
- * correction off, to measure what it is worth. */
+ * correction off, to measure the raw sendto() delay. */
 esp_err_t NtpWebServer::txlag_post_handler(httpd_req_t *req)
 {
     JsonWrapper doc;
@@ -1282,8 +1282,8 @@ esp_err_t NtpWebServer::sync_post_handler(httpd_req_t *req)
 
 esp_err_t NtpWebServer::gps_pps_post_handler(httpd_req_t *req)
 {
-    /* Holdover test: the PPS line is soldered on, so this makes the interrupt
-     * ignore edges for a while. /healthz reports the time left. */
+    /* Holdover test: the PPS line is soldered on, so the interrupt ignores
+     * edges for a while. /healthz reports the time left. */
     JsonWrapper doc;
     if (!readJsonBodyTimed(req, doc)) {
         return ESP_FAIL;
@@ -1501,8 +1501,8 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         doc.AddItem("pps_phc_read_ns", static_cast<double>(latency.lastPhcReadNs));
         /* What NVS holds as far as this boot knows, what it was seeded with,
          * what this boot reaches on its own, and how many times the floors have
-         * been saved: a boot that reports the same stored figures as the last
-         * one kept its calibration, and storedNs below seedNs means this boot
+         * been saved. Equal stored figures on two consecutive boots mean this
+         * boot kept the last calibration. storedNs below seedNs means this boot
          * has since found a faster path. */
         doc.AddItem("pps_floor_seeded", latency.seeded);
         doc.AddItem("pps_floor_writes", static_cast<double>(latency.writes));

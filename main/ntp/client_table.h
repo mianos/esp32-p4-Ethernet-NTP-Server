@@ -1,21 +1,18 @@
-/* Bounded client telemetry for the NTP responder.
- *
- * The fast path must stay small: this table is updated by the responder task,
- * which already has the source address in hand. It never allocates and never
- * touches flash. There is no published snapshot copy. /clients copies the live
- * table under its short table lock on demand, and /clients/events reads the
- * sequenced change queue.
- *
- * The table holds the recent/hot sources, not every source ever seen. A small
+/* Bounded client telemetry for the NTP responder. The fast path must stay
+ * small: this table is updated by the responder task, which already has the
+ * source address in hand. It never allocates and never touches flash. There is
+ * no published snapshot copy. /clients copies the live table under its short
+ * table lock on demand, and /clients/events reads the sequenced change queue. */
+
+/* The table holds the recent/hot sources, not every source ever seen. A small
  * HLL answers "how many distinct sources" when evictions start, and a ring of
  * new-client events gives the viewer an optional catch-up path without turning
- * per-request logging into the source of truth.
- *
- * The table is the largest object the firmware keeps. NtpServer allocates the
+ * per-request logging into the source of truth. */
+
+/* The table is the largest object the firmware keeps. NtpServer allocates the
  * whole of it once from PSRAM, so the table can be wider than the queue: the
  * queue only needs one pending event per source that changed since the last
- * acknowledged poll, and the table holds history.
- */
+ * acknowledged poll, and the table holds history. */
 #pragma once
 
 #include <atomic>
@@ -46,7 +43,7 @@ enum class Outcome : uint8_t {
 };
 
 /* Why parseRequest() rejected a packet. Kept per entry so the viewer can
- * show what a malformed client actually sent instead of one opaque count. */
+ * show what a malformed client sent instead of one opaque count. */
 enum class MalformedReason : uint8_t {
     Short,   /* fewer than 48 bytes */
     Version, /* legacy v1 non-client mode, or version outside 1-4 */

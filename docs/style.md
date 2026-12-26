@@ -37,7 +37,7 @@ $ ./tools/doc_check.py            # report per file
 $ ./tools/doc_check.py --strict   # exit 1 if anything is over a limit
 ```
 
-It reads `README.md` and `docs/*.md`. Code fences and table rows are skipped,
+It reads `README.md`, `viewer/README.md` and `docs/*.md`. Code fences and table rows are skipped,
 and each list item and heading counts as its own unit. It reports long
 sentences, long paragraphs, em-dashes and semicolons.
 
@@ -69,6 +69,29 @@ policed.
 The character limit is the one that earns its place. A note that explains what
 a counter means rather than reporting it is still three short sentences, and
 each of them passes a word count.
+
+## The comments
+
+A comment says why the code is the way it is. It does not tell how a bug was
+found, and it does not argue for the design. `tools/comment_check.py` reads
+`viewer/*.py`, the script blocks in `viewer/static/*.html`, and `main/**`.
+
+| Rule | Limit | Why |
+|---|---|---|
+| Sentence | 40 words | A code comment carries more per sentence than a doc. |
+| Sentences per block | 5 | Past that it is an essay. |
+| Words per block | 80 | A longer one is two blocks, or one too many. |
+| Em-dashes, `--` | none | The house rule above. |
+| Filler | banned | "actually", "simply", "this makes", "the point is". |
+
+```console
+$ ./tools/comment_check.py            # report per file
+$ ./tools/comment_check.py --strict   # exit 1 if anything is over a limit
+```
+
+Docstrings count, since a docstring is a comment the interpreter hands to a
+reader. A usage example, a register map and a route table are set aside: an
+indented list inside a comment is data, not prose.
 
 ## Rules that need a reader, not a script
 

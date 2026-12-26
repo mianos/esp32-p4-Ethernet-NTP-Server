@@ -2,31 +2,31 @@
  * position, and the 28 bytes that ask for it.
  *
  * Three things can be asked for: survey the position, hold one, or stop
- * holding. A hold needs a position and there are two sources -- the mean the
- * survey measured, which lives in RAM, and the hold NVS kept across reboots --
- * and the mean wins where both exist because it is the fresh measurement. With
- * neither, the request is mode 0: a receiver asked to hold a position it was
- * never given is what left the clock 10 ms out once.
- *
- * build() answers what was actually asked for, not what the command hoped to
- * do. cmd == kFixed with nothing to lock comes back as mode 0, so the caller
- * records a moving receiver rather than a hold it never sent -- recording the
- * command left m_tmode at 2 and m_holdWanted at true with no position behind
- * either, which the hold-assert step and the dispersion rule both believe.
- *
- * The offsets are the message's: mode, then the ECEF position at 4 in
+ * holding. A hold needs a position, and there are two sources: the mean the
+ * survey measured, which lives in RAM, and the hold NVS kept across reboots.
+ * The mean wins where both exist, because it is the fresh measurement. */
+
+/* With neither source, the request is mode 0: holding a position the receiver
+ * was never given left the clock 10 ms out. build() answers what was asked
+ * for, not what the command hoped to do. cmd == kFixed with nothing to lock
+ * comes back as mode 0, so the caller records a moving receiver rather than
+ * a hold it never sent. */
+
+/* Recording the command instead would leave m_tmode at 2 and m_holdWanted at
+ * true with no position behind either, which the hold-assert step and the
+ * dispersion rule both believe. */
+
+/* The offsets are the message's: mode, then the ECEF position at 4 in
  * centimetres, the accuracy at 16, and the survey's limits at 20 (minimum
  * duration, s) and 24 (accuracy limit). The flags stay zero: ECEF, not LLA.
  * The trailing reserved bytes are not sent; the receiver accepts the shorter
- * frame.
- *
- * Both accuracy figures go out as the plain millimetre number, as they always
- * have. u-blox publishes these two fields in 0.1 mm, so if that reading is
- * right they understate the error tenfold: left alone here to keep this a
- * refactor, and called out because it is a metrology decision rather than a
- * formatting one.
- *
- * Plain values, no ESP-IDF and no state, so test/time_mode_test.cpp can check
+ * frame. */
+
+/* Both accuracy figures go out as the plain millimetre number. u-blox
+ * publishes these two fields in 0.1 mm, so if that reading is right they
+ * understate the error tenfold. */
+
+/* Plain values, no ESP-IDF and no state, so test/time_mode_test.cpp can check
  * the bytes on a host. The caller owns the members and the wire. */
 #pragma once
 

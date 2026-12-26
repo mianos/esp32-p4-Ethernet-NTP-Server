@@ -4,11 +4,10 @@
  * early by at least the call's duration. That duration is probed every 5 s on
  * a low-priority task with a datagram to our own address; the median of the
  * last 15 is the correction (lagNs) and their median absolute deviation the
- * spread (scatterNs). It is a lower bound: the driver and wire come after the
- * call returns.
- *
- * Replies sent as raw frames on the 1588 path do not use it.
- */
+ * spread (scatterNs). */
+
+/* It is a lower bound: the driver and wire come after the call returns.
+ * Replies sent as raw frames on the 1588 path do not use it. */
 #pragma once
 
 #include <atomic>

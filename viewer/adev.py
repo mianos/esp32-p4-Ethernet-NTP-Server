@@ -1,21 +1,13 @@
 #!/usr/bin/env python3
 """Overlapping Allan deviation from the viewer's sample log.
 
-Feed it samples.db and it prints sigma_y(tau): the loop's frequency stability,
-or with --phase the phase stability, over the octaves it can actually resolve.
+Feed it samples.db and it prints sigma_y(tau) over the octaves the data
+resolves, or phase stability with --phase. Frequency is the default because the
+phase is stamped on a 1 us timer, which is 289 ppb of noise at 1 s on its own.
+Gaps are dropped, not bridged: a failed poll is not a clock that did not move.
 
-Why frequency by default. The phase here is stamped on a 1 us timer, which is
-289 ppb of noise at 1 s on its own, so phase below a minute is a picture of the
-timer. rate_ppm is the servo's own estimate, already averaged over the 300 s
-fit, and is the only quantity that carries the oscillator rather than the
-stamp.
-
-Gaps are dropped, not bridged. A failed poll is not a clock that did not move,
-and interpolating across an outage invents stability at the longest tau -- the
-exact place nobody can check by eye.
-
-  ./adev.py --db samples.db --max-tau 86400
-  ./adev.py --db samples.db --phase --max-tau 600
+    ./adev.py --db samples.db --max-tau 86400
+    ./adev.py --db samples.db --phase --max-tau 600
 """
 
 from __future__ import annotations
@@ -39,12 +31,11 @@ def load(path: str, field: str) -> list[tuple[float, float]]:
 def load_keyed(path: str, field: str) -> tuple[list[tuple[float, float]], list]:
     """The rows, and the boot each of them came from.
 
-    A boot is a different clock. The servo refits its rate from scratch, the
-    counter is re-anchored on the first edge, and the seconds either side of the
-    boundary are not the frequency difference of any oscillator -- they are the
-    difference between two clocks. A window that straddles one has been quoting
-    that discontinuity as noise, which is why the seven-day deviation used to
-    read a thousand times worse at one second than the same day did on its own.
+    A boot is a different clock. The servo refits its rate from scratch and the
+    counter is re-anchored on the first edge, so the seconds either side of a
+    boundary are not the frequency difference of one oscillator, but the
+    difference between two clocks. A window that straddles one quotes that
+    discontinuity as noise.
     """
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     # epoch is the device's own second and kind 0 is a measurement; a gap row
@@ -68,9 +59,9 @@ def sample_interval(samples: list[tuple[float, float]]) -> float:
 
 
 def runs(samples: list[tuple[float, float]], keys: list | None = None) -> list[list[float]]:
-    """Split into stretches with no gap, no interval out of family, and no boot change.
+    """Split into stretches with no gap, no odd interval and no boot change.
 
-    keys runs parallel to samples; a change of boot ends the run at the boundary
+    keys runs parallel to samples, and a change of boot ends the run there
     instead of letting one window span it.
     """
     if len(samples) < 3:

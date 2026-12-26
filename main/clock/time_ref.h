@@ -68,9 +68,11 @@ public:
      * served time is that counter offset by the anchor, so mapping one needs
      * the anchor and nothing else. Deriving the offset by reading the served
      * clock and then the counter again costs the interval between the two
-     * reads, and biases every stamp taken that way by it -- one-sided, on the
-     * reply's T2. False when this reference has no counter to map, or the stamp
-     * is outside the anchor it holds; the caller then uses now(). */
+     * reads, and biases every stamp taken that way by it, one-sided, on the
+     * reply's T2. */
+
+    /* False when this reference has no counter to map, or the stamp is outside
+     * the anchor it holds; the caller then uses now(). */
     virtual bool fromCounter(int64_t counterNs, struct timespec &ts) const = 0;
 
     /* One phrase for the boot log: "upstream 192.0.2.1", "GPS/PPS". */

@@ -1473,10 +1473,10 @@ void NtpServer::serveLoop()
             const int64_t   rxStart  = esp_timer_get_time();
             /* The MAC's stamp is counter time, and the reference maps that to
              * served time off the anchor it already holds. Deriving the offset
-             * per packet instead -- read the served clock, then read the
-             * counter again and subtract -- costs the interval between those
-             * two reads, and puts it into every T2, early by it and always in
-             * the same direction. */
+             * per packet instead, by reading the served clock and then the
+             * counter again and subtracting, costs the interval between those
+             * reads. It lands in every T2, early by it and always in the same
+             * direction. */
             if (!(hardware && m_ref->fromCounter(hwRx.ns, received))) {
                 m_ref->now(received);
             }

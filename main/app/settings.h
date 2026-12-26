@@ -67,9 +67,9 @@ public:
 
     /* Every string is copied out under the lock. They are written by POST
      * /config, by the console and by the GPS task (its baud and its survey),
-     * and read from the NTP, HTTP, GPS and event tasks; a `const std::string &`
-     * getter let the reader hold the member while another task reassigned or
-     * freed it. */
+     * and read from the NTP, HTTP, GPS and event tasks. A
+     * `const std::string &` getter would let a reader hold the member while
+     * another task reassigned or freed it. */
 
     /* Also DHCP option 12. */
     std::string hostname() const

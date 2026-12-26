@@ -1,15 +1,11 @@
 /* The GPS task's loop, one step at a time.
  *
- * task() was a single for(;;) of 496 lines and twenty-one blocks, so the order
- * of the blocks was the only record of what happens when: a baud request and a
- * reset request looked equally urgent, and a return added to a new block was
- * invisible among the ones around it. Each block is now a function named for
- * what it does, and task() is the list of them in the order they run.
+ * Each block of the loop is a function named for what it does, and task()
+ * is the list of them in the order they run. The loop's nowUs is a parameter.
  *
- * The bodies are the code that was there, moved; the only change is that the
- * loop's nowUs is a parameter. Every step keeps its own deadline in a member and
- * returns at once when that deadline has not come, so the call order in task()
- * is the only precedence there is.
+ * Every step keeps its own deadline in a member and returns at once when that
+ * deadline has not come, so the call order in task() is the only precedence
+ * there is.
  */
 #include "gps/gps_internal.h"
 
@@ -77,13 +73,10 @@ void GpsTime::watchRxSilence(const int64_t nowUs)
 }
 
 /* The receiver can stop transmitting and keep pulsing. Its PPS is a separate
- * pin, so that is visible here, and the fix is to programme it again rather than
- * to change our own rate: the baud scan assumes a rate mismatch, and this is a
- * module that is running and quiet.
- *
- * Found on 2026-12-12: a cold start left the box deaf for seven hours. fix and
- * sats read 5 and 16 the whole time, because they were the last values decoded
- * before the line went quiet. */
+ * pin, so the silence is visible here. The fix is to programme the module
+ * again, not to change our rate: the baud scan assumes a rate mismatch, and
+ * this is a module that is running and quiet. The last decoded fix and sats
+ * values persist, so status looks healthy while the line is dead. */
 void GpsTime::checkStream(const int64_t nowUs)
 {
     /* Both counters, not a flag: the baud scan clears m_frameSeen when it takes
@@ -110,7 +103,7 @@ void GpsTime::checkStream(const int64_t nowUs)
         return;
     }
     /* No PPS condition here. Requiring the edges to be fresh assumed a module
-     * that is running and quiet, and a cold start can stop both -- so the gate
+     * that is running and quiet, and a cold start can stop both, so the gate
      * that says "this is a receiver fault" was the gate that stopped it
      * recovering. An off module costs at most kRecoverMaxTries write-only
      * frames, which is what the cap is for. */
@@ -242,13 +235,10 @@ void GpsTime::applyBaudRequest(const int64_t nowUs)
                 ESP_LOGW(TAG, "CFG-PRT rejected: rate unchanged");
             } else {
                 /* CFG-PRT takes effect as the receiver parses it, so the module
-                 * is already at `want`. The host has to follow BEFORE the save:
+                 * is already at `want`. The host has to follow before the save:
                  * a CFG-CFG sent at the old rate reaches a port now listening at
-                 * the new one, is never decoded, and the module keeps whatever
-                 * IO section it had -- the save used to be lost on every
-                 * change, and the old comment ("saving before the port change
-                 * lands stores the old rate") described the right hazard and
-                 * then waited instead of moving the host. */
+                 * the new one, is never decoded, and the module keeps its old
+                 * IO section. */
                 uart_wait_tx_done(kUart, pdMS_TO_TICKS(100));
                 uart_set_baudrate(kUart, want);
                 m_baud = want;
@@ -329,9 +319,8 @@ void GpsTime::applyBiasRequest()
         const bool wasOn = m_antBiasOn;
         m_biasReq        = -1;
         /* Supply control bit on or off, with the same word configureModule()
-         * sends: bit 2 (OCD) is the one this receiver NAKs the whole message
-         * for, so setting it here meant the request was always refused and the
-         * module never changed -- only the local GPIO did. */
+         * sends. Bit 2 (OCD) is left clear: this receiver NAKs the whole
+         * message when it is set, so the module would never change. */
         const uint8_t cfg[4] = {static_cast<uint8_t>(on ? 0x0B : 0x0A), 0x00, 20, 27};
         const int8_t  br     = sendAndWait(0x06, 0x13, cfg, sizeof(cfg));
         /* The pin does the switching. */
@@ -375,8 +364,8 @@ void GpsTime::applySurveyRequest()
     }
 
     /* The mean lives in RAM and a reboot empties it; the position last locked
-     * is in NVS, so adopt that rather than refuse -- refusing made "fix" a dead
-     * end after any reset, while the documented way back to a hold is exactly
+     * is in NVS, so adopt that rather than refuse. Refusing made "fix" a dead
+     * end after any reset, and the documented way back to a hold is exactly
      * this. */
     time_mode::Inputs in;
     in.cmd        = cmd;

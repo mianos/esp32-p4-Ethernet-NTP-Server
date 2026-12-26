@@ -1,20 +1,14 @@
-/* Watchdog for the GPS task.
- *
- * The failure this exists for: on 2026-12-12 the GPS task blocked on a
- * non-recursive mutex inside the upstream-to-GPS handover and never returned.
- * The box kept serving stratum 3 for seven hours, and `fix` and `satellites`
- * still read their last values, so every surface said it was healthy.
- *
- * The obvious watchdog was written first and was useless: it ran inside the GPS
- * task, so the one failure it had to catch was the one that stopped it. This
- * one is the other way round. The task beats; anything else checks.
- *
- * A heartbeat that stops means the task is gone, and the only recovery from
- * outside is a reboot. That is what the operator did by hand, so it is what
- * this does after two minutes.
- *
- * Plain counters in, a verdict out, so the host test can state the thresholds
- * (test/watchdog_test.cpp). */
+/* Watchdog for the GPS task. The GPS task can block on a non-recursive mutex
+ * inside the upstream-to-GPS handover and never return. The box keeps serving
+ * stratum 3, and `fix` and `satellites` keep their last values, so every
+ * surface says healthy. */
+
+/* A watchdog inside the GPS task cannot catch the task blocking, which is the
+ * failure that matters. The task beats; anything else checks. */
+
+/* A heartbeat that stops means the task is gone, and the only recovery from
+ * outside is a reboot. Plain counters in, a verdict out, so the host test can
+ * state the thresholds (test/watchdog_test.cpp). */
 #pragma once
 
 #include <cstdint>

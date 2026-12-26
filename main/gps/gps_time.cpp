@@ -336,8 +336,8 @@ void GpsTime::task()
         watchdog::heartbeat();
         /* One pass. Each step keeps its own deadline in a member and returns
          * at once when that deadline has not come, so this order is the only
-         * precedence there is: the line is read first, then what the deadlines,
-         * the HTTP requests and the receiver's own state say is due. */
+         * precedence. The line is read first, then what the deadlines, the
+         * HTTP requests and the receiver's own state say is due. */
         pumpRx();
 
         const int64_t nowUs = esp_timer_get_time();

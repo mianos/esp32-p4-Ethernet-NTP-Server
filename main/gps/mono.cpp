@@ -1,9 +1,9 @@
 /* The mono counter at the resolution a PPS edge needs: the systimer's own ticks.
  *
- * esp_timer reports microseconds by dividing this counter by 16, so reading it
- * here is a finer look at the same epoch, not a second time base: the rate error
- * the servo measures stays the crystal's, and every consumer that compares a
- * stamp with esp_timer_get_time() still agrees within a microsecond. */
+ * esp_timer reports microseconds by dividing this counter by 16. Reading it
+ * here is a finer look at the same epoch, not a second time base, so the rate
+ * error the servo measures stays the crystal's. Consumers that compare a stamp
+ * with esp_timer_get_time() still agree within a microsecond. */
 #include "gps/mono.h"
 
 #include <atomic>

@@ -820,14 +820,16 @@ void noteTxResult(esp_err_t err)
 /* The driver sets the transmit-stamp descriptor flag for every frame, and a
  * stamp written back into a descriptor already reused corrupted the ring
  * ("insufficient TX buffer size", then no transmit). So the flag is cleared at
- * start and set only around frames whose stamp is wanted.
- *
- * The flag is one driver-global field (emac_esp_dma->tx_desc_flags), OR'd into
+ * start and set only around frames whose stamp is wanted. */
+
+/* The flag is one driver-global field (emac_esp_dma->tx_desc_flags), OR'd into
  * the last descriptor of every transmit by every sender, and the driver reads a
  * stamp back only when the caller passed a destination. s_txMux now covers
  * every send from this file, so PTP's own frames never interleave with a
- * window. A frame from lwIP (HTTP, ARP, DHCP) still can: its sender does not
- * take this mutex, so it is transmitted stamped and leaves a timestamp nobody
+ * window. */
+
+/* A frame from lwIP (HTTP, ARP, DHCP) can interleave: its sender does not take
+ * this mutex, so it is transmitted stamped and leaves a timestamp nobody
  * reads. The window is one call wide for that reason, and closing the rest
  * would need lwIP's sender to share the lock or the bit left set for ever with
  * every stamp consumed. */

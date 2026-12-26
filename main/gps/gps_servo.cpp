@@ -534,8 +534,8 @@ void GpsTime::fitRate()
 
     /* Push the rate into the 1588 counter when it moves by 500 ppb, and every
      * 30 s regardless, since a MAC restart loses it. The phase slew rides on
-     * that sum, so a change in it goes out on the edge it was decided, the
-     * drop back to zero included, or the counter keeps the trim the loop has
+     * that sum. A change in it, the drop back to zero included, must go out
+     * on the edge it was decided, or the counter keeps the trim the loop has
      * already taken out of its model (phcslew::pushRateNow). */
     {
         const int64_t nowUs = esp_timer_get_time();

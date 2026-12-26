@@ -1,15 +1,9 @@
 """Sky view and health for the esp32p4-ntp box.
 
-The box serves plain JSON on three endpoints; this puts a page over them and
-keeps the polling on the server side. The browser talks only to this process,
-so a tab refresh, or five tabs, costs the box the same single poll -- and the
-page never has to care about CORS, or about what to show while a request is in
-the air.
-
-Polling is deliberately dumb and constant-rate: a 2 s interval against a board
-that answers in a few milliseconds, with the last good answer kept and its age
-shown when a poll fails. The alternative -- a poll per request -- makes the
-display change shape depending on how busy it is.
+The box serves plain JSON on three endpoints, and the polling stays server
+side, so a tab refresh costs the board one poll and the page never thinks
+about CORS. The rate is fixed at 2 s, and a failed poll keeps the last good
+answer with its age shown.
 
 Run it with ./run.sh, then open http://127.0.0.1:8765/.
 """
@@ -43,15 +37,11 @@ ENRICH_KEEP = int(os.environ.get("ENRICH_KEEP", "32768"))
 class EnrichStore:
     """The enrichment cache on disk, so a restart does not throw it away.
 
-    Every lookup costs a DNS round trip and the board's table holds up to 8000
-    sources, so each deploy used to blank the network columns and refill them
-    over the next minute or two. The answers now live in the same database as
-    everything else, keyed by address, with the time they were asked.
-
-    The TTLs are still applied when the rows are read back, so an answer older
-    than the success TTL is looked up again exactly as a missing one is. This
-    makes a restart cheap, not permanent: a row from yesterday is re-asked
-    today, and that is the behaviour anyone would want.
+    A lookup costs a DNS round trip and the board's table holds up to 8000
+    sources, so each deploy used to blank the network columns for a minute.
+    Answers now live in the same database, keyed by address, with the time
+    they were asked. TTLs are applied on read, so a stale row is re-asked
+    exactly as a missing one is.
     """
 
     def __init__(self, path: str, keep: int = ENRICH_KEEP) -> None:
@@ -158,12 +148,11 @@ QPM_CACHE_S = 10.0
 HISTORY_S = 300  # seconds of sparkline, ~150 samples at the default interval
 RECENT_S = 300  # window over which a cumulative fault counter is judged
 MIN_BASELINE_S = 30  # below this much history, claim nothing
-# The board counts its moving counters from power-on, and the first minutes of
-# a boot carry startup residue: the receiver asserts a valid time before its
-# pulse train is up, so a boot charges those frames to a counter that then
-# never forgets. Rates are therefore measured from a baseline taken once the
-# box has been up COUNTER_SETTLE_S and holds a valid fix, and COUNTER_MIN_S is
-# the least window long enough to quote a rate over.
+# The board counts its moving counters from power-on, and the first minutes of a
+# boot carry residue, since the receiver asserts a valid time before its pulse
+# train is up. Rates are measured from a baseline taken once the box has been up
+# COUNTER_SETTLE_S and holds a valid fix, and COUNTER_MIN_S is the least window
+# long enough to quote a rate over.
 COUNTER_SETTLE_S = int(os.environ.get("COUNTER_SETTLE_S", "900"))
 COUNTER_MIN_S = 300
 
@@ -176,11 +165,10 @@ RECORD_S = float(os.environ.get("RECORD_S", "1"))
 RETENTION_D = int(os.environ.get("RETENTION_D", "90"))
 
 # No phase, tie or lag figure of this size is a phase. The loop reports tens of
-# nanoseconds and the 24 h worst is a few hundred; sentinels have been seen out at
-# 1e16, six of them in a seven-day window, and they dragged the phase mean to
-# -1.4e14 ns. Six bad rows in 490,000 is a rounding error in a count and four
-# orders of magnitude in a mean, so the bound is applied on the way in and on the
-# way out: rows already in an old file are filtered at read time.
+# nanoseconds and the 24 h worst is a few hundred, yet sentinels have been seen at
+# 1e16 and dragged the phase mean to -1.4e14 ns. Six bad rows in 490,000 is
+# nothing in a count and four orders of magnitude in a mean, so the bound is
+# applied on the way in and again at read time.
 PHASE_LIMIT_NS = 10_000_000
 PRUNE_S = 3600.0
 # Long-span transport: never more than this many buckets in one reply, and a
@@ -332,17 +320,14 @@ class Recorder:
         self.db.execute("DELETE FROM client_state WHERE last_t < ?", (client_horizon,))
 
     def put(self, epoch: int, row: tuple[Any, ...]) -> None:
-        """One device record. epoch is the primary key, so a re-fetch is free.
+        """One device record, keyed on epoch, so a re-fetch is free.
 
-        The box records ppb and the column is ppm, so it is divided here: the
+        The box records ppb and the column is ppm, so it is divided here. The
         charts, the bursts and adev.py all treat the column as ppm.
 
-        A gap row is a placeholder for a second the ring said it had dropped, and
-        the ring can still hand that second over on a later page -- when it does,
-        the placeholder is what the row has to become. Plain INSERT OR IGNORE let
-        the placeholder win the primary key and the second was lost; 156 rows in
-        this log were exactly that. An existing device row is never rewritten, so
-        a re-fetch still costs nothing.
+        A gap row stands in for a second the ring said it dropped, and a later
+        page can still carry it. INSERT OR IGNORE let the placeholder win the
+        key and lose the second, costing 156 rows here.
         """
         if self.db is None:
             return
@@ -381,15 +366,12 @@ class Recorder:
     def watch_counters(self, health: dict[str, Any], info: dict[str, Any]) -> None:
         """Keep one baseline per boot, taken well after the box is up.
 
-        The firmware's fault counters run from power-on, so a boot that spent a
-        minute waiting for the receiver to assert its pulse train leaves a
-        residue in them forever. Measuring from a baseline taken after the box
-        has been up for COUNTER_SETTLE_S and is locked separates that startup
-        residue from what happens afterwards.
+        The firmware's counters run from power-on, so a boot that waits a minute
+        for the pulse train leaves residue in them forever. A baseline taken
+        after COUNTER_SETTLE_S, once the box is locked, sets that aside.
 
-        The clock is the board's own uptime, not wall time, so a viewer restart
-        or a gap in polling does not move the baseline. The row is written once
-        per boot and read by counter_base() on every snapshot.
+        It is keyed to the board's own uptime rather than wall time, so a viewer
+        restart does not move it. The row is written once per boot.
         """
         if self.db is None:
             return
@@ -449,14 +431,11 @@ class Recorder:
     def record_clients(self, clients: dict[str, Any], enricher: Any) -> None:
         """Roll the board's hot table into history without double counting.
 
-        Every CLIENT_RECORD_S this compares each source with its last known
-        cumulative counts and adds only the delta to the current 5-minute bin.
-        A new source, an evicted-and-reappeared source or a board reboot has
-        counts covering the entry's whole life. Those are spread over its
-        first_seen_s to last_seen_s span. A short burst is still counted, and
-        a long-lived source does not look like a burst. The summary row keeps
-        cumulative totals so the page can draw queries per bucket by
-        differencing them.
+        Each CLIENT_RECORD_S this compares a source with its last known counts
+        and adds only the delta to the current 5-minute bin. A first sight, an
+        evicted source or a reboot has counts covering the whole entry, and
+        those are spread over first_seen_s to last_seen_s so a burst stays a
+        burst. The summary row keeps cumulative totals for differencing.
         """
         if self.db is None or not isinstance(clients, dict):
             return
@@ -533,7 +512,7 @@ class Recorder:
                 else:
                     # First sight, a new board epoch or an entry that was
                     # evicted and returned. The counts cover the entry's whole
-                    # life, so place them where that life actually ran.
+                    # life, so place them where that life ran.
                     writes = _first_sight_rows(counts, wall_first, wall_last, now)
                 self.db.execute(
                     "INSERT INTO client_state"
@@ -736,9 +715,9 @@ class Poller:
                 self.recorder.put(epoch, (self.boot, seq, kind,
                                           offset if kind == 0 else None,
                                           rate, jitter, flags, sats, disp))
-            # Advance to the last seq actually handed over, not to the ring's
-            # end: a capped page would otherwise jump the cursor past every row
-            # it did not carry.
+            # Advance to the last seq handed over, not to the ring's end, since
+            # a capped page would otherwise jump the cursor past every row it
+            # did not carry.
             last = int(page.get("lastSeq") or 0)
             if not rows:
                 break
@@ -1232,18 +1211,12 @@ def rolling_rates(
 ) -> tuple[dict[str, float], dict[str, int] | None, dict[str, dict[str, int]] | None]:
     """Recent queries per minute, malformed count and other faults per source.
 
-    All of it comes from the usage bins. Bins are 5 minutes wide, so the window
-    is aligned to the bin grid and is between 15 and 20 minutes long; dividing
-    the query sum by the actual elapsed time keeps the rate honest.
+    All of it comes from the 5-minute usage bins, so the window sits on the bin
+    grid and lands between 15 and 20 minutes.
 
-    The board's per-source counters are lifetime. A single KOD or rate limit
-    years ago would otherwise flag that source for the life of its table entry,
-    which is how a healthy local camera came to look like a fault. The counts
-    over this window are what separate a fault that is happening from one that
-    happened. Cached briefly so a 2-second snapshot build does not hit sqlite
-    on every poll. Malformed and faults are None when the history could not be
-    read, so callers fall back to the lifetime count rather than claiming zero
-    recent faults.
+    The board's counters are lifetime, so an old KOD would flag a source for the
+    life of its entry. Malformed and faults are None when the history cannot be
+    read, and the callers then fall back to the lifetime count.
     """
     if now - _rates_cache["t"] < QPM_CACHE_S:
         return _rates_cache["qpm"], _rates_cache["malformed"], _rates_cache["faults"]
@@ -1458,9 +1431,9 @@ def _first_sight_rows(
 
     The board reports counts for the entry's whole life. Dumping them in the
     bin of the first sample lost a short burst and made a long-lived source
-    look like a burst. Spreading them over first_seen_s to last_seen_s yields
-    the average rate the source actually ran at. The bin count is capped so an
-    old entry cannot write a long history of empty bins.
+    look like a burst. Spreading them over first_seen_s to last_seen_s gives
+    the average rate the source ran at, and the bin count is capped so an old
+    entry cannot write a long history of empty bins.
     """
     bin_s = CLIENT_USAGE_BIN_S
     wall_first = min(wall_first, now)
@@ -1680,10 +1653,9 @@ RESET_REASONS = {
     4: "the system clock was stepped",
 }
 
-# Rate limits for the moving counters, per the unit each is quoted in. These are
-# deliberately loose. The point is not to catch a bad day but to catch a board
-# that has changed character, so the thresholds sit an order of magnitude above
-# what a healthy box produces and a genuine change trips them loudly.
+# Rate limits for the moving counters, per the unit each is quoted in. They sit
+# an order of magnitude above what a healthy box produces, since the aim is to
+# catch a board that has changed character rather than a bad day.
 MOVING_LIMITS = {
     "per hour": 2.0,
     "per 10k requests": 500.0,
@@ -1730,11 +1702,10 @@ def _moving(key: str, name: str, total: Any, base: float, why: str,
 
     `base` is the lifetime denominator: seconds of uptime for the servo
     counters, PPS edges for the receiver ones, requests or replies for the NTP
-    ones. `since` is the counter as it stood at the baseline and `window_s` the
-    seconds since, which together give the rate the page shows: what the
-    counter did after the box settled, not what it did while it was coming up.
-    With no window there is no rate at all, since a boot figure carries the
-    residue this sets aside; boot_rate keeps it for the tooltip.
+    ones. `since` is the counter at the baseline and `window_s` the seconds
+    since, which give the rate after the box settled rather than while it came
+    up. With no window there is no rate, and boot_rate keeps the boot figure
+    for the tooltip.
     """
     got = integer(total) or 0
     if per_hour:
@@ -1847,13 +1818,10 @@ def build(poller: Poller) -> dict[str, Any]:
     acc_mm = num(info.get("svin_acc_mm"))
 
     # Two lists, because "meant to stay still" and "meant to move" are
-    # different claims and one panel for both over-promises. The first group
-    # is machinery that has no reason to fire, so any count is a fault and
-    # the total is the whole story. The second group fires in normal service:
-    # a public stratum-1 server is probed by scanners, and the receiver
-    # skips the odd edge. For those the bare total cannot say whether 123 is
-    # a Tuesday or a crisis, so each carries a rate against the denominator
-    # the box already reports, plus a limit the page colours against.
+    # different claims. The first group never fires in service, so any count is
+    # a fault and the total is the story. The second fires in normal service,
+    # where a bare total cannot say whether 123 is a Tuesday or a crisis, so
+    # each carries a rate and a limit the page colours against.
     faults = {
         "window_s": recent.get("window_s"),
         "uptime_s": uptime,
@@ -1954,8 +1922,8 @@ def build(poller: Poller) -> dict[str, Any]:
         },
         "time": {
             "synced": health.get("ntp_synced"),
-            # What is configured, and which reference actually has the clock:
-            # they differ on an auto box that has fallen back.
+            # What is configured, and which reference holds the clock. The two
+            # differ on an auto box that has fallen back.
             "source": text(health.get("ntp_source")),
             "owner": text(health.get("time_owner")) or "gps",
             "client": text(health.get("ntp_client")),
@@ -2232,21 +2200,11 @@ async def snapshot(request: Request) -> Response:
 def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
     """Bucket the log and take an ADEV over it, for one span.
 
-    Buckets carry min and max as well as the mean, because a decimator that
-    only averages hides exactly the spikes the page exists to show. The ADEV is
-    computed from the raw rows, not the buckets: downsampling first would put a
-    false floor under the short octaves.
-
-    Device-sourced rows only. A gap row has no offset and is there to break the
-    band rather than to be averaged into it.
-
-    Boot is the board's own boot counter, and it is carried through to the
-    deviation as a run boundary. A boot is a different clock -- the servo refits
-    its rate and the counter is re-anchored -- so the pair of seconds either side
-    of a boundary is not a frequency difference of any oscillator, and pooling it
-    with the others charges the discontinuity to the crystal. Pass boot to look
-    at one clock alone; the summary below always describes the whole span, so the
-    page can still offer the others.
+    Buckets carry min and max as well as the mean, since averaging alone hides
+    the spikes the page exists to show. The ADEV comes from the raw rows, since
+    downsampling first floors the short octaves, and a gap row breaks the band
+    instead of joining it. A boot is a different clock, so boots travel on as
+    run boundaries and their two sides are not pooled.
     """
     since = int(time.time() - span)
     db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
@@ -2370,20 +2328,10 @@ def counter_watch(db: sqlite3.Connection, since: float) -> dict[str, Any]:
     """Cross-check the board's lifetime counters against the viewer's own deltas.
 
     Two measurements of the same traffic. client_samples keeps the board's
-    cumulative totals every CLIENT_RECORD_S, and client_usage keeps what the
-    per-source deltas added in the same time. They should agree to within the
-    sources the board's hot table did not hold, which is a bounded amount.
-
-    When they do not agree, one of the two is wrong. That has happened here: a
-    19-hour stretch in which the lifetime counter advanced by 1,728 while the
-    history recorded 65,877 queries. Nothing said so, because nothing compared
-    them. A reset is the easy half -- a total that goes backwards -- but a total
-    that crawls while its own sources are busy is the half that matters, and it
-    is invisible unless the two readings are put side by side.
-
-    Windows, not consecutive samples: 30-second deltas are dominated by the
-    first-sight spread, which places a returning source's whole life into the
-    bins it covers and inflates the usage side of the comparison.
+    cumulative totals and client_usage keeps what the per-source deltas added
+    in the same time. They should agree to within the sources the hot table did
+    not hold. When they do not, one is wrong, and a 19-hour stretch here had the
+    lifetime counter advance 1,728 while the history recorded 65,877.
     """
     rows = db.execute(
         "SELECT t, epoch, requests FROM client_samples WHERE t >= ? ORDER BY t",

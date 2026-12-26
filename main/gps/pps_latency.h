@@ -29,8 +29,8 @@ struct Stats {
     /* How long this edge's PHC read took. The register is reached over
      * MDIO and the counter latches inside that transaction. */
     int64_t  lastPhcReadNs;
-    /* What NVS holds as far as this boot knows -- the seed, then whatever this
-     * boot has since written back -- the value this boot was seeded with, the
+    /* What NVS holds as far as this boot knows: the seed, then whatever this
+     * boot has since written back. The value this boot was seeded with, the
      * best it has reached on its own, and how many times they have been saved.
      * seenNs above seedNs means the path has got slower since it was saved. */
     int64_t  storedStampNs;
@@ -50,7 +50,7 @@ struct Stats {
 
 /* Call once, from the core the PPS interrupt is installed on and before the
  * handler is. Returns an error if the timer, the ETM event or the channel
- * cannot be had; the probe is then simply inactive. */
+ * cannot be had; the probe is then inactive. */
 esp_err_t begin(int pin);
 
 /* The edge as the handler should record it. */

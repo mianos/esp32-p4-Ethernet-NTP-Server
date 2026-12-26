@@ -1,18 +1,14 @@
 /* When a learned PPS floor may replace the one in NVS.
  *
- * The floor is the fixed path from the edge to the clock read, so a lower one is
- * a better measurement -- but a running minimum keeps finding a nanosecond, and
- * a floor written on every lucky capture becomes the value every later boot is
- * seeded with. These gates are what make a write mean something: enough edges to
- * have measured the path, floors a few edges agree on, a real improvement, and a
- * gap since the last write.
- *
- * A boot on a slower path must never overwrite a better floor, which is the bug
- * that made this a module rather than four booleans in service(): a reboot that
- * lost 400 ns was saving its own worse floor inside the same second.
- *
- * Plain values in, a verdict out: no ESP-IDF headers and no state, so a host
- * test can state what each gate does (test/floor_persist_test.cpp). */
+ * The floor is the fixed path from the edge to the clock read, so a lower one
+ * is a better measurement. A running minimum keeps finding a nanosecond, so a
+ * floor written on every lucky capture would seed every later boot with it. */
+
+/* The gates that make a write mean something: enough edges to have measured
+ * the path, floors a few edges agree on, a real improvement, and a gap since
+ * the last write. A boot on a slower path must never overwrite a better
+ * floor. Plain values in, a verdict out: no ESP-IDF headers and no state, so
+ * a host test can state what each gate does (test/floor_persist_test.cpp). */
 #pragma once
 
 #include <cstdint>
@@ -52,10 +48,10 @@ struct Gate {
 
 /* A saved floor this far above what this boot corroborates is stale, not
  * better: the path itself changed, because a firmware change moved the handler
- * or a different clock source is being read. The rule below ("a slower boot
- * must never overwrite a better floor") is right for a nanosecond of luck and
- * wrong for a path that moved, and while it was absolute a stale seed biased
- * every stamp of every boot after it. */
+ * or a different clock source is being read. "A slower boot must never
+ * overwrite a better floor" is right for a nanosecond of luck and wrong for a
+ * path that moved; an absolute rule let a stale seed bias every stamp of
+ * every boot after it. */
 constexpr int64_t kStaleNs = 500;
 
 constexpr bool stale(int64_t floorNs, int64_t savedNs)

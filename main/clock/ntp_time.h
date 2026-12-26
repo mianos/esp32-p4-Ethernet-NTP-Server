@@ -35,7 +35,7 @@ public:
     static NtpTime &instance();
 
     /* Register for sync events and apply the source. Call once at boot, before
-     * the first DHCP DISCOVER (see above). */
+     * the first DHCP DISCOVER and before esp_eth_start(). */
     esp_err_t begin();
 
     /* Start the client for a fallback: ntpServer(), or option 42 when that is

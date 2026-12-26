@@ -18,13 +18,12 @@ enum class ParseResult : uint8_t {
     BadMode,
 };
 
-/* A client-mode (3) request of version 1 through 4 and at least 48 bytes.
+/* A client-mode (3) request of version 1-4 and at least 48 bytes.
  * Versions 1 and 2 share the 48-byte header and are legacy NTP/SNTP clients,
- * so they are answered in the request's version instead of being rejected.
- * Version 1 in any other mode stays in the legacy bucket: the common case is
- * the reserved mode 0 (0x08), whose client stack never set a client mode.
- * Other versions outside 1-4 are bad versions, and a non-client mode in
- * versions 2-4 is a wrong mode. Mode 6 is handled before this. */
+ * answered in the request's version. Version 1 in another mode stays in the
+ * legacy bucket, the common case being the reserved mode 0 (0x08), whose stack
+ * never set a client mode. Versions outside 1-4 are bad versions, a non-client
+ * mode in versions 2-4 a wrong mode; mode 6 is handled before this. */
 constexpr ParseResult classify(int len, uint8_t firstByte)
 {
     if (len < kHeaderBytes) {

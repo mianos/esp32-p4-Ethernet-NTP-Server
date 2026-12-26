@@ -1,12 +1,10 @@
 /* The servo's verdict on one PPS edge: whether it is the next second, whether it
  * is close enough to the fit to be anchored from, and whether it is a spike.
  *
- * Each gate here was added by its own measurement -- regular spacing, second
- * continuity, a resumed gap, the outlier window, the spike count -- and until
- * now they were eight bare booleans inside anchor(), where nothing could reach
- * them. Plain values in, a verdict out: no ESP-IDF headers and no state, so a
- * host test can state what each gate does (test/edge_policy_test.cpp) and the
- * caller keeps the locking. */
+ * The gates cover regular spacing, second continuity, a resumed gap, the
+ * outlier window and the spike count. Plain values in, a verdict out: no
+ * ESP-IDF headers and no state, so a host test can state what each gate does
+ * (test/edge_policy_test.cpp) and the caller keeps the locking. */
 #pragma once
 
 #include <cstdint>

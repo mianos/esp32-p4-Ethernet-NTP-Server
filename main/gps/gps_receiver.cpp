@@ -246,10 +246,10 @@ int8_t GpsTime::sendTp5()
      * it. */
     unsigned long asked = 0;
     text::getList(Settings::instance().antDelayNs(), ',', asked);
-    /* antCableDelay is I2 at offset 4 and rfGroupDelay is I2 at 6: writing an
-     * int32 there put the high half over rfGroupDelay, so 50000 ns stored
-     * -15536 ns (a pulse moved the wrong way) and 100000 ns also set a group
-     * delay of 1 ns. Clamped to what the field holds. */
+    /* antCableDelay is I2 at offset 4, rfGroupDelay I2 at 6. Writing an
+     * int32 to offset 4 put its high half over rfGroupDelay: 50000 ns stored
+     * as -15536, a pulse moved the wrong way, and 100000 ns also set a 1 ns
+     * group delay. Clamped to what the field holds. */
     const auto cableNs = static_cast<int16_t>(clamp(static_cast<int64_t>(asked), 0, 32767));
     /* User delay, i4 ns at offset 24, kept apart from the cable delay. */
     long userAsked = 0;

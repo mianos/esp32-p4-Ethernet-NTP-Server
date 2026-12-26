@@ -14,3 +14,8 @@ PY="${PYTHON:-python3}"
     "$PY" tools/ui_check.py
     exit 1
 }
+"$PY" tools/comment_check.py --strict >/dev/null || {
+    echo "comment_check: comments over the limit, see docs/style.md" >&2
+    "$PY" tools/comment_check.py
+    exit 1
+}

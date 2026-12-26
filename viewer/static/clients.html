@@ -662,15 +662,12 @@ function renderLive(payload) {
 
 /* Column sorting.
 
-   The renderers rebuild their rows on every poll, so the sort lives outside the
-   rows: state is keyed by the tbody and reapplied after each render, which
-   keeps a chosen order across refreshes instead of resetting it every 10 s.
+   The renderers rebuild their rows on every poll, so the sort state lives
+   outside them, keyed by the tbody. Cells carry no sort key, so the value is
+   read back out of the text, and the unit survives only in the suffix.
 
-   Cells carry no sort key, so the value is read back out of the text. These
-   tables format numbers with fmt() and duration(), and the suffix is the only
-   place the unit survives, so "24.0s" and "1.5h" have to be parsed rather than
-   compared as strings. Addresses get their own comparison, because sorting
-   10.99.0.1 against 92.103.184.225 as text puts the LAN in the middle. */
+   Addresses get their own comparison: as text, 10.99.0.1 sorts above
+   92.103.184.225. */
 const SORT_STATE = new Map();
 const UNIT_S = { s: 1, m: 60, h: 3600, d: 86400 };
 const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;

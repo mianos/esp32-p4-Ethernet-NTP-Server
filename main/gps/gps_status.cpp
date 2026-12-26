@@ -8,9 +8,9 @@
 namespace {
 
 /* The status ring holds fixed char arrays so a reader can take one with no
- * lock, and the task holds a text::Buf of the same size next to it. Pairing
- * them by hand had no check, so widening one side would have over-read the
- * other silently; this makes the pair part of the type. */
+ * lock, and the task holds a text::Buf of the same size next to it. The pair
+ * is part of the type, so widening one side cannot silently over-read the
+ * other. */
 template <std::size_t N, std::size_t M> void copyBuf(char (&dst)[N], const text::Buf<M> &src)
 {
     static_assert(N == M, "a status text field and its working copy differ in size");

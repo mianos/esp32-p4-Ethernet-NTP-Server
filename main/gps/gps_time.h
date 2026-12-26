@@ -4,24 +4,24 @@
  *   module TX  -> GPIO16   UART1 RX
  *   module RX  -> GPIO15   UART1 TX
  *   module PPS -> GPIO14   rising edge
- *
- * NAV-PVT names the second; the PPS edge says when it starts. Each paired edge
+ */
+
+/* NAV-PVT names the second; the PPS edge says when it starts. Each paired edge
  * is an anchor (UTC second, local instant), and served time is the anchor plus
  * elapsed time on the 1588 counter, or on esp_timer when that is not running.
  * The system clock is slewed to the same anchor for logs and HTTP but is not
- * what replies are built from.
- *
- * Lock needs an edge within 3 s, or within 10 minutes once the rate is known,
- * with dispersion growing 1 ppm per second of holdover; otherwise this reference
- * answers stratum 16 (under timeSource=auto, ClockSource may hand over to
- * upstream SNTP). The ten minutes is the lock window, not what gets served: at
- * 1 us a second the 400 us kServeHonestNs is reached about six minutes in, and
- * that gate demotes first. Leap seconds come from NAV-TIMELS and are announced,
- * not smeared.
- *
- * The receiver is configured on every boot; only its IO section is saved.
- * CFG-TP5 is always sent so a pulse changed in u-center cannot go unnoticed.
- */
+ * what replies are built from. */
+
+/* Lock needs an edge within 3 s, or within 10 minutes once the rate is known,
+ * with dispersion growing 1 ppm per second of holdover; otherwise this
+ * reference answers stratum 16. Under timeSource=auto, ClockSource may hand
+ * over to upstream SNTP. The ten minutes is the lock window, not what gets
+ * served: at 1 us a second the 400 us kServeHonestNs is reached about six
+ * minutes in, and that gate demotes first. */
+
+/* Leap seconds come from NAV-TIMELS and are announced, not smeared. The
+ * receiver is configured on every boot; only its IO section is saved.
+ * CFG-TP5 is always sent so a pulse changed in u-center cannot go unnoticed. */
 #pragma once
 
 #include <atomic>
@@ -92,9 +92,9 @@ public:
         int64_t slewLagNs = 0;
 
         /* 1588 counter minus the edge's second at the last anchor, which every
-         * PTP stamp carries, that phase as phcslew::Filter estimates it now
-         * (what the bias acts on), how often it has been stepped, and the rate
-         * bias currently slewing it onto the edge (zero when it is inside the
+         * PTP stamp carries. Alongside it, that phase as phcslew::Filter
+         * estimates it now (what the bias acts on), how often it has been
+         * stepped, and the rate bias slewing it onto the edge (zero inside the
          * deadband). */
         int64_t  phcPhaseNs     = 0;
         int64_t  phcPhaseFiltNs = 0;
@@ -328,22 +328,22 @@ public:
     /* The same, with the text fields a reader wants as strings. They are apart
      * because StatusData has to stay plain data: it is what the GPS task
      * publishes into the snapshot ring, and a reader copies it out with no lock
-     * at all -- which a std::string cannot survive. */
+     * at all, which a std::string cannot survive. */
     struct Status : StatusData {
         /* What the receiver says it is, from UBX-MON-VER, and which of this
          * firmware's two configuration messages it refused. An empty moduleId
-         * with both flags false means the question was never answered -- a
-         * module that ignores the poll is not the same as one that answered and
-         * refused, and TIM-TP needs protocol 15, which an old unit will not
-         * have. All three go out over /healthz rather than only to a log that
-         * drops bytes at exactly the wrong moment. */
+         * with both flags false means the question was never answered: a
+         * module that ignores the poll differs from one that answered and
+         * refused. TIM-TP needs protocol 15, which an old unit will not have.
+         * All three go out over /healthz rather than only to a log that drops
+         * bytes at exactly the wrong moment. */
         std::string moduleId;
-        /* The last MSGPP payload as hex. The layout is subtle enough -- port
-         * outer, protocol inner -- that being able to see the bytes is worth 240
+        /* The last MSGPP payload as hex. The layout is subtle enough (port
+         * outer, protocol inner) that being able to see the bytes is worth 240
          * characters of payload. */
         std::string msgppHex;
-        /* The last frames by class:id, so "what is it actually sending" is
-         * answerable from the API rather than only from the serial console. */
+        /* The last frames by class:id, so "what is it sending" is answerable
+         * from the API rather than only from the serial console. */
         std::string recentFrames;
         std::string ioHex; /* string in Status; the 241-byte buffer is the member */
         std::string bridgeEnd;
@@ -491,8 +491,8 @@ public:
     bool sendFixedPosition();
 
     /* TCP<->UART1 bridge for u-center. One UART has no arbitration, so while a
-     * client is attached it is the only writer and the bridge the only reader;
-     * the bridge feeds what it reads to the parser, pump() stops reading, and
+     * client is attached it is the only writer and the bridge the only reader.
+     * The bridge feeds what it reads to the parser, pump() stops reading, and
      * configureModule() waits for the client to leave. */
     static constexpr int kBridgePort = 3333;
 
@@ -629,9 +629,9 @@ private:
     int64_t unobservedNs() const;
 
     /* The served counter's phase against the last edge, into phaseNs, and
-     * whether that reading is current: it is not while TIM-TP is silent (no
-     * counter read) or after a step (which drops the PHC anchor for an edge),
-     * and a stale one says nothing about where the counter is now. */
+     * whether that reading is current. It is not while TIM-TP is silent (no
+     * counter read) or after a step (which drops the PHC anchor for an edge);
+     * a stale reading says nothing about where the counter is now. */
     bool phcPhase(int64_t &phaseNs) const;
     int64_t dispersionNs(int64_t ageUs, int64_t unobservedNs) const;
 

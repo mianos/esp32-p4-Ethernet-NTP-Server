@@ -1,29 +1,31 @@
 /* The 1588 counter's phase against the PPS edge: stepped, or slewed.
  *
  * The counter carries PTP's timestamps raw, so a step is a discontinuity a
- * slave follows, and it leaves the counter's own read-to-set gap (about 20 us)
- * behind as a landing error. Between kDeadbandNs and kStepOverNs the phase is
- * therefore walked out with a rate bias instead: the counter runs wrong by
- * biasPpb() for as long as it takes, and its second boundary never moves
- * discontinuously. Beyond kStepOverNs a slew at kMaxBiasPpb would take minutes,
- * so the counter is stepped there.
- *
- * The bias is a proportional term, so with a drift of r ns/s the loop settles at
- * about r * kSlewSeconds and cannot overshoot: each edge takes off a fixed
- * fraction of what is left.
- *
- * The phase it acts on is not the raw reading. That reading is one MDIO
- * transaction into the counter, its late trim moves in 25 ns steps, and edge to
- * edge it scatters by more than the tie the loop exists to hold, while the
- * crystal's wander takes seconds to cover the same ground. A proportional term
- * fed the raw reading turns that scatter into rate: the counter gets nudged by
- * noise it cannot see. So the bias is taken from Filter's output, and the band
- * can be a fifth of what an unfiltered reading needed. The step decision keeps
- * the raw phase, since a filter would delay the one case where waiting is
- * wrong.
- *
- * Plain values only, no ESP-IDF, so test/phcslew_test.cpp can exercise the loop
- * and the filter on a host. */
+ * slave follows, and it leaves the counter's own read-to-set gap (about
+ * 20 us) behind as a landing error. */
+
+/* Between kDeadbandNs and kStepOverNs the phase is walked out with a rate bias
+ * instead: the counter runs wrong by biasPpb() for as long as it takes, and
+ * its second boundary never moves discontinuously. Beyond kStepOverNs a slew
+ * at kMaxBiasPpb would take minutes, so the counter is stepped there. */
+
+/* The bias is a proportional term, so with a drift of r ns/s the loop settles
+ * at about r * kSlewSeconds and cannot overshoot: each edge takes off a fixed
+ * fraction of what is left. */
+
+/* The phase it acts on is not the raw reading. That reading is one MDIO
+ * transaction into the counter, and its late trim moves in 25 ns steps. Edge
+ * to edge it scatters by more than the tie the loop exists to hold, while the
+ * crystal's wander takes seconds to cover the same ground. */
+
+/* A proportional term fed the raw reading turns that scatter into rate: the
+ * counter gets nudged by noise it cannot see. So the bias is taken from
+ * Filter's output, and the band can be a fifth of what an unfiltered reading
+ * needed. The step decision keeps the raw phase, since a filter would delay
+ * the one case where waiting is wrong. */
+
+/* Plain values only, no ESP-IDF, so test/phcslew_test.cpp can exercise the
+ * loop and the filter on a host. */
 #pragma once
 
 #include <cstdint>
@@ -39,8 +41,8 @@ constexpr int64_t kDeadbandNs = 50;
 constexpr int64_t kStepOverNs = 1000000; /* 1 ms */
 
 /* Seconds the phase takes to fall towards the edge, so each edge takes a fifth
- * of what is left. The loop then parks at kSlewSeconds * drift -- tens of ns for
- * a few ppb, inside the band -- and a 1 ms walk-out takes 50 s at the cap plus
+ * of what is left. The loop then parks at kSlewSeconds * drift: tens of ns for
+ * a few ppb, inside the band, and a 1 ms walk-out takes 50 s at the cap plus
  * 37 more to reach the band. */
 constexpr int32_t kSlewSeconds = 5;
 
@@ -55,15 +57,16 @@ constexpr int kFilterShift = 2;
  * the loop's own contribution to the phase is known exactly, so it is applied
  * to the estimate rather than waited out by the filter. Truncating division, so
  * a residual under one step of the shift holds: what is left is the deadband's
- * to decide, not the filter's to chase.
- *
- * That correction is what makes a filtered loop safe. A plain low-pass trailed
- * a ramp by (1 - 1/4) / (1/4) = three edges, and a filtered estimate handed to a
- * proportional term lands the counter late by exactly that: at kMaxBiasPpb the
- * loop moves the phase 20 us a second, so a clamped walk-out would overshoot by
- * 60 us and every 10 us one by 3 us. Taking the loop's move out of the signal
- * before smoothing means the filter only ever averages the read's scatter and
- * the drift it cannot predict. */
+ * to decide, not the filter's to chase. */
+
+/* That correction is what makes a filtered loop safe. A plain low-pass trailed
+ * a ramp by (1 - 1/4) / (1/4) = three edges, and a filtered estimate handed to
+ * a proportional term lands the counter late by exactly that. */
+
+/* At kMaxBiasPpb the loop moves the phase 20 us a second, so a clamped walk-out
+ * would overshoot by 60 us and every 10 us one by 3 us. Taking the loop's move
+ * out of the signal before smoothing means the filter only ever averages the
+ * read's scatter and the drift it cannot predict. */
 struct Filter {
     int64_t filteredNs = 0;
     bool    seeded     = false;
@@ -112,13 +115,10 @@ inline int32_t biasPpb(int64_t phaseNs)
 
 /* Whether this edge's rate has to reach the counter now. A change in the slew
  * must: the phase model (Filter::appliedBias) assumes the counter runs with the
- * bias from this edge on, and a register left holding an older trim walks the
- * phase out at a rate the loop believes it has removed. That is not theory: on
- * the box, 7 of 9 stretches inside the deadband walked at the trim that had
- * just been dropped, for tens of seconds at a time, which is the sawtooth it
- * showed in phc_phase_ns.
- * The fit rate alone is not worth an MDIO write an edge, hence the 500 ppb step
- * and the 30 s heartbeat (a MAC restart loses the register). */
+ * bias from this edge on. A register left holding an older trim walks the
+ * phase out at a rate the loop believes it has removed. The fit rate alone is
+ * not worth an MDIO write an edge, hence the 500 ppb step and the 30 s
+ * heartbeat (a MAC restart loses the register). */
 inline bool pushRateNow(int32_t appliedPpb, int32_t lastAppliedPpb, bool slewMoved, bool lastSet,
                         int64_t sinceUs)
 {

@@ -1,12 +1,12 @@
 /* The leap path: what UBX-NAV-TIMELS said, whether that announcement is in
- * force, and the indicator a reply carries.
- *
- * Three decisions the standards fix and a receiver can get wrong -- the fields
- * and their two independent valid bits, RFC 5905's last-minute window, and what
- * an unlocked or kiss-o'-death reply says instead -- kept as functions of plain
- * values with no ESP-IDF headers and no state, so they can be exercised on a host
- * (test/leap_test.cpp). The callers own the locking and the storage; nothing here
- * reads a member. */
+ * force, and the indicator a reply carries. Three decisions the standards fix
+ * and a receiver can get wrong: the fields and their two independent valid
+ * bits, RFC 5905's last-minute window, and what an unlocked or kiss-o'-death
+ * reply says instead. */
+
+/* Kept as functions of plain values with no ESP-IDF headers and no state, so
+ * they can be exercised on a host (test/leap_test.cpp). The callers own the
+ * locking and the storage; nothing here reads a member. */
 #pragma once
 
 #include <cstddef>
@@ -54,10 +54,11 @@ inline bool parseTimels(const uint8_t *payload, std::size_t len, Announcement &o
 /* NTP's leap indicator: 1 when the last minute of the day runs to 61 seconds, 2
  * when it ends at 59, 0 when nothing is announced. RFC 5905 puts the warning on
  * the final minute, which is 0 < timeToLsEvent <= 60; past the event the receiver
- * counts negative and there is nothing left to warn about. Only one second in
- * either direction exists, so a change field carrying anything else is not an
- * announcement -- answering +2 with indicator 2 would put a 59-second minute on
- * the wire that no standard defines. */
+ * counts negative and there is nothing left to warn about. */
+
+/* Only one second in either direction exists, so a change field carrying
+ * anything else is not an announcement: answering +2 with indicator 2 would
+ * put a 59-second minute on the wire that no standard defines. */
 inline uint8_t indicator(const Announcement &a)
 {
     if (!a.offsetKnown || !a.eventKnown || a.inS <= 0 || a.inS > 60) {

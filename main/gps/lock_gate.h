@@ -2,36 +2,35 @@
  * are trusted.
  *
  * Two kinds of gate. The hard ones ask whether the receiver has a time
- * solution at all -- an anchor, a NAV-PVT date and time, a fix type of 2 or
+ * solution at all: an anchor, a NAV-PVT date and time, a fix type of 2 or
  * above, an anchor inside the window. The soft ones ask whether this edge can
- * be believed -- refused, jammed, far from the fit -- and are voted over
- * consecutive edges, because one bad edge among good ones must not cost the
- * lock.
- *
- * The hard gates used to read NAV-PVT as each epoch arrived, so one epoch of
- * bad facts cost stratum 1 for 1.08 s. They read facts held for kFactHoldUs
- * instead: 2 s at the crystal's worst allowed rate (1 ppm) is 2 us, less than
- * the dispersion already served.
- *
- * One hard gate is not the receiver's to answer: fit or no fit. Until the
+ * be believed: refused, jammed, far from the fit. */
+
+/* The soft gates are voted over consecutive edges, because one bad edge among
+ * good ones must not cost the lock. The hard gates read facts held for
+ * kFactHoldUs instead of the arriving epoch: 2 s at the crystal's worst allowed
+ * rate (1 ppm) is 2 us, less than the dispersion already served. */
+
+/* One hard gate is not the receiver's to answer: fit or no fit. Until the
  * servo has fitted the crystal's rate the counter is unsteered, so the clock
- * runs at the crystal's own error -- 30 ppm on this board, 2 ms a minute -- and
- * a stratum-1 reply would be that far out. The gate reads a latch set by the
- * first fit, not the live sample count, so a refit after a gap or a reference
- * step costs the fit window but never the lock.
- *
- * One hard gate is not the receiver's to answer either: the counter's own phase
- * against the edge. Replies and PTP carry the counter, and the servo steers the
- * counter rather than the reading, so a counter outside the band is a claim
- * that far out however good the reading is. Hard, because it is a measurement
- * of what is being served and not a judgement about one edge -- and because a
- * voted gate only demotes: a box that has never been in lock would still claim
- * after two bad votes, which is the boot this gate is for. With the rate gate,
- * stratum 1 waits for the edge after the counter is stepped.
- *
- * Plain values in, a verdict out, no ESP-IDF headers and no state, so
- * test/lock_gate_test.cpp can state every gate and their order.
- */
+ * runs at the crystal's own error: 30 ppm on this board, 2 ms a minute, and a
+ * stratum-1 reply would be that far out. */
+
+/* The rate gate reads a latch set by the first fit, not the live sample count,
+ * so a refit after a gap or a reference step costs the fit window but never
+ * the lock. */
+
+/* One hard gate is not the receiver's to answer either: the counter's own
+ * phase against the edge. Replies and PTP carry the counter, and the servo
+ * steers the counter rather than the reading, so a counter outside the band is
+ * a claim that far out however good the reading is. */
+
+/* That gate is hard because it measures what is being served, not one edge,
+ * and a voted gate only demotes: a box that has never been in lock would still
+ * claim after two bad votes. With the rate gate, stratum 1 waits for the edge
+ * after the counter is stepped. Plain values in, a verdict out, no ESP-IDF
+ * headers and no state, so test/lock_gate_test.cpp can state every gate and
+ * their order. */
 #pragma once
 
 #include <cstdint>
@@ -51,11 +50,11 @@ constexpr uint32_t kStreak = 3;
 constexpr int64_t kOffsetNs = 100000;
 
 /* How far the system clock may lag behind the counter beyond what its rate
- * error explains. Nothing rate-corrects CLOCK_REALTIME -- adjtime() takes out
- * what it is handed, once per edge, and nothing more -- so its lag is a
- * sawtooth of one second's rate error (30 us on this board), not zero. A clock
- * still handed a correction every second but no longer following it grows at
- * that same 30 us, so a band this size catches it in under twenty seconds. */
+ * error explains. Nothing rate-corrects CLOCK_REALTIME: adjtime() takes out
+ * what it is handed, once per edge, and nothing more. Its lag is a sawtooth of
+ * one second's rate error (30 us on this board), not zero. A clock handed a
+ * correction every second but no longer following it grows at that same 30 us,
+ * so a band this size catches it in under twenty seconds. */
 constexpr int64_t kSlewLagNs = 500000;
 
 constexpr double kTieMaxNs = 20000.0;
@@ -159,9 +158,10 @@ constexpr Verdict decide(const Inputs &in)
     if (!in.rateFitted) {
         return {Reason::noRate, false, true};
     }
-    /* The counter's own phase, the second of the box's own facts: at boot it is
-     * walked onto the edge at 30 ppm and the fit lands before the step does, so
-     * without this the one second between them is served as stratum 1. */
+    /* The counter's own phase, the second of the box's own facts: at boot it
+     * is walked onto the edge at 30 ppm and the fit lands before the step
+     * does. Without this gate the one second between them is served as
+     * stratum 1. */
     if (fresh && in.phcObserved && (in.phcPhaseNs > kOffsetNs || in.phcPhaseNs < -kOffsetNs)) {
         return {Reason::counterPhase, false, true};
     }

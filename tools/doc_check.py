@@ -33,7 +33,8 @@ MAX_DESCRIPTIVE = 25   # STE descriptive sentence
 MAX_PROCEDURAL = 20    # STE procedural sentence
 MAX_PARA = 6           # Google: over this is "too much information"
 
-FILES = ["README.md"] + [str(p) for p in sorted(Path("docs").glob("*.md"))]
+FILES = (["README.md", "viewer/README.md"]
+         + [str(p) for p in sorted(Path("docs").glob("*.md"))])
 
 
 def prose(path):
