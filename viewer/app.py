@@ -158,6 +158,14 @@ QPM_CACHE_S = 10.0
 HISTORY_S = 300  # seconds of sparkline, ~150 samples at the default interval
 RECENT_S = 300  # window over which a cumulative fault counter is judged
 MIN_BASELINE_S = 30  # below this much history, claim nothing
+# The board counts its moving counters from power-on, and the first minutes of
+# a boot carry startup residue: the receiver asserts a valid time before its
+# pulse train is up, so a boot charges those frames to a counter that then
+# never forgets. Rates are therefore measured from a baseline taken once the
+# box has been up COUNTER_SETTLE_S and holds a valid fix, and COUNTER_MIN_S is
+# the least window long enough to quote a rate over.
+COUNTER_SETTLE_S = int(os.environ.get("COUNTER_SETTLE_S", "900"))
+COUNTER_MIN_S = 300
 
 # Long-term recording, past the sparkline's 300 s. sqlite: one writer, one
 # reader, no server. RECORD_S floors the interval between receiver
@@ -283,6 +291,11 @@ class Recorder:
             " id INTEGER PRIMARY KEY CHECK (id = 1), epoch TEXT, seq INTEGER,"
             " observed_at REAL, payload TEXT)"
         )
+        # Where the moving counters are measured from, one row per boot. See
+        # watch_counters().
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS counter_base ("
+            " boot INTEGER PRIMARY KEY, at REAL, uptime REAL, vals TEXT)")
         # The receiver statistics were added after the table existed, so bring
         # an older file up rather than dropping the history in it.
         have = {row[1] for row in self.db.execute("PRAGMA table_info(samples)")}
@@ -364,6 +377,51 @@ class Recorder:
                 "INSERT OR IGNORE INTO samples (epoch, kind) VALUES (?, 1)",
                 (first_epoch + offset,))
         self._prune()
+
+    def watch_counters(self, health: dict[str, Any], info: dict[str, Any]) -> None:
+        """Keep one baseline per boot, taken well after the box is up.
+
+        The firmware's fault counters run from power-on, so a boot that spent a
+        minute waiting for the receiver to assert its pulse train leaves a
+        residue in them forever. Measuring from a baseline taken after the box
+        has been up for COUNTER_SETTLE_S and is locked separates that startup
+        residue from what happens afterwards.
+
+        The clock is the board's own uptime, not wall time, so a viewer restart
+        or a gap in polling does not move the baseline. The row is written once
+        per boot and read by counter_base() on every snapshot.
+        """
+        if self.db is None:
+            return
+        boot = integer(health.get("boots"))
+        uptime = num(health.get("uptime"))
+        if boot is None or uptime is None or uptime < COUNTER_SETTLE_S:
+            return
+        if self.counter_base(boot) is not None:
+            return  # settled once for this boot; the baseline does not move
+        locked = bool(health.get("gps_anchored")) and bool(health.get("gps_time_valid"))
+        if not locked:
+            return
+        self.db.execute(
+            "INSERT OR REPLACE INTO counter_base VALUES (?,?,?,?)",
+            (boot, time.time(), uptime, json.dumps(counter_snapshot(health, info))))
+        self.db.execute("DELETE FROM counter_base WHERE boot < ?", (boot,))
+
+    def counter_base(self, boot: int | None) -> tuple[float, dict[str, Any]] | None:
+        """The stored baseline for a boot, as (uptime, values), or None."""
+        if self.db is None or boot is None:
+            return None
+        row = self.db.execute(
+            "SELECT uptime, vals FROM counter_base WHERE boot = ?", (boot,)).fetchone()
+        if row is None:
+            return None
+        try:
+            values = json.loads(row[1])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(values, dict):
+            return None
+        return float(row[0]), values
 
     def observe(self, info: dict[str, Any]) -> None:
         """Receiver statistics as read at poll time."""
@@ -912,6 +970,9 @@ class Poller:
             }
         )
         self.recorder.observe(info)
+        # Takes the moving-counter baseline the first time this boot has been
+        # up long enough to be settled and locked, and reads it back after.
+        self.recorder.watch_counters(health, info)
         # After the append: build() reads the history this poll just added.
         self.rebuild()
 
@@ -1630,6 +1691,26 @@ MOVING_LIMITS = {
 }
 
 
+def counter_snapshot(health: dict[str, Any], info: dict[str, Any]) -> dict[str, int]:
+    """The counters a baseline stores, with the denominators they run against.
+
+    Self-contained on purpose: a row can be read later and turned back into a
+    rate without asking the board what it counted.
+    """
+    return {
+        "anchor_dup": integer(health.get("gps_anchor_dup_edge")) or 0,
+        "anchor_untrusted": integer(health.get("gps_anchor_untrusted")) or 0,
+        "rate_resets": integer(health.get("gps_rate_resets")) or 0,
+        "steps": integer(info.get("servo_steps")) or 0,
+        "dropped": integer(health.get("ntp_dropped")) or 0,
+        "tx_corrected": integer(health.get("ntp_tx_corrected")) or 0,
+        "pps": integer(health.get("gps_pps_count")) or 0,
+        "uptime_s": int(num(health.get("uptime")) or 0),
+        "requests": integer(health.get("ntp_requests")) or 0,
+        "answered": integer(health.get("ntp_answered")) or 0,
+    }
+
+
 def _reset_reason(code: int | None) -> str | None:
     """The firmware's last rate-reset reason, in words."""
     if not code:
@@ -1639,13 +1720,17 @@ def _reset_reason(code: int | None) -> str | None:
 
 def _moving(key: str, name: str, total: Any, base: float, why: str,
             *, per_hour: bool = False, per_10k: bool = False,
-            parts: dict[str, int] | None = None) -> dict[str, Any]:
+            parts: dict[str, int] | None = None, since: int | None = None,
+            window_s: float | None = None, settled: bool = True) -> dict[str, Any]:
     """One counter that is expected to move, with its rate and its limit.
 
-    `base` is the denominator the counter is measured against: seconds of uptime
-    for the servo counters, PPS edges for the receiver ones, requests or replies
-    for the NTP ones. A counter with no denominator yet reports no rate, which
-    the page draws as unknown rather than as zero.
+    `base` is the lifetime denominator: seconds of uptime for the servo
+    counters, PPS edges for the receiver ones, requests or replies for the NTP
+    ones. `since` is the counter as it stood at the baseline and `window_s` the
+    seconds since, which together give the rate the page shows: what the
+    counter did after the box settled, not what it did while it was coming up.
+    With no window there is no rate at all, since a boot figure carries the
+    residue this sets aside; boot_rate keeps it for the tooltip.
     """
     got = integer(total) or 0
     if per_hour:
@@ -1654,13 +1739,24 @@ def _moving(key: str, name: str, total: Any, base: float, why: str,
         unit, suffix, step = "per 10k requests", "/10k", 1e4
     else:
         unit, suffix, step = "per million edges", "/M", 1e6
-    rate = round(got * step / base, 2) if base else None
+    boot_rate = round(got * step / base, 2) if base else None
+    rate, moved = boot_rate, got
+    if since is not None and window_s:
+        moved = max(0, got - int(since))
+        rate = round(moved * step / float(window_s), 2)
+    elif not settled:
+        # No baseline yet. A figure from power-on includes the startup residue
+        # this whole mechanism exists to set aside, so it is not offered as a
+        # rate; it stays in the payload as boot_rate and the tooltip can use it.
+        rate, moved = None, None
     return {
         "key": key,
         "name": name,
         "total": got,
+        "moved": moved,
         "why": why,
         "rate": rate,
+        "boot_rate": boot_rate,
         "rate_unit": unit,
         "rate_suffix": suffix,
         "limit": MOVING_LIMITS.get(unit),
@@ -1703,6 +1799,24 @@ def build(poller: Poller) -> dict[str, Any]:
     edges = integer(health.get("gps_pps_count")) or 0
     requests = integer(health.get("ntp_requests")) or 0
     answered = integer(health.get("ntp_answered")) or 0
+    # Where the moving counters below are measured from. A baseline row exists
+    # once this boot has been up long enough and holds a fix; the window is the
+    # board's own elapsed uptime, so it does not move with a viewer restart.
+    base = poller.recorder.counter_base(integer(health.get("boots")))
+    if base is None or uptime - base[0] < COUNTER_MIN_S:
+        base, window_s, snap = None, None, None
+    else:
+        window_s = uptime - base[0]
+        snap = base[1]
+    settled = window_s is not None
+
+    def since_of(key: str) -> int | None:
+        """The counter as it stood at the baseline, or None if there is none."""
+        if snap is None:
+            return None
+        was = integer(snap.get(key))
+        return None if was is None else int(was)
+
     state, headline, notes = verdict(poller.doc, healthy, recent)
     if poller.error is not None:
         # While the box is unreachable the per-field notes are read off old data
@@ -1717,7 +1831,6 @@ def build(poller: Poller) -> dict[str, Any]:
         bucket["used"] += 1 if sat["used"] else 0
 
     pps_age_ms = num(health.get("gps_pps_age_ms"))
-    uptime = integer(health.get("uptime"))
     target_s = num(info.get("svin_target_s"))
     elapsed_s = num(info.get("svin_dur_s"))
     limit_mm = num(info.get("svin_limit_mm"))
@@ -1733,10 +1846,11 @@ def build(poller: Poller) -> dict[str, Any]:
     # the box already reports, plus a limit the page colours against.
     faults = {
         "window_s": recent.get("window_s"),
-        "uptime_s": num(health.get("uptime")),
-        "edges": integer(health.get("gps_pps_count")),
-        "requests": integer(health.get("ntp_requests")),
-        "answered": integer(health.get("ntp_answered")),
+        "uptime_s": uptime,
+        "since_s": None if window_s is None else round(window_s),
+        "edges": edges,
+        "requests": requests,
+        "answered": answered,
         "still": [
             {"key": "crc", "name": "bad frames", "total": integer(health.get("gps_dropped_crc"))},
             {"key": None, "name": "short frames", "total": integer(health.get("gps_dropped_len"))},
@@ -1757,23 +1871,30 @@ def build(poller: Poller) -> dict[str, Any]:
         ],
         "moves": [
             _moving("anchor_dup", "duplicate edges", health.get("gps_anchor_dup_edge"),
-                    edges, "edge reported twice"),
+                    edges, "edge reported twice", since=since_of("anchor_dup"),
+                    window_s=window_s, settled=settled),
             _moving("anchor_untrusted", "untrusted edges", health.get("gps_anchor_untrusted"),
-                    edges, "edge failed the rate, spacing or second gate"),
+                    edges, "edge failed the rate, spacing or second gate",
+                    since=since_of("anchor_untrusted"), window_s=window_s, settled=settled),
             _moving("rate_resets", "rate fit resets", health.get("gps_rate_resets"),
                     uptime, "rate window refitted",
-                    per_hour=True),
+                    per_hour=True, since=since_of("rate_resets"),
+                    window_s=window_s, settled=settled),
             _moving("steps", "servo steps", info.get("servo_steps"), uptime,
-                    "clock stepped, not slewed", per_hour=True),
+                    "clock stepped, not slewed", per_hour=True,
+                    since=since_of("steps"), window_s=window_s,
+                    settled=settled),
             _moving("dropped", "NTP dropped", health.get("ntp_dropped"), requests,
                     "malformed, rate limited or queue full", per_10k=True,
+                    since=since_of("dropped"), window_s=window_s, settled=settled,
                     parts={
                         "malformed": integer(health.get("ntp_malformed")) or 0,
                         "rate limited": integer(health.get("ntp_limited")) or 0,
                         "queue": integer(health.get("ntp_fast_drops")) or 0,
                     }),
             _moving("tx_corrected", "stamps corrected", health.get("ntp_tx_corrected"),
-                    answered, "reply took the software tx lag", per_10k=True),
+                    answered, "reply took the software tx lag", per_10k=True,
+                    since=since_of("tx_corrected"), window_s=window_s, settled=settled),
         ],
         "reset_reason": _reset_reason(integer(health.get("gps_rate_reset_reason"))),
     }
@@ -1785,8 +1906,9 @@ def build(poller: Poller) -> dict[str, Any]:
     for item in faults["moves"]:
         rate, limit = item["rate"], item["limit"]
         if rate is not None and limit and rate > limit:
-            notes.append(f"{item['name']} {rate:g} {item['rate_unit']}, past the {limit:g} "
-                         f"limit ({item['total']} since boot)")
+            span = "since settling" if faults["since_s"] else "since boot"
+            notes.append(f"{item['name']} {rate:g} {item['rate_unit']} {span}, past the "
+                         f"{limit:g} limit ({item['total']} since boot)")
 
     return {
         "ok": poller.error is None,
@@ -1807,7 +1929,7 @@ def build(poller: Poller) -> dict[str, Any]:
             "partition": text(health.get("partition")),
             "reset_reason": text(health.get("reset_reason")),
             "boots": integer(health.get("boots")),
-            "uptime_s": uptime,
+            "uptime_s": int(uptime),
             "heap_free": integer(health.get("heap_free")),
             "link_up": health.get("link_up"),
         },

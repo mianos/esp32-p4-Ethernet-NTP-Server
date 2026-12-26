@@ -657,8 +657,15 @@ function render(body) {
   fill('faultstrip', still.map((item) =>
     cell(item.name, fmt(item.total), item.total ? 'bad' : 'good')));
 
+  /* Rates run from a baseline taken once the box settled and holds a fix,
+   * because the firmware counts from power-on and the first minute of a boot
+   * leaves residue in them forever. Until that baseline exists there is no
+   * honest rate, so the cells say so rather than quoting a boot figure. */
   const moves = faults.moves || [];
-  $('movernote').textContent = 'per unit since boot';
+  const since = faults.since_s;
+  $('movernote').textContent = since
+    ? `per unit over the last ${fmt(since, 0, ' s')}`
+    : 'no baseline yet, the box is still settling';
   fill('movestrip', moves.map((item) => {
     const rate = item.rate;
     const over = rate != null && item.limit && rate > item.limit;
@@ -666,8 +673,10 @@ function render(body) {
     const parts = item.parts
       ? ` = ${Object.entries(item.parts).map(([k, v]) => `${v} ${k}`).join(' + ')}`
       : '';
-    const tip = `${item.name}: ${fmt(item.total)} since boot${parts}. ${item.why}.`;
-    return cell(item.name, rate == null ? fmt(item.total) : `${rate}${item.rate_suffix || ''}`,
+    const span = since ? `${fmt(item.moved, 0)} in the last ${fmt(since, 0, ' s')}`
+                       : 'no rate yet, still settling';
+    const tip = `${item.name}: ${span}, ${fmt(item.total)} since boot${parts}. ${item.why}.`;
+    return cell(item.name, rate == null ? '—' : `${rate}${item.rate_suffix || ''}`,
       over ? 'bad' : near ? 'warn' : 'good', '', tip);
   }));
 

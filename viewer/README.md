@@ -239,6 +239,16 @@ magnitude above what a healthy box produces, so the test catches a board that
 has changed character rather than a bad afternoon. Totals, breakdowns and a
 one-line reason sit in the cell's tooltip rather than in prose under the strip.
 
+Those rates run from a baseline, not from power-on. The firmware counts from
+boot, and a boot leaves residue in them. The receiver asserts a valid time
+before its pulse train is up, so the frames in that gap stay charged forever.
+The viewer stores one baseline row per boot in `counter_base`. It is written
+the first time the board reports `COUNTER_SETTLE_S` seconds of uptime and a
+valid fix. Each rate is the counter's movement since then. The window is the
+board's own uptime, so a viewer restart or a gap in polling does not move it.
+Until the baseline exists the cells show an em dash and the heading says
+settling, because a boot figure is not a rate.
+
 Both lists come from the server, so a counter added there appears without a
 change to the page. A moving counter past its limit also raises a note in the
 verdict.
@@ -334,6 +344,7 @@ poll dims a label instead of blanking the page.
 | `CLIENT_FAST_QPM` | `1.5` | floor queries per minute for the fast flag when no poll exponent explains the rate |
 | `CLIENT_BURST_PEAK` | `8` | busiest minute in the current five-minute block for the burst flag |
 | `MIRROR_SAVE_S` | `30` | seconds between persisted full mirror saves |
+| `COUNTER_SETTLE_S` | `900` | seconds of uptime before a boot's counter baseline is taken |
 
 `setup.sh` installs `dnspython` with the other dependencies. It is only needed
 for ASN enrichment. Reverse DNS uses the system resolver. Both lookups cache
