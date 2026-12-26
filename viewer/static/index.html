@@ -872,7 +872,10 @@ function longChart(host, points, key, unit, axis) {
   const shown = scale === 1 ? unit : 'ms';
   head.textContent = shown ? `${axis}, ${shown} (band = min..max)` : axis;
 
-  const W = 600, H = 120, L = 44, R = 8, T = 6, B = 26;
+  /* L is worked out from the labels further down, not assumed: the axis figures
+   * are right-aligned into the gutter and a window that needs -31.75 or 1024k
+   * was running over the line it was meant to label. */
+  const W = 600, H = 120, R = 8, T = 6, B = 26;
   const at = raw.map((p) => ({ t: p.t, v: p.v / scale, lo: p.lo / scale, hi: p.hi / scale }));
   /* The window is the 2nd..98th percentile, not the extremes. One boot two hours
    * ago put a 2.1 s row in the offset series and the whole panel was that row:
@@ -910,6 +913,13 @@ function longChart(host, points, key, unit, axis) {
   if (rawLo < lo || rawHi > hi) {
     head.textContent += ` \u00b7 full ${label(rawLo)}..${label(rawHi)}`;
   }
+  const yTicks = [];
+  for (let i = Math.ceil(bottom / step); i * step <= top; i++) yTicks.push(i * step);
+  // 5.6 viewBox units is a 9px monospace character; the gutter also has to hold
+  // the 4-unit gap to the plot and a little air on the left.
+  const L = Math.max(26, Math.min(W * 0.4,
+    10 + Math.max(1, ...yTicks.map((tick) => label(tick).length)) * 5.6 + 4));
+
   const t0 = at[0].t, t1 = at[at.length - 1].t;
   const x = (t) => L + ((t - t0) / ((t1 - t0) || 1)) * (W - L - R);
   const y = (v) => T + (1 - (v - bottom) / ((top - bottom) || 1)) * (H - T - B);
@@ -933,10 +943,12 @@ function longChart(host, points, key, unit, axis) {
   if (bottom < 0 && top > 0) {
     svg.appendChild(svgEl('line', { x1: L, x2: W - R, y1: y(0), y2: y(0), class: 'zero' }));
   }
-  for (let i = Math.ceil(bottom / step); i * step <= top; i++) {
-    const tick = i * step;
+  for (const tick of yTicks) {
     svg.appendChild(svgEl('line', { x1: L, x2: W - R, y1: y(tick), y2: y(tick), class: 'grid' }));
-    svg.appendChild(Object.assign(svgEl('text', { x: L - 4, y: y(tick) + 3, class: 'axis' }),
+    /* Anchored at the end, so the figure sits in the gutter instead of starting
+     * in it and running across the plot. */
+    svg.appendChild(Object.assign(
+      svgEl('text', { x: L - 4, y: y(tick) + 3, class: 'axis', 'text-anchor': 'end' }),
       { textContent: label(tick) }));
   }
   const band = at.map((p) => `${x(p.t).toFixed(1)},${y(p.hi).toFixed(1)}`)
@@ -963,37 +975,48 @@ function longAdev(host, deviation) {
     host.appendChild(none);
     return;
   }
-  const W = 600, H = 120, L = 44, R = 8, T = 8, B = 18;
+  const W = 600, H = 120, R = 8, T = 8, B = 18;
   const lo = Math.min(...pts.map((d) => d.sigma)) / 2;
   const hi = Math.max(...pts.map((d) => d.sigma)) * 2;
   const tlo = Math.log2(pts[0].tau), thi = Math.log2(pts[pts.length - 1].tau);
+  const tickLabel = (tick) => tick >= 1000 ? `${tick / 1000}k`
+    : tick >= 1 ? `${tick}` : `${Number(tick.toPrecision(2))}`;
+  /* The scale is built before the geometry, because the gutter is sized from the
+   * widest figure in it. See longChart: the labels were starting inside the plot
+   * and crossing the line. */
+  const sigmaTicks = [];
+  for (let decade = Math.floor(Math.log10(lo)); decade <= Math.ceil(Math.log10(hi)); decade++) {
+    for (const mantissa of [1, 2, 5]) {
+      const tick = mantissa * Math.pow(10, decade);
+      if (tick >= lo && tick <= hi) sigmaTicks.push(tick);
+    }
+  }
+  if (sigmaTicks.length === 0) sigmaTicks.push(lo, hi);
+  const drawn = sigmaTicks.length > 6 ? sigmaTicks.filter((_, i) => i % 2 === 0) : sigmaTicks;
+  const L = Math.max(26, Math.min(W * 0.4,
+    10 + Math.max(1, ...drawn.map((tick) => tickLabel(tick).length)) * 5.6 + 4));
   const x = (tau) => L + ((Math.log2(tau) - tlo) / ((thi - tlo) || 1)) * (W - L - R);
   const y = (v) => T + (1 - (Math.log10(v) - Math.log10(lo)) /
     ((Math.log10(hi) - Math.log10(lo)) || 1)) * (H - T - B);
   const svg = svgEl('svg', { viewBox: `0 0 ${W} ${H}` });
-  /* Ticks at 1, 2 and 5 per decade, across whatever window the data gives. A
-   * fixed list of decades was fine while the deviation sat in the hundreds of
-   * ppb; below 1 ppb every tick fell outside the window and the chart drew no
-   * scale at all, which is where a locked box ends up. Thinned when the window
-   * is wide, and the ends labelled when it straddles no tick. */
-  const ticks = [];
-  for (let decade = Math.floor(Math.log10(lo)); decade <= Math.ceil(Math.log10(hi)); decade++) {
-    for (const mantissa of [1, 2, 5]) {
-      const tick = mantissa * Math.pow(10, decade);
-      if (tick >= lo && tick <= hi) ticks.push(tick);
-    }
-  }
-  if (ticks.length === 0) ticks.push(lo, hi);
-  const drawn = ticks.length > 6 ? ticks.filter((_, i) => i % 2 === 0) : ticks;
+  /* The ticks themselves are chosen above, before the geometry: 1, 2 and 5 per
+   * decade across whatever window the data gives. A fixed list of decades was
+   * fine while the deviation sat in the hundreds of ppb; below 1 ppb every tick
+   * fell outside the window and the chart drew no scale at all, which is where a
+   * locked box ends up. Thinned when the window is wide. */
   for (const tick of drawn) {
-    const label = tick >= 1000 ? `${tick / 1000}k`
-      : tick >= 1 ? `${tick}` : `${Number(tick.toPrecision(2))}`;
     svg.appendChild(svgEl('line', { x1: L, x2: W - R, y1: y(tick), y2: y(tick), class: 'grid' }));
-    svg.appendChild(Object.assign(svgEl('text', { x: L - 4, y: y(tick) + 3, class: 'axis' }),
-      { textContent: label }));
+    svg.appendChild(Object.assign(
+      svgEl('text', { x: L - 4, y: y(tick) + 3, class: 'axis', 'text-anchor': 'end' }),
+      { textContent: tickLabel(tick) }));
   }
   for (const d of pts) {
-    svg.appendChild(Object.assign(svgEl('text', { x: x(d.tau), y: H - 5, class: 'axis' }),
+    /* The last figure would otherwise run off the right edge, so the ones near
+     * it hang left instead of right. */
+    const at = x(d.tau);
+    svg.appendChild(Object.assign(
+      svgEl('text', { x: at, y: H - 5, class: 'axis',
+        'text-anchor': at > W - 34 ? 'end' : 'start' }),
       { textContent: `${d.tau}s` }));
   }
   svg.appendChild(svgEl('polyline', {
