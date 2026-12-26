@@ -197,8 +197,11 @@ Every row in `samples` carries the board's boot counter. The deviation breaks it
 runs at each boot change, so no window spans two clocks. A reboot refits the servo
 rate and re-anchors the counter. The seconds either side of that boundary are
 therefore not the frequency difference of an oscillator, and pooling them charges
-the discontinuity to the crystal. On this log a pooled week read 243 ppb at one
-second where each boot alone read 2 ppb.
+the discontinuity to the crystal. Over three synthetic boots with a rate step
+between them, the pooled run read 132.8 ppb at one second where each boot alone
+read 2.0 ppb. On the live log the same split takes the 30-day figure from
+154.8 ppb to 33.3 ppb at one second, which is the oldest and longest boot's own
+answer.
 
 `?boot=N` returns one clock, and `?span=` with no `boot` returns all of them. The
 `boots` list in the answer always covers the whole span, so the panel keeps
