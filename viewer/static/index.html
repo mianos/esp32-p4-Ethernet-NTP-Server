@@ -191,6 +191,7 @@
       <div class="strip" id="longspans" style="margin-bottom:8px"></div>
       <div class="strip" id="longboots" style="margin-bottom:8px"></div>
       <div id="longoff" class="longchart"></div>
+      <div id="longres" class="longchart" style="margin-top:8px"></div>
       <div id="longrate" class="longchart" style="margin-top:8px"></div>
       <div id="longphase" class="longchart" style="margin-top:8px"></div>
       <div id="longadev" class="longchart" style="margin-top:8px"></div>
@@ -1044,6 +1045,12 @@ async function renderLong() {
   $('longnote').textContent = `last ${label}${which}, ${payload.rows ?? 0} samples${split}`;
   buildBoots(payload);
   longChart($('longoff'), payload.series || [], 'off', 'us', 'offset');
+  /* The offset above is GPS minus CLOCK_REALTIME taken just before a once-per
+   * second correction, so it carries a full second of rate error and sits flat
+   * at about +31 us on a healthy box. Subtracting the lag the servo reports
+   * leaves the clock's own error. Empty until the box has been polled with
+   * slew_lag_ns being logged, which is honest: the older rows do not have it. */
+  longChart($('longres'), payload.series || [], 'res', 'us', 'offset less slew lag');
   longChart($('longrate'), payload.series || [], 'rate', 'ppm', 'servo rate');
   longChart($('longphase'), payload.series || [], 'phase', 'ns', 'PHC phase');
   longAdev($('longadev'), payload.adev || []);

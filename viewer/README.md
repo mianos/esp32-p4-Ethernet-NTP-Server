@@ -187,6 +187,39 @@ The declared poll exponents are written into `client_usage` and `client_state`.
 They used to be live-only, so a restart lost them and history could not say
 which client asked for a fast poll.
 
+## Offset, slew lag and the residual
+
+The logged offset is GPS minus `CLOCK_REALTIME`, taken just before a once-per-second
+correction. `adjtime()` moves the clock and leaves its rate alone, so the sample
+always carries a full second of rate error. On a healthy box it therefore reads a
+flat +31 µs, which is the correction period times the rate, not an error.
+
+`slew_lag_ns` is the box's own figure for that lag. It is logged beside the offset
+and the Long term panel draws `offset less slew lag`, which is the clock's own
+error. Rows written before the column existed have no lag, so that chart is empty
+for them rather than wrong.
+
+Two figures on the way in and the way out are bounded by `PHASE_LIMIT_NS`. A phase,
+tie or lag figure past 10 ms is not a phase. Sentinels out at 1e16 have been seen
+in the log, six of them in a seven-day window, and they pulled the phase mean to
+-1.4e14 ns.
+
+## Counter watch
+
+`/api/counters?span=N` compares the board's lifetime totals, which the viewer
+writes to `client_samples` every `CLIENT_RECORD_S`, against the per-source deltas it
+adds to `client_usage`. Two readings of the same traffic. A window is 15 minutes.
+
+A reset is a lifetime counter that went backwards. A stall is one that crawled while
+its own sources were busy. Both mean one of the two numbers cannot be trusted, and
+neither says anything about the clock. The `/clients` page shows the answer above
+the Bad actors panel, over the same window, When the two agree the
+answer is one line and says so.
+
+The comparison is over windows rather than consecutive samples. A 30-second delta is
+dominated by the first-sight spread, which places a returning source's whole life
+into the bins that life covers.
+
 ## Long-term window and boots
 
 The Long term panel reads `/api/long?span=N`. A span runs from 5 minutes to

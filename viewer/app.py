@@ -56,6 +56,10 @@ CLIENT_RETENTION_D = int(os.environ.get("CLIENT_RETENTION_D", "30"))
 # most this often; the in-memory mirror is replaced on every poll.
 MIRROR_SAVE_S = float(os.environ.get("MIRROR_SAVE_S", "30"))
 CLIENT_USAGE_BIN_S = 300
+# How long a stretch of history the counter watch compares at a time, and the
+# least recorded traffic a window needs before a crawl is worth reporting.
+COUNTER_WINDOW_S = 900
+COUNTER_MIN_USAGE = 200
 CLIENT_USAGE_SPANS = {3600: 60, 21600: 180, 86400: 300, 604800: 1800}
 # Rolling rate and behaviour flags for the live clients table. The rolling
 # average is over the recent usage bins, not the board's per-minute counter
@@ -88,6 +92,14 @@ MIN_BASELINE_S = 30  # below this much history, claim nothing
 DB_PATH = os.environ.get("DB", os.path.join(HERE, "samples.db"))
 RECORD_S = float(os.environ.get("RECORD_S", "1"))
 RETENTION_D = int(os.environ.get("RETENTION_D", "90"))
+
+# No phase, tie or lag figure of this size is a phase. The loop reports tens of
+# nanoseconds and the 24 h worst is a few hundred; sentinels have been seen out at
+# 1e16, six of them in a seven-day window, and they dragged the phase mean to
+# -1.4e14 ns. Six bad rows in 490,000 is a rounding error in a count and four
+# orders of magnitude in a mean, so the bound is applied on the way in and on the
+# way out: rows already in an old file are filtered at read time.
+PHASE_LIMIT_NS = 10_000_000
 PRUNE_S = 3600.0
 # Long-span transport: never more than this many buckets in one reply, and a
 # reply is reused for LONG_CACHE_S rather than recomputed per view.
@@ -125,6 +137,7 @@ class Recorder:
         # The last polled tie, stamped onto whatever epoch is written next.
         self.phase_ns: int | None = None
         self.tie_ns: int | None = None
+        self.lag_ns: int | None = None
 
     def open(self) -> None:
         if not self.path:
@@ -212,6 +225,12 @@ class Recorder:
         for column in ("phc_phase_ns", "tie_rms_ns"):
             if column not in have:
                 self.db.execute(f"ALTER TABLE samples ADD COLUMN {column} INTEGER")
+        # The lag the servo says is sitting in CLOCK_REALTIME right now. Logged
+        # because it is the only way to tell the offset's sawtooth from an error:
+        # the logged offset is the rate error of one correction period, and
+        # without the lag beside it the chart plots the correction cycle.
+        if "slew_lag_ns" not in have:
+            self.db.execute("ALTER TABLE samples ADD COLUMN slew_lag_ns INTEGER")
 
     def _prune(self) -> None:
         if time.time() < self.next_prune or self.db is None:
@@ -243,17 +262,18 @@ class Recorder:
         self.db.execute(
             "INSERT INTO samples"
             " (epoch, boot, seq, kind, offset_ns, rate_ppm, jitter_ns, flags, sats,"
-            "  dispersion_ns, phc_phase_ns, tie_rms_ns)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+            "  dispersion_ns, phc_phase_ns, tie_rms_ns, slew_lag_ns)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(epoch) DO UPDATE SET boot = excluded.boot, seq = excluded.seq,"
             "  kind = excluded.kind, offset_ns = excluded.offset_ns,"
             "  rate_ppm = excluded.rate_ppm, jitter_ns = excluded.jitter_ns,"
             "  flags = excluded.flags, sats = excluded.sats,"
             "  dispersion_ns = excluded.dispersion_ns,"
-            "  phc_phase_ns = excluded.phc_phase_ns, tie_rms_ns = excluded.tie_rms_ns"
+            "  phc_phase_ns = excluded.phc_phase_ns, tie_rms_ns = excluded.tie_rms_ns,"
+            "  slew_lag_ns = excluded.slew_lag_ns"
             " WHERE samples.kind = 1",
             (epoch,) + row[:4] + (row[4] / 1000.0,) + row[5:]
-            + (self.phase_ns, self.tie_ns))
+            + (self.phase_ns, self.tie_ns, self.lag_ns))
         self._prune()
 
     def gap(self, first_epoch: int, count: int) -> None:
@@ -277,8 +297,13 @@ class Recorder:
             return
         # Stashed every poll, before the RECORD_S gate, which is about the rx
         # table's cadence rather than about what the next epoch should carry.
-        self.phase_ns = integer(info.get("phc_phase_ns"))
-        self.tie_ns = integer(info.get("tie_rms_ns"))
+        self.phase_ns = plausible_ns(info.get("phc_phase_ns"))
+        self.tie_ns = plausible_ns(info.get("tie_rms_ns"))
+        # The lag in CLOCK_REALTIME the box attributes to its own correction
+        # cycle. Read here rather than in put() because the epoch a row lands in
+        # is the second being described, and the lag describing it is the one
+        # from this poll.
+        self.lag_ns = plausible_ns(info.get("slew_lag_ns"))
         now = time.time()
         if now - self.last_t < RECORD_S:
             return
@@ -875,6 +900,17 @@ def num(value: Any) -> float | None:
 def integer(value: Any) -> int | None:
     got = num(value)
     return None if got is None else int(got)
+
+
+def plausible_ns(value: Any) -> int | None:
+    """A nanosecond figure that could be a phase, or None.
+
+    Applied to the PHC phase, the tie residual and the slew lag: all three are
+    small by construction, and a sentinel out at 1e16 passes through every
+    average it joins. See PHASE_LIMIT_NS.
+    """
+    got = integer(value)
+    return None if got is None or abs(got) > PHASE_LIMIT_NS else got
 
 
 def dop(value: Any) -> float | None:
@@ -1807,8 +1843,15 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
             " WHERE kind = 0 AND epoch >= ? AND boot IS NOT NULL"
             " GROUP BY boot ORDER BY MIN(epoch)", (since,))
     ]
-    sql = ("SELECT epoch, boot, offset_ns, rate_ppm, dispersion_ns, phc_phase_ns, tie_rms_ns"
-           " FROM samples WHERE kind = 0 AND epoch >= ?")
+    # A file written before a column existed still has to answer, and this
+    # connection is read-only, so it cannot add the column itself. NULL keeps the
+    # row shape and leaves the chart empty rather than raising.
+    columns = {row[1] for row in db.execute("PRAGMA table_info(samples)")}
+    select = [name if name in columns else "NULL"
+              for name in ("phc_phase_ns", "tie_rms_ns", "slew_lag_ns")]
+    sql = ("SELECT epoch, boot, offset_ns, rate_ppm, dispersion_ns,"
+           f" {select[0]}, {select[1]}, {select[2]} FROM samples"
+           " WHERE kind = 0 AND epoch >= ?")
     args: list[Any] = [since]
     if boot is not None:
         sql += " AND boot = ?"
@@ -1818,20 +1861,34 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
 
     width = max(1, span // LONG_BUCKETS)
     buckets: dict[int, list[tuple[Any, ...]]] = {}
-    for epoch, row_boot, offset, rate, disp, phase, tie in rows:
+    for epoch, row_boot, offset, rate, disp, phase, tie, lag in rows:
+        # plausible_ns again, because the sentinels are already in old rows and
+        # the bound has to hold where the average is taken, not only where the
+        # row was written.
         buckets.setdefault((epoch - since) // width, []).append(
-            (epoch, offset / 1000.0, rate, disp, phase, tie))
+            (epoch, offset / 1000.0, rate, disp,
+             plausible_ns(phase), plausible_ns(tie),
+             # Microseconds, like the offset it is subtracted from: the column
+             # is nanoseconds and the chart is not.
+             None if plausible_ns(lag) is None else plausible_ns(lag) / 1000.0))
 
     series = []
     for key in sorted(buckets):
         group = buckets[key]
         point: dict[str, Any] = {"t": since + (key + 0.5) * width}
-        for name, index in (("off", 1), ("rate", 2), ("phase", 4), ("tie", 5)):
+        for name, index in (("off", 1), ("rate", 2), ("phase", 4), ("tie", 5), ("lag", 6)):
             values = [g[index] for g in group if g[index] is not None]
             if values:
                 point[name] = round(sum(values) / len(values), 3)
                 point[f"{name}lo"] = round(min(values), 3)
                 point[f"{name}hi"] = round(max(values), 3)
+        # The offset the box logs is GPS minus CLOCK_REALTIME taken just before a
+        # once-per-second correction, so it carries a full second of rate error
+        # and reads as a flat +31 us on a healthy box. The lag is that figure,
+        # measured. Subtracting it leaves the clock's own error, which is what a
+        # reader of this chart wants and what the lock gate already allows for.
+        if point.get("off") is not None and point.get("lag") is not None:
+            point["res"] = round(point["off"] - point["lag"], 3)
         # The bound over the bucket, as the worst it reached: this is a ceiling,
         # so the mean would understate what the seconds in it were promised.
         bounds = [g[3] for g in group if g[3] is not None]
@@ -1889,6 +1946,87 @@ async def client_usage(span: int = 86400) -> JSONResponse:
 # marker is the one place the endpoint edits, and a missing marker is an error
 # rather than a silently different window.
 SPAN_MARKER = "86400 /* span_s */"
+
+
+def counter_watch(db: sqlite3.Connection, since: float) -> dict[str, Any]:
+    """Cross-check the board's lifetime counters against the viewer's own deltas.
+
+    Two measurements of the same traffic. client_samples keeps the board's
+    cumulative totals every CLIENT_RECORD_S, and client_usage keeps what the
+    per-source deltas added in the same time. They should agree to within the
+    sources the board's hot table did not hold, which is a bounded amount.
+
+    When they do not agree, one of the two is wrong. That has happened here: a
+    19-hour stretch in which the lifetime counter advanced by 1,728 while the
+    history recorded 65,877 queries. Nothing said so, because nothing compared
+    them. A reset is the easy half -- a total that goes backwards -- but a total
+    that crawls while its own sources are busy is the half that matters, and it
+    is invisible unless the two readings are put side by side.
+
+    Windows, not consecutive samples: 30-second deltas are dominated by the
+    first-sight spread, which places a returning source's whole life into the
+    bins it covers and inflates the usage side of the comparison.
+    """
+    rows = db.execute(
+        "SELECT t, epoch, requests FROM client_samples WHERE t >= ? ORDER BY t",
+        (int(since),)).fetchall()
+    usage = dict(db.execute(
+        "SELECT bin, SUM(queries) FROM client_usage WHERE bin >= ? GROUP BY bin",
+        (int(since),)).fetchall())
+
+    resets: list[dict[str, Any]] = []
+    stalls: list[dict[str, Any]] = []
+    checked = 0
+    grouped: dict[int, list[tuple[Any, Any, Any]]] = {}
+    for t, epoch, requests in rows:
+        if requests is None:
+            continue
+        grouped.setdefault(int(t // COUNTER_WINDOW_S), []).append((t, epoch, requests))
+
+    for key in sorted(grouped):
+        group = grouped[key]
+        # A boot inside the window: the totals count from different beginnings,
+        # so the comparison would be meaningless rather than merely unkind.
+        if len(group) < 2 or group[0][1] != group[-1][1]:
+            continue
+        start, boot, first = group[0]
+        end, _, last = group[-1]
+        total_delta = last - first
+        # Bins are aligned epochs, not indices: stepping by one over the range of
+        # a bin number would find nothing and report every window as agreeing.
+        first_bin = int(start // CLIENT_USAGE_BIN_S) * CLIENT_USAGE_BIN_S
+        last_bin = int(end // CLIENT_USAGE_BIN_S) * CLIENT_USAGE_BIN_S
+        usage_delta = sum(usage.get(value, 0) for value in
+                          range(first_bin, last_bin + 1, CLIENT_USAGE_BIN_S))
+        checked += 1
+        entry = {"t": int(end), "boot": boot, "minutes": round((end - start) / 60.0, 1),
+                 "total_delta": total_delta, "usage_delta": usage_delta}
+        if total_delta < 0:
+            resets.append(entry)
+        elif usage_delta >= COUNTER_MIN_USAGE and 2 * total_delta < usage_delta:
+            stalls.append(entry)
+
+    return {"available": True, "windows": checked, "resets": resets, "stalls": stalls,
+            "clean": not resets and not stalls,
+            "note": ("the board's totals and the recorded deltas agree"
+                     if not resets and not stalls else
+                     f"{len(resets)} reset(s), {len(stalls)} window(s) where the "
+                     "recorded traffic outran the board's counter")}
+
+
+@app.get("/api/counters")
+async def counters(span: int = 86400) -> JSONResponse:
+    def run() -> dict[str, Any]:
+        window_s = max(3600, min(int(span), CLIENT_RETENTION_D * 86400))
+        db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+        try:
+            payload = counter_watch(db, time.time() - window_s)
+        finally:
+            db.close()
+        return {"span_s": window_s, **payload}
+
+    return JSONResponse(await asyncio.to_thread(run),
+                        headers={"cache-control": "no-store"})
 
 
 @app.get("/api/bad-actors")

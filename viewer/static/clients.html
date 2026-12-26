@@ -180,6 +180,14 @@
 
 <section class="panel" style="margin-top:12px">
   <div class="panelhead">
+    <h2>Counters <span class="muted" id="counternote">—</span></h2>
+    <div class="grow"></div>
+  </div>
+  <div class="foot" id="counterdetail">—</div>
+</section>
+
+<section class="panel" style="margin-top:12px">
+  <div class="panelhead">
     <h2>Bad actors <span class="muted" id="badnote">—</span></h2>
     <div class="grow"></div>
     <div class="ranges" id="badranges">
@@ -830,6 +838,41 @@ async function loadBad() {
   }
 }
 
+/* The board's lifetime totals and the viewer's own per-source deltas measure the
+ * same traffic, from two directions. When they disagree, one of the two readings
+ * is wrong, and a page that shows only one of them will repeat whichever is
+ * comfortable. This says so. Same window and same refresh as the bad actors, so
+ * one click of a range button covers both. */
+async function loadCounters() {
+  try {
+    const response = await fetch(`/api/counters?span=${BADSPAN}`, { cache: 'no-store' });
+    if (response.status === 404) throw new Error('this viewer build has no /api/counters yet');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const body = await response.json();
+    const hours = duration(body.span_s || BADSPAN);
+    if (body.clean) {
+      $('counternote').textContent = `board totals and recorded traffic agree · ${hours}`;
+      $('counterdetail').textContent =
+        `${fmt(body.windows)} 15-minute windows checked. A reset is a lifetime counter that went `
+        + `backwards. A stall is one that crawled while its own sources were busy. Neither is `
+        + `evidence about the clock; both mean one of these two numbers cannot be trusted.`;
+      return;
+    }
+    const resets = body.resets || [];
+    const stalls = body.stalls || [];
+    $('counternote').textContent =
+      `${resets.length} reset, ${stalls.length} stalled window(s) · ${hours}`;
+    const worst = resets.concat(stalls)
+      .sort((a, b) => b.usage_delta - a.usage_delta).slice(0, 6);
+    $('counterdetail').textContent = worst.map((w) =>
+      `${new Date(w.t * 1000).toLocaleTimeString()} boot ${w.boot}: board +${fmt(w.total_delta)} `
+      + `vs recorded +${fmt(w.usage_delta)} over ${w.minutes} min`).join(' · ');
+  } catch (err) {
+    $('counternote').textContent = 'unavailable';
+    $('counterdetail').textContent = `Counter watch failed: ${err.message || err}`;
+  }
+}
+
 for (const button of document.querySelectorAll('#badranges [data-badspan]')) {
   button.addEventListener('click', () => {
     BADSPAN = Number(button.dataset.badspan) || 86400;
@@ -837,9 +880,10 @@ for (const button of document.querySelectorAll('#badranges [data-badspan]')) {
       other.classList.toggle('on', other === button);
     }
     loadBad();
+    loadCounters();
   });
 }
-$('badrefresh').addEventListener('click', loadBad);
+$('badrefresh').addEventListener('click', () => { loadBad(); loadCounters(); });
 
 async function load() {
   if (loading) return;
@@ -885,8 +929,10 @@ for (const id of ('topclients topasns liveclients badactors').split(' ')) initSo
 
 load();
 loadBad();
+loadCounters();
 setInterval(load, 10000);
 setInterval(loadBad, 60000);
+setInterval(loadCounters, 60000);
 </script>
 </body>
 </html>
