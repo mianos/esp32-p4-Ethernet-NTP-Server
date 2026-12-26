@@ -23,6 +23,7 @@ import json
 import math
 import os
 import statistics
+import threading
 import sqlite3
 import time
 from collections import deque
@@ -33,6 +34,74 @@ from typing import Any
 import adev as analysis
 import httpx
 from enrich import Enricher
+
+# Addresses the enrichment file keeps. Twice the in-memory cache, because the
+# point of the file is to outlive the cache it refills.
+ENRICH_KEEP = int(os.environ.get("ENRICH_KEEP", "32768"))
+
+
+class EnrichStore:
+    """The enrichment cache on disk, so a restart does not throw it away.
+
+    Every lookup costs a DNS round trip and the board's table holds up to 8000
+    sources, so each deploy used to blank the network columns and refill them
+    over the next minute or two. The answers now live in the same database as
+    everything else, keyed by address, with the time they were asked.
+
+    The TTLs are still applied when the rows are read back, so an answer older
+    than the success TTL is looked up again exactly as a missing one is. This
+    makes a restart cheap, not permanent: a row from yesterday is re-asked
+    today, and that is the behaviour anyone would want.
+    """
+
+    def __init__(self, path: str, keep: int = ENRICH_KEEP) -> None:
+        self.keep = max(1000, int(keep))
+        self.lock = threading.Lock()
+        self.next_prune = 0.0
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        with self.lock:
+            self.db.execute(
+                "CREATE TABLE IF NOT EXISTS enrich ("
+                " ip TEXT PRIMARY KEY, at REAL, ok INTEGER,"
+                " asn TEXT, prefix TEXT, country TEXT, registry TEXT,"
+                " as_name TEXT, ptr TEXT)")
+            self.db.commit()
+
+    def load(self) -> list[dict[str, Any]]:
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT ip, at, ok, asn, prefix, country, registry, as_name, ptr"
+                " FROM enrich ORDER BY at DESC LIMIT ?", (self.keep,)).fetchall()
+        names = ("ip", "at", "ok", "asn", "prefix", "country", "registry", "as_name", "ptr")
+        return [dict(zip(names, row)) for row in rows]
+
+    def put(self, ip: str, entry: Any) -> None:
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO enrich VALUES (?,?,?,?,?,?,?,?,?)",
+                            (ip, entry.at, int(bool(entry.ok)), entry.asn, entry.prefix,
+                             entry.country, entry.registry, entry.as_name, entry.ptr))
+            now = time.time()
+            if now >= self.next_prune:
+                self.next_prune = now + 300.0
+                self.db.execute(
+                    "DELETE FROM enrich WHERE ip NOT IN"
+                    " (SELECT ip FROM enrich ORDER BY at DESC LIMIT ?)", (self.keep,))
+            self.db.commit()
+
+
+def build_enricher() -> Enricher:
+    """The enricher, with its cache on disk where the database is writable."""
+    enricher = Enricher(CLIENT_ENRICH)
+    if not CLIENT_ENRICH:
+        return enricher
+    try:
+        enricher.store = EnrichStore(DB_PATH)
+    except sqlite3.Error:
+        # No file, no persistence. The lookups still work, they just do not
+        # survive a restart, which is what happened before this existed.
+        return enricher
+    enricher.restore(enricher.store.load())
+    return enricher
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
@@ -550,7 +619,7 @@ class Poller:
     mirror_reset: bool = False
     client_cursor: int = 0
     last_mirror_save: float = 0.0
-    enricher: Enricher = field(default_factory=lambda: Enricher(CLIENT_ENRICH))
+    enricher: Enricher = field(default_factory=build_enricher)
 
     async def _get(self, path: str) -> dict[str, Any]:
         """GET through httpx.
@@ -810,6 +879,19 @@ class Poller:
                 "spikes": num(info.get("edge_spikes")),
                 "clamps": num(info.get("servo_clamps")),
                 "rescans": num(health.get("gps_rescans")),
+                # The paths that are supposed to stay at zero: the receiver byte
+                # stream recovering, edges the anchor path threw away, the rate
+                # fit being reset, the NTP fast ring dropping, and the serial
+                # errors. None of them is a reading on its own; a movement is.
+                "recoveries": num(health.get("gps_stream_recoveries")),
+                "anchor_dup": num(health.get("gps_anchor_dup_edge")),
+                "anchor_stale": num(health.get("gps_anchor_stale")),
+                "anchor_untrusted": num(health.get("gps_anchor_untrusted")),
+                "rate_resets": num(health.get("gps_rate_resets")),
+                "fast_drops": num(health.get("ntp_fast_drops")),
+                "dropped": num(health.get("ntp_dropped")),
+                "io_errors": sum(integer(info.get(name)) or 0 for name in
+                                 ("io_parity", "io_framing", "io_overrun", "tbuf_errors")),
                 "io_rx": num(info.get("io_rx_bytes")),
                 "io_tx": num(info.get("io_tx_bytes")),
                 "skipped": num(info.get("msg_skipped")),
@@ -852,9 +934,13 @@ class Poller:
             return {"window_s": None, "crc": None, "spikes": None, "clamps": None,
                     "rescans": None, "io_rx": None, "io_tx": None, "skipped": None,
                     "ubx": None, "steps": None, "phc_steps": None, "tx_corrected": None,
-                    "tx_missing": None}
+                    "tx_missing": None, "recoveries": None, "anchor_dup": None,
+                    "anchor_stale": None, "anchor_untrusted": None, "rate_resets": None,
+                    "fast_drops": None, "dropped": None, "io_errors": None}
         keys = ("crc", "spikes", "clamps", "rescans", "io_rx", "io_tx", "skipped", "ubx",
-                "steps", "phc_steps", "tx_corrected", "tx_missing")
+                "steps", "phc_steps", "tx_corrected", "tx_missing", "recoveries",
+                "anchor_dup", "anchor_stale", "anchor_untrusted", "rate_resets",
+                "fast_drops", "dropped", "io_errors")
         activity: dict[str, Any] = {"window_s": None}
         activity.update({k: None for k in keys})
 
@@ -998,6 +1084,17 @@ def verdict(doc: dict[str, Any], healthy: bool, recent: dict[str, Any]) -> tuple
         notes.append(f"jamming {info.get('jam')}")
     if sats_doc.get("age_ms") is not None and num(sats_doc["age_ms"]) > 10000:
         notes.append("satellite data stale")
+    # States, not counts: these are true while they are true and gone when they
+    # are not, so they need no window.
+    if health.get("gps_stream_stalled"):
+        notes.append("receiver stream stalled")
+    silent = num(health.get("gps_task_silent_s")) or 0.0
+    if silent > 5.0:
+        notes.append(f"receiver task silent {silent:.0f} s")
+    if health.get("ntp_demoted"):
+        notes.append("demoted by the dispersion gate")
+    if health.get("gps_fallback"):
+        notes.append(f"on fallback for {integer(health.get('fallback_age_s')) or 0} s")
 
     baud = num(info.get("baud")) or 9600.0
     window = recent.get("window_s")
@@ -1007,9 +1104,23 @@ def verdict(doc: dict[str, Any], healthy: bool, recent: dict[str, Any]) -> tuple
         util = (recent["io_tx"] * 10.0) / (window * max(1200.0, baud))
         if util > 0.75:
             notes.append(f"link at {util * 100:.0f}%")
-    wire = sum(recent.get(k) or 0 for k in ("io_parity", "io_framing", "io_overrun"))
+    # This used to sum recent["io_parity"], "io_framing" and "io_overrun", and
+    # none of those three was ever a key of recent_activity, so the sum was
+    # always zero and the note never fired. io_errors is the same figure, keyed.
+    wire = recent.get("io_errors") or 0
     if wire:
         notes.append(f"{wire} wire errors")
+    # The counters that are meant to stay at zero. Reported as a movement, not a
+    # total: a box that dropped one reply at boot should not stay accused.
+    for key, label in (("recoveries", "receiver stream recoveries"),
+                       ("anchor_untrusted", "untrusted edges"),
+                       ("anchor_stale", "stale edges"),
+                       ("rate_resets", "rate fit resets"),
+                       ("fast_drops", "NTP fast-path drops"),
+                       ("tx_missing", "missing hardware stamps")):
+        moved = recent.get(key) or 0
+        if moved:
+            notes.append(f"{moved} {label} in {round(window or 0)} s")
     # rbuf_peak is the boot high-water mark, not a state: one byte queued during
     # the start-up burst kept the headline at "Locked, with warnings" for the
     # life of the boot. The current backlog is the state; the peak is in the
@@ -1583,6 +1694,20 @@ def build(poller: Poller) -> dict[str, Any]:
             "time_valid": health.get("gps_time_valid"),
             "anchored": health.get("gps_anchored"),
             "time": text(health.get("time")),
+            # The receiver's byte stream and the anchor path. Neither is a
+            # reading; both are supposed to stay still, so a movement is the
+            # news and the lifetime total is only context.
+            "stream_stalled": health.get("gps_stream_stalled"),
+            "stream_age_ms": num(health.get("gps_stream_age_ms")),
+            "stream_recoveries": integer(health.get("gps_stream_recoveries")),
+            "task_silent_s": num(health.get("gps_task_silent_s")),
+            "anchor_calls": integer(health.get("gps_anchor_calls")),
+            "anchor_pushed": integer(health.get("gps_anchor_pushed")),
+            "anchor_dup_edge": integer(health.get("gps_anchor_dup_edge")),
+            "anchor_stale": integer(health.get("gps_anchor_stale")),
+            "anchor_untrusted": integer(health.get("gps_anchor_untrusted")),
+            "rate_resets": integer(health.get("gps_rate_resets")),
+            "rate_reset_reason": integer(health.get("gps_rate_reset_reason")),
         },
         "ntp": {
             "serving": health.get("serve_ntp"),
@@ -1595,6 +1720,19 @@ def build(poller: Poller) -> dict[str, Any]:
             "per_minute": num(health.get("ntp_rate_per_min")),
             "clients": integer(health.get("ntp_clients")),
             "last_served_s": num(health.get("ntp_last_served_s")),
+            # Locked, but held back by the dispersion gate: the reply still goes
+            # out at stratum 1 and the box is still serving, which is exactly why
+            # this needs saying somewhere rather than living in a counter.
+            "demoted": health.get("ntp_demoted"),
+            # The fast path's own ring. A drop here is a reply the box had no
+            # room to send, which is a capacity fact and not a client's fault.
+            "fast_drops": integer(health.get("ntp_fast_drops")),
+            "fast_max_depth": integer(health.get("ntp_fast_max_depth")),
+            # Interleaved replies: tried, and of those the ones whose origin
+            # matched a saved receive stamp.
+            "interleaved_try": integer(health.get("ntp_il_try")),
+            "interleaved_hit": integer(health.get("ntp_il_hit")),
+            "interleaved_saved": integer(health.get("ntp_il_saved")),
         },
         "receiver": {
             "module": text(info.get("module"), 300),
@@ -1734,6 +1872,42 @@ def build(poller: Poller) -> dict[str, Any]:
             "tx_lag_us": num(health.get("ntp_tx_lag_us")),
             "tx_corrected": integer(health.get("ntp_tx_corrected")),
             "bound_us": num(health.get("ntp_serve_bound_us")),
+        },
+        # The counters that are meant to stay still, in one list, each with the
+        # window's movement available beside its total. The page draws this
+        # without knowing what any of them mean, which is the point: a counter
+        # added to the firmware becomes visible here without a change to the
+        # page, and one that moves is worth a note in the verdict above.
+        "faults": {
+            "window_s": recent.get("window_s"),
+            "items": [
+                {"key": "crc", "name": "bad frames", "total": integer(health.get("gps_dropped_crc"))},
+                {"key": None, "name": "short frames", "total": integer(health.get("gps_dropped_len"))},
+                {"key": "rescans", "name": "line rescans", "total": integer(health.get("gps_rescans"))},
+                {"key": "recoveries", "name": "stream recoveries",
+                 "total": integer(health.get("gps_stream_recoveries"))},
+                {"key": "anchor_dup", "name": "duplicate edges",
+                 "total": integer(health.get("gps_anchor_dup_edge"))},
+                {"key": "anchor_stale", "name": "stale edges",
+                 "total": integer(health.get("gps_anchor_stale"))},
+                {"key": "anchor_untrusted", "name": "untrusted edges",
+                 "total": integer(health.get("gps_anchor_untrusted"))},
+                {"key": "rate_resets", "name": "rate fit resets",
+                 "total": integer(health.get("gps_rate_resets"))},
+                {"key": "spikes", "name": "edge spikes", "total": integer(info.get("edge_spikes"))},
+                {"key": "clamps", "name": "rate clamps", "total": integer(info.get("servo_clamps"))},
+                {"key": "steps", "name": "servo steps", "total": integer(info.get("servo_steps"))},
+                {"key": "io_errors", "name": "wire errors",
+                 "total": sum(integer(info.get(name)) or 0 for name in
+                              ("io_parity", "io_framing", "io_overrun", "tbuf_errors"))},
+                {"key": "fast_drops", "name": "fast-path drops",
+                 "total": integer(health.get("ntp_fast_drops"))},
+                {"key": "dropped", "name": "NTP dropped", "total": integer(health.get("ntp_dropped"))},
+                {"key": "tx_missing", "name": "missing stamps",
+                 "total": integer(health.get("hw_tx_missing"))},
+                {"key": "tx_corrected", "name": "stamps corrected",
+                 "total": integer(health.get("ntp_tx_corrected"))},
+            ],
         },
     }
 

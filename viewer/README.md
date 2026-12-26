@@ -204,6 +204,30 @@ tie or lag figure past 10 ms is not a phase. Sentinels out at 1e16 have been see
 in the log, six of them in a seven-day window, and they pulled the phase mean to
 -1.4e14 ns.
 
+## Enrichment on disk
+
+ASN and reverse-DNS answers are written to the `enrich` table as they are found
+and read back at startup. Without the file every restart threw the cache away
+and re-looked-up every address, which is the flicker the network columns show
+while they refill.
+
+The TTLs still apply on the way back in. An answer older than the success TTL
+is asked for again, exactly as a missing one is, so the file makes a restart
+cheap and does not make an answer permanent. `ENRICH_KEEP` bounds the table.
+
+## Counters that should stay still
+
+The Health panel carries a second strip of the counters that are meant to sit
+at zero: dropped frames, stream recoveries, edges the anchor path rejected,
+rate-fit resets, wire errors, fast-path drops and the stamp corrections. Each
+cell shows the total and the movement over the window, and the movement decides
+the colour, because one event at boot and one a second both read "1".
+
+The list comes from the server, so a counter added there appears without a
+change to the page. The same movements also raise notes in the verdict, and
+those are windowed for the same reason: a transient stops being an accusation
+once it stops happening.
+
 ## Counter watch
 
 `/api/counters?span=N` compares the board's lifetime totals, which the viewer
@@ -279,7 +303,8 @@ poll dims a label instead of blanking the page.
 | `DB` | `viewer/samples.db` | SQLite history file |
 | `RETENTION_D` | `90` | days of samples kept |
 | `CLIENT_ENRICH` | `1` | set to `0` to skip ASN and PTR lookups |
-| `ENRICH_CACHE` | `16384` | addresses the enrichment cache holds; must exceed the board client table or rows flicker |
+| `ENRICH_CACHE` | `16384` | addresses the in-memory cache holds; must exceed the board client table or rows flicker |
+| `ENRICH_KEEP` | `32768` | addresses the `enrich` table keeps, so the cache survives a restart |
 | `CLIENT_IPS` | `full` | set to `masked` on a public page |
 | `CLIENT_TOP` | `40` | client rows sent to the main page |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |

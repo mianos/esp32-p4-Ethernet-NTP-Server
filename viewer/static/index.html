@@ -200,6 +200,9 @@
     <div class="panel">
       <h2>Health</h2>
       <div class="strip" id="healthstrip"></div>
+      <h2 style="margin-top:10px">Counters that should stay still
+        <span class="muted" id="faultnote"></span></h2>
+      <div class="strip" id="faultstrip"></div>
     </div>
 
     <div class="panel">
@@ -589,6 +592,8 @@ function render(body) {
 
   if (!haveData) {
     fill('healthstrip', []);
+    fill('faultstrip', []);
+    $('faultnote').textContent = '';
     fill('tiestrip', []);
     fill('sigstrip', []);
     fill('rxstrip', []);
@@ -635,6 +640,21 @@ function render(body) {
     cell('Frames', fmt(body.frames.good)),
     cell('Version', body.device.version || '—'),
   ]);
+
+  /* Everything the firmware counts that is supposed to stay at zero. The list
+   * comes from the server, so a counter added there appears here without a
+   * change to this page. The total alone is ambiguous -- one at boot and one a
+   * second both read "1" -- so the window's movement is what decides the colour
+   * and the total stays beside it for context. */
+  const faults = body.faults || { items: [] };
+  $('faultnote').textContent = faults.window_s
+    ? `movement over the last ${duration(faults.window_s)}`
+    : 'no window yet';
+  fill('faultstrip', (faults.items || []).map((item) => {
+    const moved = body.recent?.[item.key] || 0;
+    return cell(item.name, windowed(body, item.key, item.total),
+      moved ? (item.key === 'tx_corrected' ? 'warn' : 'bad') : 'good');
+  }));
 
   const stab = body.stability || {};
   fill('tiestrip', [

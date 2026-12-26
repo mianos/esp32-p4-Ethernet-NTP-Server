@@ -66,11 +66,41 @@ class _Entry:
 
 
 class Enricher:
-    def __init__(self, enabled: bool = True) -> None:
+    def __init__(self, enabled: bool = True, store: Any = None) -> None:
         self.enabled = enabled
+        # Optional disk backing. Anything with put(ip, entry) and a load() will
+        # do; the viewer passes one that writes to its own database.
+        self.store = store
         self.cache: dict[str, _Entry] = {}
         self.pending: dict[str, asyncio.Task[None]] = {}
         self.sem = asyncio.Semaphore(MAX_CONCURRENT)
+
+    def restore(self, rows: Any) -> int:
+        """Put the previous run's answers back.
+
+        A restart used to throw the cache away and go looking for every address
+        again, which is the flicker the page shows while it refills. The rows
+        carry the time they were asked, so missing() still applies the TTLs: an
+        answer older than the success TTL is looked up again, as it should be.
+        A row that does not parse is skipped rather than fatal.
+        """
+        count = 0
+        for row in rows or []:
+            try:
+                self.cache[str(row["ip"])] = _Entry(
+                    at=float(row["at"]),
+                    ok=bool(row["ok"]),
+                    asn=row.get("asn"),
+                    prefix=row.get("prefix"),
+                    country=row.get("country"),
+                    registry=row.get("registry"),
+                    as_name=row.get("as_name"),
+                    ptr=row.get("ptr"),
+                )
+                count += 1
+            except Exception:  # pragma: no cover - a bad row must not stop startup
+                continue
+        return count
 
     def get(self, ip: str) -> dict[str, Any] | None:
         entry = self.cache.get(ip)
@@ -135,7 +165,7 @@ class Enricher:
                 ptr = ptr[0] if ptr and ptr[0] else None
             except Exception:
                 ptr = None
-            self.cache[ip] = _Entry(
+            entry = _Entry(
                 at=time.time(),
                 ok=bool(asn or ptr),
                 asn=asn,
@@ -145,6 +175,14 @@ class Enricher:
                 as_name=as_name,
                 ptr=ptr,
             )
+            self.cache[ip] = entry
+            if self.store is not None:
+                # A failed write is not worth failing a lookup over. The cache
+                # still works; it just will not outlive the next restart.
+                try:
+                    self.store.put(ip, entry)
+                except Exception:
+                    pass
             if len(self.cache) > MAX_CACHE:
                 for key, _ in sorted(self.cache.items(), key=lambda item: item[1].at)[: MAX_CACHE // 4]:
                     self.cache.pop(key, None)
