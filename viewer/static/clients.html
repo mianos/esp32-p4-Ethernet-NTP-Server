@@ -350,7 +350,7 @@ function renderQueries(payload) {
   const host = $('queries-chart');
   const buckets = payload.buckets || [];
   if (!buckets.length) {
-    emptyChart(host, 'No history yet — the viewer writes a client sample every few seconds. Check back shortly.');
+    emptyChart(host, 'No history yet.');
     return;
   }
   const W = 1000, H = 190, plot = { x: 46, y: 10, w: 942, h: 142 };
@@ -625,7 +625,7 @@ function renderLive(payload) {
     : `${shown} of ${total} rows · ${fmt(live.active)} active${idleRows ? ` · ${fmt(idleRows)} idle faded` : ''}${live.stale ? ' · stale' : ''}`;
   if (!live.available) {
     const tr = document.createElement('tr');
-    const tdEl = td('Live table unavailable until the board publishes /clients.');
+    const tdEl = td('No /clients table from the board.');
     tdEl.colSpan = 10; tdEl.className = 'empty'; tr.appendChild(tdEl); tbody.appendChild(tr);
     return;
   }
@@ -792,7 +792,7 @@ function renderBad(payload) {
     ? `${fmt(rows.length)} rows · ${duration(payload.span_s)} window · worst first`
     : `${fmt(rows.length)} rows`;
   if (!rows.length) {
-    badEmpty(`Nothing crossed the thresholds in this window. Thresholds are in the params CTE of bad_actors.sql.`);
+    badEmpty('Nothing crossed the thresholds in this window.');
     return;
   }
   const tbody = $('badactors');
@@ -867,10 +867,7 @@ async function loadCounters() {
     const hours = duration(body.span_s || BADSPAN);
     if (body.clean) {
       $('counternote').textContent = `board totals and recorded traffic agree · ${hours}`;
-      $('counterdetail').textContent =
-        `${fmt(body.windows)} 15-minute windows checked. A reset is a lifetime counter that went `
-        + `backwards. A stall is one that crawled while its own sources were busy. Neither is `
-        + `evidence about the clock; both mean one of these two numbers cannot be trusted.`;
+      $('counterdetail').textContent = '';
       return;
     }
     const resets = body.resets || [];
