@@ -203,6 +203,10 @@
       <h2 style="margin-top:10px">Counters that should stay still
         <span class="muted" id="faultnote"></span></h2>
       <div class="strip" id="faultstrip"></div>
+      <h2 style="margin-top:10px">Counters that move, and how fast
+        <span class="muted" id="movernote"></span></h2>
+      <div class="strip" id="movestrip"></div>
+      <div class="foot" id="movesnote">—</div>
     </div>
 
     <div class="panel">
@@ -593,7 +597,10 @@ function render(body) {
   if (!haveData) {
     fill('healthstrip', []);
     fill('faultstrip', []);
+    fill('movestrip', []);
     $('faultnote').textContent = '';
+    $('movernote').textContent = '';
+    $('movesnote').textContent = '—';
     fill('tiestrip', []);
     fill('sigstrip', []);
     fill('rxstrip', []);
@@ -641,20 +648,38 @@ function render(body) {
     cell('Version', body.device.version || '—'),
   ]);
 
-  /* Everything the firmware counts that is supposed to stay at zero. The list
-   * comes from the server, so a counter added there appears here without a
-   * change to this page. The total alone is ambiguous -- one at boot and one a
-   * second both read "1" -- so the window's movement is what decides the colour
-   * and the total stays beside it for context. */
-  const faults = body.faults || { items: [] };
+  /* Two groups, because they answer different questions. The first is machinery
+   * that has no reason to fire, so any count at all is red and the total is the
+   * whole story. The second fires in normal service, so it is judged on its rate
+   * against a limit the server supplies, and the total is only context. */
+  const faults = body.faults || { still: [], moves: [] };
   $('faultnote').textContent = faults.window_s
     ? `movement over the last ${duration(faults.window_s)}`
     : 'no window yet';
-  fill('faultstrip', (faults.items || []).map((item) => {
+  fill('faultstrip', (faults.still || []).map((item) => {
     const moved = body.recent?.[item.key] || 0;
     return cell(item.name, windowed(body, item.key, item.total),
-      moved ? (item.key === 'tx_corrected' ? 'warn' : 'bad') : 'good');
+      (item.total || moved) ? 'bad' : 'good');
   }));
+
+  const moves = faults.moves || [];
+  $('movernote').textContent = `rate since boot, over ${duration(faults.uptime_s)} of uptime`;
+  fill('movestrip', moves.map((item) => {
+    const rate = item.rate;
+    const cls = rate == null ? '' : item.limit && rate > item.limit ? 'bad'
+      : item.limit && rate > item.limit / 2 ? 'warn' : 'good';
+    return cell(item.name, rate == null ? fmt(item.total) : `${rate} ${item.rate_brief}`, cls);
+  }));
+  const lines = moves.map((item) => {
+    const rate = item.rate == null ? 'no rate yet' : `${item.rate} ${item.rate_unit}`;
+    const parts = item.parts
+      ? ` = ${Object.entries(item.parts).map(([k, v]) => `${v} ${k}`).join(' + ')}`
+      : '';
+    const limit = item.limit ? `, limit ${item.limit}` : '';
+    return `${item.name}: ${item.total} (${rate}${parts}${limit}) — ${item.why}`;
+  });
+  if (faults.reset_reason) lines.push(`Last reset: ${faults.reset_reason}`);
+  $('movesnote').textContent = lines.length ? `${lines.join('. ')}.` : '—';
 
   const stab = body.stability || {};
   fill('tiestrip', [

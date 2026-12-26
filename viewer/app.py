@@ -1605,6 +1605,64 @@ def build_client_usage(span: int) -> dict[str, Any]:
     }
 
 
+# Names for the firmware's rate-reset reasons, so the page can say "gap" instead
+# of "2". The firmware numbers them in gps_time.h and nothing else names them.
+RESET_REASONS = {
+    1: "three edges refused in a row",
+    2: "no edge for more than 3 s",
+    3: "the reference jumped",
+    4: "the system clock was stepped",
+}
+
+# Rate limits for the moving counters, per the unit each is quoted in. These are
+# deliberately loose. The point is not to catch a bad day but to catch a board
+# that has changed character, so the thresholds sit an order of magnitude above
+# what a healthy box produces and a genuine change trips them loudly.
+MOVING_LIMITS = {
+    "per million edges": 2000.0,
+    "per hour": 2.0,
+    "per 10k requests": 500.0,
+}
+
+
+def _reset_reason(code: int | None) -> str | None:
+    """The firmware's last rate-reset reason, in words."""
+    if not code:
+        return None
+    return RESET_REASONS.get(int(code), f"unknown ({code})")
+
+
+def _moving(key: str, name: str, total: Any, base: float, why: str,
+            *, per_hour: bool = False, per_10k: bool = False,
+            parts: dict[str, int] | None = None) -> dict[str, Any]:
+    """One counter that is expected to move, with its rate and its limit.
+
+    `base` is the denominator the counter is measured against: seconds of uptime
+    for the servo counters, PPS edges for the receiver ones, requests or replies
+    for the NTP ones. A counter with no denominator yet reports no rate, which
+    the page draws as unknown rather than as zero.
+    """
+    got = integer(total) or 0
+    if per_hour:
+        unit, brief, step = "per hour", "per h", 3600.0
+    elif per_10k:
+        unit, brief, step = "per 10k requests", "per 10k", 1e4
+    else:
+        unit, brief, step = "per million edges", "per M edges", 1e6
+    rate = round(got * step / base, 2) if base else None
+    return {
+        "key": key,
+        "name": name,
+        "total": got,
+        "why": why,
+        "rate": rate,
+        "rate_unit": unit,
+        "rate_brief": brief,
+        "limit": MOVING_LIMITS.get(unit),
+        "parts": parts,
+    }
+
+
 def build(poller: Poller) -> dict[str, Any]:
     # `have_data` is "there is something to draw"; `ok` is "the box answered just
     # now". They differ while a poll is failing: the numbers are then real but
@@ -1634,6 +1692,12 @@ def build(poller: Poller) -> dict[str, Any]:
 
     healthy = poller.error is None
     recent = poller.recent_activity()
+    # Denominators for the moving counters below. All three come from the box,
+    # so the rates stay correct across a viewer restart.
+    uptime = num(health.get("uptime")) or 0.0
+    edges = integer(health.get("gps_pps_count")) or 0
+    requests = integer(health.get("ntp_requests")) or 0
+    answered = integer(health.get("ntp_answered")) or 0
     state, headline, notes = verdict(poller.doc, healthy, recent)
     if poller.error is not None:
         # While the box is unreachable the per-field notes are read off old data
@@ -1653,6 +1717,71 @@ def build(poller: Poller) -> dict[str, Any]:
     elapsed_s = num(info.get("svin_dur_s"))
     limit_mm = num(info.get("svin_limit_mm"))
     acc_mm = num(info.get("svin_acc_mm"))
+
+    # Two lists, because "meant to stay still" and "meant to move" are
+    # different claims and one panel for both over-promises. The first group
+    # is machinery that has no reason to fire, so any count is a fault and
+    # the total is the whole story. The second group fires in normal service:
+    # a public stratum-1 server is probed by scanners, and the receiver
+    # skips the odd edge. For those the bare total cannot say whether 123 is
+    # a Tuesday or a crisis, so each carries a rate against the denominator
+    # the box already reports, plus a limit the page colours against.
+    faults = {
+        "window_s": recent.get("window_s"),
+        "uptime_s": num(health.get("uptime")),
+        "edges": integer(health.get("gps_pps_count")),
+        "requests": integer(health.get("ntp_requests")),
+        "answered": integer(health.get("ntp_answered")),
+        "still": [
+            {"key": "crc", "name": "bad frames", "total": integer(health.get("gps_dropped_crc"))},
+            {"key": None, "name": "short frames", "total": integer(health.get("gps_dropped_len"))},
+            {"key": "rescans", "name": "line rescans", "total": integer(health.get("gps_rescans"))},
+            {"key": "recoveries", "name": "stream recoveries",
+             "total": integer(health.get("gps_stream_recoveries"))},
+            {"key": "anchor_stale", "name": "stale edges",
+             "total": integer(health.get("gps_anchor_stale"))},
+            {"key": "spikes", "name": "edge spikes", "total": integer(info.get("edge_spikes"))},
+            {"key": "clamps", "name": "rate clamps", "total": integer(info.get("servo_clamps"))},
+            {"key": "io_errors", "name": "wire errors",
+             "total": sum(integer(info.get(name)) or 0 for name in
+                          ("io_parity", "io_framing", "io_overrun", "tbuf_errors"))},
+            {"key": "fast_drops", "name": "fast-path drops",
+             "total": integer(health.get("ntp_fast_drops"))},
+            {"key": "tx_missing", "name": "missing stamps",
+             "total": integer(health.get("hw_tx_missing"))},
+        ],
+        "moves": [
+            _moving("anchor_dup", "duplicate edges", health.get("gps_anchor_dup_edge"),
+                    edges, "an edge the receiver reported twice"),
+            _moving("anchor_untrusted", "untrusted edges", health.get("gps_anchor_untrusted"),
+                    edges, "an edge that failed the rate, spacing or second gate"),
+            _moving("rate_resets", "rate fit resets", health.get("gps_rate_resets"),
+                    uptime, "the rate window refitted after a gap, a step or a refusal",
+                    per_hour=True),
+            _moving("steps", "servo steps", info.get("servo_steps"), uptime,
+                    "CLOCK_REALTIME stepped rather than slewed", per_hour=True),
+            _moving("dropped", "NTP dropped", health.get("ntp_dropped"), requests,
+                    "malformed, rate-limited or queue-full requests", per_10k=True,
+                    parts={
+                        "malformed": integer(health.get("ntp_malformed")) or 0,
+                        "rate limited": integer(health.get("ntp_limited")) or 0,
+                        "queue": integer(health.get("ntp_fast_drops")) or 0,
+                    }),
+            _moving("tx_corrected", "stamps corrected", health.get("ntp_tx_corrected"),
+                    answered, "replies that took the software transmit lag", per_10k=True),
+        ],
+        "reset_reason": _reset_reason(integer(health.get("gps_rate_reset_reason"))),
+    }
+
+    # A moving counter over its limit earns a line in the verdict, because the
+    # strip below is easy to walk past and a rate is not obvious from a total.
+    # The still counters need no test here, since any count in them already
+    # raises a note of its own.
+    for item in faults["moves"]:
+        rate, limit = item["rate"], item["limit"]
+        if rate is not None and limit and rate > limit:
+            notes.append(f"{item['name']} {rate:g} {item['rate_unit']}, past the {limit:g} "
+                         f"limit ({item['total']} since boot)")
 
     return {
         "ok": poller.error is None,
@@ -1873,42 +2002,7 @@ def build(poller: Poller) -> dict[str, Any]:
             "tx_corrected": integer(health.get("ntp_tx_corrected")),
             "bound_us": num(health.get("ntp_serve_bound_us")),
         },
-        # The counters that are meant to stay still, in one list, each with the
-        # window's movement available beside its total. The page draws this
-        # without knowing what any of them mean, which is the point: a counter
-        # added to the firmware becomes visible here without a change to the
-        # page, and one that moves is worth a note in the verdict above.
-        "faults": {
-            "window_s": recent.get("window_s"),
-            "items": [
-                {"key": "crc", "name": "bad frames", "total": integer(health.get("gps_dropped_crc"))},
-                {"key": None, "name": "short frames", "total": integer(health.get("gps_dropped_len"))},
-                {"key": "rescans", "name": "line rescans", "total": integer(health.get("gps_rescans"))},
-                {"key": "recoveries", "name": "stream recoveries",
-                 "total": integer(health.get("gps_stream_recoveries"))},
-                {"key": "anchor_dup", "name": "duplicate edges",
-                 "total": integer(health.get("gps_anchor_dup_edge"))},
-                {"key": "anchor_stale", "name": "stale edges",
-                 "total": integer(health.get("gps_anchor_stale"))},
-                {"key": "anchor_untrusted", "name": "untrusted edges",
-                 "total": integer(health.get("gps_anchor_untrusted"))},
-                {"key": "rate_resets", "name": "rate fit resets",
-                 "total": integer(health.get("gps_rate_resets"))},
-                {"key": "spikes", "name": "edge spikes", "total": integer(info.get("edge_spikes"))},
-                {"key": "clamps", "name": "rate clamps", "total": integer(info.get("servo_clamps"))},
-                {"key": "steps", "name": "servo steps", "total": integer(info.get("servo_steps"))},
-                {"key": "io_errors", "name": "wire errors",
-                 "total": sum(integer(info.get(name)) or 0 for name in
-                              ("io_parity", "io_framing", "io_overrun", "tbuf_errors"))},
-                {"key": "fast_drops", "name": "fast-path drops",
-                 "total": integer(health.get("ntp_fast_drops"))},
-                {"key": "dropped", "name": "NTP dropped", "total": integer(health.get("ntp_dropped"))},
-                {"key": "tx_missing", "name": "missing stamps",
-                 "total": integer(health.get("hw_tx_missing"))},
-                {"key": "tx_corrected", "name": "stamps corrected",
-                 "total": integer(health.get("ntp_tx_corrected"))},
-            ],
-        },
+        "faults": faults,
     }
 
 

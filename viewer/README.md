@@ -217,16 +217,35 @@ cheap and does not make an answer permanent. `ENRICH_KEEP` bounds the table.
 
 ## Counters that should stay still
 
-The Health panel carries a second strip of the counters that are meant to sit
-at zero: dropped frames, stream recoveries, edges the anchor path rejected,
-rate-fit resets, wire errors, fast-path drops and the stamp corrections. Each
-cell shows the total and the movement over the window, and the movement decides
-the colour, because one event at boot and one a second both read "1".
+The Health panel carries two strips of counters, because they answer different
+questions and one strip for both over-promises.
 
-The list comes from the server, so a counter added there appears without a
-change to the page. The same movements also raise notes in the verdict, and
-those are windowed for the same reason: a transient stops being an accusation
-once it stops happening.
+The first is machinery that has no reason to fire: bad frames, short frames,
+line rescans, stream recoveries, stale edges, edge spikes, rate clamps, wire
+errors, fast-path drops and missing stamps. Any count in that group is a fault,
+so the cell is red on a nonzero total and the movement over the window is shown
+beside it for context.
+
+The second group moves in normal service, and a bare total cannot say whether
+123 is a Tuesday or a crisis. Each of those is quoted as a rate against a
+denominator the board already reports, with the total kept underneath: refused
+edges per million PPS edges, rate-fit resets and servo steps per hour of
+uptime, NTP drops and stamp corrections per ten thousand requests. `MOVING_LIMITS`
+sets where each turns amber and then red, deliberately an order of magnitude
+above what a healthy box produces, so the test catches a board that has changed
+character rather than a bad afternoon. The NTP drop cell also breaks itself
+down, because that total is malformed plus rate-limited plus queue-full and a
+public stratum-1 server is probed all day.
+
+Both lists come from the server, so a counter added there appears without a
+change to the page. A moving counter past its limit also raises a note in the
+verdict, and the windowed movements do the same, because a transient stops being
+an accusation once it stops happening.
+
+Two of the second group have moved in lockstep since boot, duplicate edges and
+untrusted edges both at 123. The firmware counts them on different early-return
+paths and nothing requires them to agree, so they are worth watching rather than
+explaining away.
 
 ## Counter watch
 
