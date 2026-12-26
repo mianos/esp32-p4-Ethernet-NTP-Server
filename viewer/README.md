@@ -231,13 +231,14 @@ goes red on any count. The heading names the nonzero ones, and says "all zero"
 when there are none.
 
 `Rates` holds the counters that move in normal service. A total cannot say
-whether 123 is a Tuesday or a crisis, so each is drawn as a rate against a
-denominator the board already reports: refused edges per million PPS edges,
-servo events per hour, NTP drops and stamp corrections per ten thousand
-requests. `MOVING_LIMITS` sets where each turns amber and then red, an order of
-magnitude above what a healthy box produces, so the test catches a board that
-has changed character rather than a bad afternoon. Totals, breakdowns and a
-one-line reason sit in the cell's tooltip rather than in prose under the strip.
+whether 123 is a Tuesday or a crisis, so each is drawn as a rate. Servo events
+and missing pulses run per hour; NTP drops and stamp corrections per ten
+thousand requests. `MOVING_LIMITS` sets where each turns amber and then red.
+The limits sit an order of magnitude above what a healthy box produces, so they
+catch a changed board rather than a bad afternoon. `MISSING_PPS_LIMIT` overrides
+it for the one counter whose normal rate is known to be a few an hour. Totals,
+breakdowns and a one-line reason sit in the cell's tooltip rather than in prose
+under the strip.
 
 Those rates run from a baseline, not from power-on. The firmware counts from
 boot, and a boot leaves residue in them. The receiver asserts a valid time
@@ -253,9 +254,14 @@ Both lists come from the server, so a counter added there appears without a
 change to the page. A moving counter past its limit also raises a note in the
 verdict.
 
-Duplicate edges and untrusted edges have moved in lockstep since boot. The
-firmware counts them on different early-return paths and nothing requires them
-to agree, so that is worth watching rather than explaining away.
+`Missing pulses` is the shortfall, `uptime` less `gps_pps_count`, not a counter
+of its own. It replaces the firmware's duplicate-edge and untrusted-edge
+counters, which are one event seen twice. A pulse that never arrives leaves that
+second's frame with no edge to pair with. The firmware calls that a duplicate
+edge. The next second's edge then lands two seconds after the last one, outside
+the 900 to 1100 ms gate, and is counted as untrusted. Both
+counters therefore move together, and neither is a count of extra signals. A per-million rate on an event that
+happens a few times an hour reads as several hundred. This one is per hour.
 
 ## Counter watch
 

@@ -1685,10 +1685,15 @@ RESET_REASONS = {
 # that has changed character, so the thresholds sit an order of magnitude above
 # what a healthy box produces and a genuine change trips them loudly.
 MOVING_LIMITS = {
-    "per million edges": 2000.0,
     "per hour": 2.0,
     "per 10k requests": 500.0,
 }
+
+# A missing pulse is not a per-million event: this box produces three or four
+# an hour, which reads as a few thousand per million and tells the reader
+# nothing. Counted per hour with its own limit, three an hour is a Tuesday and
+# thirty is a fault.
+MISSING_PPS_LIMIT = 12.0
 
 
 def counter_snapshot(health: dict[str, Any], info: dict[str, Any]) -> dict[str, int]:
@@ -1698,16 +1703,14 @@ def counter_snapshot(health: dict[str, Any], info: dict[str, Any]) -> dict[str, 
     rate without asking the board what it counted.
     """
     return {
-        "anchor_dup": integer(health.get("gps_anchor_dup_edge")) or 0,
-        "anchor_untrusted": integer(health.get("gps_anchor_untrusted")) or 0,
         "rate_resets": integer(health.get("gps_rate_resets")) or 0,
         "steps": integer(info.get("servo_steps")) or 0,
         "dropped": integer(health.get("ntp_dropped")) or 0,
         "tx_corrected": integer(health.get("ntp_tx_corrected")) or 0,
+        # The two the missing-pulse count is derived from, since it is not a
+        # counter of its own.
         "pps": integer(health.get("gps_pps_count")) or 0,
         "uptime_s": int(num(health.get("uptime")) or 0),
-        "requests": integer(health.get("ntp_requests")) or 0,
-        "answered": integer(health.get("ntp_answered")) or 0,
     }
 
 
@@ -1721,7 +1724,8 @@ def _reset_reason(code: int | None) -> str | None:
 def _moving(key: str, name: str, total: Any, base: float, why: str,
             *, per_hour: bool = False, per_10k: bool = False,
             parts: dict[str, int] | None = None, since: int | None = None,
-            window_s: float | None = None, settled: bool = True) -> dict[str, Any]:
+            window_s: float | None = None, settled: bool = True,
+            limit: float | None = None) -> dict[str, Any]:
     """One counter that is expected to move, with its rate and its limit.
 
     `base` is the lifetime denominator: seconds of uptime for the servo
@@ -1759,7 +1763,7 @@ def _moving(key: str, name: str, total: Any, base: float, why: str,
         "boot_rate": boot_rate,
         "rate_unit": unit,
         "rate_suffix": suffix,
-        "limit": MOVING_LIMITS.get(unit),
+        "limit": MOVING_LIMITS.get(unit) if limit is None else limit,
         "parts": parts,
     }
 
@@ -1809,6 +1813,12 @@ def build(poller: Poller) -> dict[str, Any]:
         window_s = uptime - base[0]
         snap = base[1]
     settled = window_s is not None
+    # Pulses the board is short of. pps_count starts when the first pulse
+    # arrives and uptime starts at boot, so the shortfall also carries the
+    # seconds before the receiver's first pulse -- a few, on a warm start.
+    short_now = max(0, int(uptime) - edges)
+    short_base = None if snap is None else max(
+        0, int(snap.get("uptime_s") or 0) - int(snap.get("pps") or 0))
 
     def since_of(key: str) -> int | None:
         """The counter as it stood at the baseline, or None if there is none."""
@@ -1870,12 +1880,21 @@ def build(poller: Poller) -> dict[str, Any]:
              "total": integer(health.get("hw_tx_missing"))},
         ],
         "moves": [
-            _moving("anchor_dup", "duplicate edges", health.get("gps_anchor_dup_edge"),
-                    edges, "edge reported twice", since=since_of("anchor_dup"),
-                    window_s=window_s, settled=settled),
-            _moving("anchor_untrusted", "untrusted edges", health.get("gps_anchor_untrusted"),
-                    edges, "edge failed the rate, spacing or second gate",
-                    since=since_of("anchor_untrusted"), window_s=window_s, settled=settled),
+            # One event, not two. A pulse that never arrives costs the frame of
+            # that second its only edge to pair with, and then the next second's
+            # edge lands about two seconds after the one before it and fails the
+            # spacing gate. The firmware counts both, under names that read like
+            # extra signals, so the panel shows the physical fact instead: how
+            # many pulses the board is short of. The two counters go in the
+            # tooltip as the pair they are.
+            _moving("missing_pps", "missing pulses", short_now, uptime,
+                    "no pulse for that second; the next edge is refused too",
+                    per_hour=True, since=short_base, window_s=window_s,
+                    settled=settled, limit=MISSING_PPS_LIMIT,
+                    parts={
+                        "frames with no pulse": integer(health.get("gps_anchor_dup_edge")) or 0,
+                        "edges refused after": integer(health.get("gps_anchor_untrusted")) or 0,
+                    }),
             _moving("rate_resets", "rate fit resets", health.get("gps_rate_resets"),
                     uptime, "rate window refitted",
                     per_hour=True, since=since_of("rate_resets"),
