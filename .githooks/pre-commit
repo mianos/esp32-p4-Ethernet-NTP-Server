@@ -1,0 +1,16 @@
+#!/bin/sh
+# The gates in docs/style.md. Enable with:
+#     git config core.hooksPath .githooks
+set -e
+cd "$(git rev-parse --show-toplevel)"
+PY="${PYTHON:-python3}"
+"$PY" tools/doc_check.py --strict >/dev/null || {
+    echo "doc_check: prose over the limit, see docs/style.md" >&2
+    "$PY" tools/doc_check.py
+    exit 1
+}
+"$PY" tools/ui_check.py --strict >/dev/null || {
+    echo "ui_check: page strings over the limit, see docs/style.md" >&2
+    "$PY" tools/ui_check.py
+    exit 1
+}

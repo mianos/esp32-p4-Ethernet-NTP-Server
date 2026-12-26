@@ -41,6 +41,35 @@ It reads `README.md` and `docs/*.md`. Code fences and table rows are skipped,
 and each list item and heading counts as its own unit. It reports long
 sentences, long paragraphs, em-dashes and semicolons.
 
+## The page
+
+The strings a user reads are held tighter than the docs. A cell on a strip is a
+label, and a note is one line. `tools/ui_check.py` reads the text
+nodes in `viewer/static/*.html`, and the literals `viewer/app.py` hands to the
+page. It applies:
+
+| Rule | Limit | Why |
+|---|---|---|
+| Sentence | 12 words | A label, not a paragraph. The page passes at 10 today. |
+| Sentences per string | 2 | A note reports, it does not explain. |
+| Characters per string | 90 | The rule that catches a quiet paragraph. |
+| Em-dashes, semicolons | none | The house rule above. |
+| Filler | banned | "note that", "essentially", "in other words", "etc.". |
+
+```console
+$ ./tools/ui_check.py            # report per file
+$ ./tools/ui_check.py --strict   # exit 1 if anything is over a limit
+```
+
+Only prose is read. A string counts as prose when it has four words or more and
+is mostly letters, which leaves out CSS classes, SQL and `no-store`. In
+`app.py` only the literals bound for the page are read, so docstrings are not
+policed.
+
+The character limit is the one that earns its place. A note that explains what
+a counter means rather than reporting it is still three short sentences, and
+each of them passes a word count.
+
 ## Rules that need a reader, not a script
 
 1. **Write the sentence you mean.** The failure this repo kept producing was a
@@ -97,7 +126,9 @@ In this order. Skip a section rather than invent content for it.
 
 ## Before committing a doc change
 
-- `./tools/doc_check.py` and fix what it reports.
+- `./tools/doc_check.py` for the docs and `./tools/ui_check.py` for the page,
+  both with `--strict`. `git config core.hooksPath .githooks` runs them on
+  every commit.
 - Read it out loud. If a sentence has no place to pause, split it.
 - Search for `—`, `;`, `carries`, `gives`, `is what`, `which is what`. Each is
   either removable or a sign the sentence is doing two jobs.

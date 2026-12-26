@@ -1390,6 +1390,19 @@ trusted as far as the image verifies, and no further.
 `"ota": false` at `GET /firmware` means the flashed partition table has no
 second slot. `POST /firmware` then answers `500` and updating needs the cable.
 
+## Style gates
+
+Two scripts hold the prose in this repo to the rules in `docs/style.md`.
+`tools/doc_check.py` reads the docs. `tools/ui_check.py` reads the strings the
+pages show, at tighter limits, because a cell is a label and a note is one line.
+Both take `--strict` and exit 1 when anything is over a limit.
+
+```console
+$ ./tools/doc_check.py --strict
+$ ./tools/ui_check.py --strict
+$ git config core.hooksPath .githooks   # run both on every commit
+```
+
 ## Viewer
 
 `viewer/` is a local page for the box: sky plot, receiver health, signal, and

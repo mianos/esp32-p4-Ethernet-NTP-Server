@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>esp32p4-ntp — client usage</title>
+<title>esp32p4-ntp · client usage</title>
 <style>
   :root {
     --bg: #0c1014;
@@ -810,7 +810,7 @@ function renderBad(payload) {
     tr.appendChild(ptr);
     tr.appendChild(td(fmt(row.queries), 'num'));
     const qpm = td(fmt(row.qpm, 2), 'num');
-    qpm.title = `queries per minute over the window · peak ${fmt(row.peak_bin)} in one bin · ${fmt(row.bins)} bins`;
+    qpm.title = `queries per minute · peak ${fmt(row.peak_bin)} in one bin · ${fmt(row.bins)} bins`;
     tr.appendChild(qpm);
     const iv = td(row.interval_s == null ? '—' : duration(row.interval_s), 'num');
     iv.title = 'interval the observed rate implies';
