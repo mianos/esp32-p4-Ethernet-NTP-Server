@@ -189,6 +189,7 @@
     <div class="panel">
       <h2>Long term <span class="muted" id="longnote"></span></h2>
       <div class="strip" id="longspans" style="margin-bottom:8px"></div>
+      <div class="strip" id="longboots" style="margin-bottom:8px"></div>
       <div id="longoff" class="longchart"></div>
       <div id="longrate" class="longchart" style="margin-top:8px"></div>
       <div id="longphase" class="longchart" style="margin-top:8px"></div>
@@ -823,6 +824,9 @@ function render(body) {
  * over its 300 s fit and this page drew it; the host has the rows and can
  * compute any averaging time now, so the firmware copy is gone. */
 let longSpan = 300;
+/* null is every boot in the span. A number is one clock, and the picker is only
+ * offered when the span reaches back through more than one. */
+let longBoot = null;
 
 /* 1, 2 or 5 times a decade, at or above span/target. The set is chosen so a step
  * is always a number somebody would name, and so the digit count below is exact
@@ -998,14 +1002,47 @@ function longAdev(host, deviation) {
   host.appendChild(svg);
 }
 
+/* The board's boot counter. Pooling boots into one window is a fair answer over
+ * one stretch of log, but only if the reader can see how many clocks it covers,
+ * so the picker names them; the deviation breaks its runs at each boundary
+ * either way, since the seconds either side of a reboot are not the frequency
+ * difference of any oscillator. */
+function buildBoots(payload) {
+  const host = $('longboots');
+  host.replaceChildren();
+  const boots = (payload.boots || []).filter((b) => b.boot != null && b.rows > 0);
+  if (boots.length < 2) { host.style.display = 'none'; return; }
+  host.style.display = '';
+  const note = document.createElement('span');
+  note.className = 'muted';
+  note.textContent = `${boots.length} boots in this span:`;
+  host.appendChild(note);
+  const add = (value, text) => {
+    const button = document.createElement('button');
+    button.textContent = text;
+    button.className = longBoot === value ? 'on' : '';
+    button.addEventListener('click', () => { longBoot = value; renderLong(); });
+    host.appendChild(button);
+  };
+  add(null, 'all');
+  for (const b of boots) add(b.boot, `#${b.boot} · ${b.rows.toLocaleString()}`);
+}
+
 async function renderLong() {
   let payload;
   try {
-    const response = await fetch(`/api/long?span=${longSpan}`);
+    const response = await fetch(`/api/long?span=${longSpan}`
+      + (longBoot == null ? '' : `&boot=${longBoot}`));
     payload = await response.json();
   } catch { return; }
-  const label = { 300: '5 min', 3600: '1 h', 21600: '6 h', 86400: '24 h', 604800: '7 d' }[longSpan] || `${longSpan} s`;
-  $('longnote').textContent = `last ${label}, ${payload.rows ?? 0} samples`;
+  const label = { 300: '5 min', 3600: '1 h', 21600: '6 h', 86400: '24 h',
+    604800: '7 d', 2592000: '30 d' }[longSpan] || `${longSpan} s`;
+  const boots = (payload.boots || []).filter((b) => b.boot != null && b.rows > 0);
+  const which = longBoot == null ? '' : `, boot ${longBoot}`;
+  const split = longBoot == null && boots.length > 1
+    ? ` · ${boots.length} boots, deviation split at each` : '';
+  $('longnote').textContent = `last ${label}${which}, ${payload.rows ?? 0} samples${split}`;
+  buildBoots(payload);
   longChart($('longoff'), payload.series || [], 'off', 'us', 'offset');
   longChart($('longrate'), payload.series || [], 'rate', 'ppm', 'servo rate');
   longChart($('longphase'), payload.series || [], 'phase', 'ns', 'PHC phase');
@@ -1015,7 +1052,8 @@ async function renderLong() {
 function buildSpans() {
   const host = $('longspans');
   host.replaceChildren();
-  for (const [span, label] of [[300, '5 min'], [3600, '1 h'], [21600, '6 h'], [86400, '24 h'], [604800, '7 d']]) {
+  for (const [span, label] of [[300, '5 min'], [3600, '1 h'], [21600, '6 h'], [86400, '24 h'],
+    [604800, '7 d'], [2592000, '30 d']]) {
     const button = document.createElement('button');
     button.textContent = label;
     button.className = span === longSpan ? 'on' : '';

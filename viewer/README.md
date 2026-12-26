@@ -187,6 +187,27 @@ The declared poll exponents are written into `client_usage` and `client_state`.
 They used to be live-only, so a restart lost them and history could not say
 which client asked for a fast poll.
 
+## Long-term window and boots
+
+The Long term panel reads `/api/long?span=N`. A span runs from 5 minutes to
+`RETENTION_D` days, and the buttons reach 30 days. The deviation comes from the raw
+rows, not from the buckets the chart draws.
+
+Every row in `samples` carries the board's boot counter. The deviation breaks its
+runs at each boot change, so no window spans two clocks. A reboot refits the servo
+rate and re-anchors the counter. The seconds either side of that boundary are
+therefore not the frequency difference of an oscillator, and pooling them charges
+the discontinuity to the crystal. On this log a pooled week read 243 ppb at one
+second where each boot alone read 2 ppb.
+
+`?boot=N` returns one clock, and `?span=` with no `boot` returns all of them. The
+`boots` list in the answer always covers the whole span, so the panel keeps
+offering the others after one is picked. `adev.py --by-boot` prints one table per
+boot and `--boot N` prints one.
+
+The chart bands stay pooled over the span. Only the deviation is split, because
+only the deviation subtracts one sample from another.
+
 ## Running as a service
 
 Where it serves a page for other people, run it from a checkout that keeps

@@ -1704,7 +1704,7 @@ def build(poller: Poller) -> dict[str, Any]:
 
 poller: Poller
 CLIENT = httpx.AsyncClient(timeout=8.0)
-LONG_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
+LONG_CACHE: dict[tuple[int, int | None], tuple[float, dict[str, Any]]] = {}
 
 
 @contextlib.asynccontextmanager
@@ -1778,7 +1778,7 @@ async def snapshot(request: Request) -> Response:
                     headers={"etag": poller.etag, "cache-control": "no-cache"})
 
 
-def build_long(span: int) -> dict[str, Any]:
+def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
     """Bucket the log and take an ADEV over it, for one span.
 
     Buckets carry min and max as well as the mean, because a decimator that
@@ -1788,18 +1788,37 @@ def build_long(span: int) -> dict[str, Any]:
 
     Device-sourced rows only. A gap row has no offset and is there to break the
     band rather than to be averaged into it.
+
+    Boot is the board's own boot counter, and it is carried through to the
+    deviation as a run boundary. A boot is a different clock -- the servo refits
+    its rate and the counter is re-anchored -- so the pair of seconds either side
+    of a boundary is not a frequency difference of any oscillator, and pooling it
+    with the others charges the discontinuity to the crystal. Pass boot to look
+    at one clock alone; the summary below always describes the whole span, so the
+    page can still offer the others.
     """
     since = int(time.time() - span)
     db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
-    rows = db.execute(
-        "SELECT epoch, offset_ns, rate_ppm, dispersion_ns, phc_phase_ns, tie_rms_ns"
-        " FROM samples WHERE kind = 0 AND epoch >= ? ORDER BY epoch", (since,)
-    ).fetchall()
+    # Over the whole span, not the filter: this is what the boot picker lists.
+    boots = [
+        {"boot": row[0], "rows": row[1], "first": row[2], "last": row[3]}
+        for row in db.execute(
+            "SELECT boot, COUNT(*), MIN(epoch), MAX(epoch) FROM samples"
+            " WHERE kind = 0 AND epoch >= ? AND boot IS NOT NULL"
+            " GROUP BY boot ORDER BY MIN(epoch)", (since,))
+    ]
+    sql = ("SELECT epoch, boot, offset_ns, rate_ppm, dispersion_ns, phc_phase_ns, tie_rms_ns"
+           " FROM samples WHERE kind = 0 AND epoch >= ?")
+    args: list[Any] = [since]
+    if boot is not None:
+        sql += " AND boot = ?"
+        args.append(boot)
+    rows = db.execute(sql + " ORDER BY epoch", args).fetchall()
     db.close()
 
     width = max(1, span // LONG_BUCKETS)
     buckets: dict[int, list[tuple[Any, ...]]] = {}
-    for epoch, offset, rate, disp, phase, tie in rows:
+    for epoch, row_boot, offset, rate, disp, phase, tie in rows:
         buckets.setdefault((epoch - since) // width, []).append(
             (epoch, offset / 1000.0, rate, disp, phase, tie))
 
@@ -1823,8 +1842,12 @@ def build_long(span: int) -> dict[str, Any]:
     # One tau per octave, out to an eighth of the span: past that there are too
     # few independent windows for the answer to mean anything.
     deviation = []
-    pairs = [(float(epoch), float(rate)) for epoch, _, rate, *_ in rows if rate is not None]
-    parts = analysis.runs(pairs)
+    kept = [(epoch, row_boot, rate) for epoch, row_boot, _, rate, *_ in rows
+            if rate is not None]
+    pairs = [(float(epoch), float(rate)) for epoch, _, rate in kept]
+    # Parallel to pairs: a change of boot ends the run here, so no window spans
+    # two clocks.
+    parts = analysis.runs(pairs, [row_boot for _, row_boot, _ in kept])
     tau0 = analysis.sample_interval(pairs)
     if parts and tau0 > 0:
         m = 1
@@ -1838,7 +1861,8 @@ def build_long(span: int) -> dict[str, Any]:
                                   "pairs": len(numbers)})
             m *= 2
 
-    return {"span": span, "series": series, "adev": deviation, "rows": len(rows)}
+    return {"span": span, "boot": boot, "series": series, "adev": deviation,
+            "rows": len(rows), "boots": boots, "runs": len(parts)}
 
 
 @app.get("/api/clients")
@@ -1904,14 +1928,17 @@ async def bad_actors(span: int = 86400, limit: int = 200) -> JSONResponse:
 
 
 @app.get("/api/long")
-async def long_window(span: int = 3600) -> JSONResponse:
+async def long_window(span: int = 3600, boot: int | None = None) -> JSONResponse:
     span = max(600, min(span, RETENTION_D * 86400))
-    cached = LONG_CACHE.get(span)
+    # A boot is part of the key: the same span over one clock and over several
+    # are different answers, and the second one is the one that used to be wrong.
+    key = (span, boot)
+    cached = LONG_CACHE.get(key)
     now = time.time()
     if cached is not None and now - cached[0] < LONG_CACHE_S:
         return JSONResponse(cached[1], headers={"cache-control": "max-age=10"})
-    payload = await asyncio.to_thread(build_long, span)
-    LONG_CACHE[span] = (now, payload)
+    payload = await asyncio.to_thread(build_long, span, boot)
+    LONG_CACHE[key] = (now, payload)
     return JSONResponse(payload, headers={"cache-control": "max-age=10"})
 
 
