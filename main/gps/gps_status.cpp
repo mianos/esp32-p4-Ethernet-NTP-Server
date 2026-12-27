@@ -128,6 +128,7 @@ void GpsTime::publishStatus()
     readEdge(edge);
     st.ppsCount   = edge.count;
     st.ppsPtpNs   = edge.ptpNs;
+    st.ppsSpacingDropped = m_ppsSpacingDropped.load(std::memory_order_relaxed);
     ex.ppsMonoUs  = edge.monoUs;
     ex.lastEdgeUs = edge.lastUs;
     /* 64-bit, written by another task: read until two reads agree. */
@@ -247,9 +248,9 @@ void GpsTime::publishStatus()
     st.edgeOutliers      = m_edgeOutliers;
     /* Why the rate window is or is not filling. */
     st.anchorCalls       = m_anchorCalls.load(std::memory_order_relaxed);
-    st.anchorDupEdge     = m_anchorDupEdge.load(std::memory_order_relaxed);
+    st.anchorNoPulse     = m_anchorNoPulse.load(std::memory_order_relaxed);
     st.anchorStale       = m_anchorStale.load(std::memory_order_relaxed);
-    st.anchorUntrusted   = m_anchorUntrusted.load(std::memory_order_relaxed);
+    st.anchorGapRefused  = m_anchorGapRefused.load(std::memory_order_relaxed);
     st.anchorPushed      = m_anchorPushed.load(std::memory_order_relaxed);
     st.rateResets        = m_rateResets.load(std::memory_order_relaxed);
     st.rateResetReason   = m_rateResetReason.load(std::memory_order_relaxed);
@@ -359,6 +360,7 @@ GpsTime::Status GpsTime::status() const
     readEdge(edge);
     st.ppsCount   = edge.count;
     st.ppsPtpNs   = edge.ptpNs;
+    st.ppsSpacingDropped = m_ppsSpacingDropped.load(std::memory_order_relaxed);
     ex.ppsMonoUs  = edge.monoUs;
     ex.lastEdgeUs = edge.lastUs;
 

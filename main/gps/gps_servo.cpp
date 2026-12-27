@@ -24,13 +24,13 @@ void GpsTime::anchor(time_t second)
         const uint32_t pushed = m_anchorPushed.load(std::memory_order_relaxed);
         if (pushed == m_anchorPushedAtCheck) {
             ESP_LOGW(TAG,
-                     "no rate sample in %u edges (%u of %u stale, %u dup, %u untrusted, "
+                     "no rate sample in %u edges (%u of %u stale, %u no-pulse, %u gap-refused, "
                      "%u window resets, last reason %u)",
                      static_cast<unsigned>(kAnchorReportCalls),
                      static_cast<unsigned>(m_anchorStale.load(std::memory_order_relaxed)),
                      static_cast<unsigned>(calls),
-                     static_cast<unsigned>(m_anchorDupEdge.load(std::memory_order_relaxed)),
-                     static_cast<unsigned>(m_anchorUntrusted.load(std::memory_order_relaxed)),
+                     static_cast<unsigned>(m_anchorNoPulse.load(std::memory_order_relaxed)),
+                     static_cast<unsigned>(m_anchorGapRefused.load(std::memory_order_relaxed)),
                      static_cast<unsigned>(m_rateResets.load(std::memory_order_relaxed)),
                      static_cast<unsigned>(m_rateResetReason.load(std::memory_order_relaxed)));
         }
@@ -69,7 +69,7 @@ void GpsTime::anchor(time_t second)
 
     /* No edge, or this edge is already anchored. */
     if (ppsCount == 0 || ppsCount == m_pairedCount) {
-        m_anchorDupEdge.fetch_add(1, std::memory_order_relaxed);
+        m_anchorNoPulse.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
@@ -190,7 +190,7 @@ void GpsTime::anchor(time_t second)
     portEXIT_CRITICAL(&m_mux);
 
     if (!trusted) {
-        m_anchorUntrusted.fetch_add(1, std::memory_order_relaxed);
+        m_anchorGapRefused.fetch_add(1, std::memory_order_relaxed);
         if (streak == kRejectStreakReacquire) {
             resetRateWindow(kResetReacquire);
             ESP_LOGW(TAG,

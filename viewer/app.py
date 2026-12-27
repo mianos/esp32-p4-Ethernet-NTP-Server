@@ -930,9 +930,9 @@ class Poller:
                 # fit being reset, the NTP fast ring dropping, and the serial
                 # errors. None of them is a reading on its own; a movement is.
                 "recoveries": num(health.get("gps_stream_recoveries")),
-                "anchor_dup": num(health.get("gps_anchor_dup_edge")),
+                "anchor_no_pulse": num(health.get("gps_anchor_no_pulse", health.get("gps_anchor_dup_edge"))),
                 "anchor_stale": num(health.get("gps_anchor_stale")),
-                "anchor_untrusted": num(health.get("gps_anchor_untrusted")),
+                "anchor_gap_refused": num(health.get("gps_anchor_gap_refused", health.get("gps_anchor_untrusted"))),
                 "rate_resets": num(health.get("gps_rate_resets")),
                 "fast_drops": num(health.get("ntp_fast_drops")),
                 "dropped": num(health.get("ntp_dropped")),
@@ -983,12 +983,12 @@ class Poller:
             return {"window_s": None, "crc": None, "spikes": None, "clamps": None,
                     "rescans": None, "io_rx": None, "io_tx": None, "skipped": None,
                     "ubx": None, "steps": None, "phc_steps": None, "tx_corrected": None,
-                    "tx_missing": None, "recoveries": None, "anchor_dup": None,
-                    "anchor_stale": None, "anchor_untrusted": None, "rate_resets": None,
+                    "tx_missing": None, "recoveries": None, "anchor_no_pulse": None,
+                    "anchor_stale": None, "anchor_gap_refused": None, "rate_resets": None,
                     "fast_drops": None, "dropped": None, "io_errors": None}
         keys = ("crc", "spikes", "clamps", "rescans", "io_rx", "io_tx", "skipped", "ubx",
                 "steps", "phc_steps", "tx_corrected", "tx_missing", "recoveries",
-                "anchor_dup", "anchor_stale", "anchor_untrusted", "rate_resets",
+                "anchor_no_pulse", "anchor_stale", "anchor_gap_refused", "rate_resets",
                 "fast_drops", "dropped", "io_errors")
         activity: dict[str, Any] = {"window_s": None}
         activity.update({k: None for k in keys})
@@ -1162,7 +1162,7 @@ def verdict(doc: dict[str, Any], healthy: bool, recent: dict[str, Any]) -> tuple
     # The counters that are meant to stay at zero. Reported as a movement, not a
     # total: a box that dropped one reply at boot should not stay accused.
     for key, label in (("recoveries", "receiver stream recoveries"),
-                       ("anchor_untrusted", "untrusted edges"),
+                       ("anchor_gap_refused", "edges refused after a gap"),
                        ("anchor_stale", "stale edges"),
                        ("rate_resets", "rate fit resets"),
                        ("fast_drops", "NTP fast-path drops"),
@@ -1950,9 +1950,9 @@ def build(poller: Poller) -> dict[str, Any]:
             "task_silent_s": num(health.get("gps_task_silent_s")),
             "anchor_calls": integer(health.get("gps_anchor_calls")),
             "anchor_pushed": integer(health.get("gps_anchor_pushed")),
-            "anchor_dup_edge": integer(health.get("gps_anchor_dup_edge")),
+            "anchor_no_pulse": integer(health.get("gps_anchor_no_pulse", health.get("gps_anchor_dup_edge"))),
             "anchor_stale": integer(health.get("gps_anchor_stale")),
-            "anchor_untrusted": integer(health.get("gps_anchor_untrusted")),
+            "anchor_gap_refused": integer(health.get("gps_anchor_gap_refused", health.get("gps_anchor_untrusted"))),
             "rate_resets": integer(health.get("gps_rate_resets")),
             "rate_reset_reason": integer(health.get("gps_rate_reset_reason")),
         },
@@ -2208,8 +2208,11 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
     the spikes the page exists to show. The ADEV comes from the raw rows, since
     downsampling first floors the short octaves, and a gap row breaks the band
     instead of joining it. A boot is a different clock, so boots travel on as
-    run boundaries and their two sides are not pooled.
+    run boundaries and their two sides are not pooled. The span is clamped to
+    the retention here as well as at the route, so a caller cannot ask for more
+    history than the log keeps.
     """
+    span = max(1, min(int(span), RETENTION_D * 86400))
     since = int(time.time() - span)
     db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     # Over the whole span, not the filter: this is what the boot picker lists.
@@ -2233,12 +2236,17 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
     if boot is not None:
         sql += " AND boot = ?"
         args.append(boot)
-    rows = db.execute(sql + " ORDER BY epoch", args).fetchall()
-    db.close()
-
+    # Stream the cursor: at retention scale this is most of the log, and the
+    # buckets only need each row once.
+    query = db.execute(sql + " ORDER BY epoch", args)
     width = max(1, span // LONG_BUCKETS)
     buckets: dict[int, list[tuple[Any, ...]]] = {}
-    for epoch, row_boot, offset, rate, disp, phase, tie, lag in rows:
+    kept: list[tuple[Any, ...]] = []
+    row_count = 0
+    for epoch, row_boot, offset, rate, disp, phase, tie, lag in query:
+        row_count += 1
+        if rate is not None:
+            kept.append((epoch, row_boot, rate))
         # plausible_ns again, because the sentinels are already in old rows and
         # the bound has to hold where the average is taken, not only where the
         # row was written.
@@ -2276,8 +2284,6 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
     # One tau per octave, out to an eighth of the span: past that there are too
     # few independent windows for the answer to mean anything.
     deviation = []
-    kept = [(epoch, row_boot, rate) for epoch, row_boot, _, rate, *_ in rows
-            if rate is not None]
     pairs = [(float(epoch), float(rate)) for epoch, _, rate in kept]
     # Parallel to pairs: a change of boot ends the run here, so no window spans
     # two clocks.
@@ -2295,8 +2301,9 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
                                   "pairs": len(numbers)})
             m *= 2
 
+    db.close()
     return {"span": span, "boot": boot, "series": series, "adev": deviation,
-            "rows": len(rows), "boots": boots, "runs": len(parts)}
+            "rows": row_count, "boots": boots, "runs": len(parts)}
 
 
 @app.get("/api/clients")

@@ -546,9 +546,9 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
     json.AddItem("gps_task_silent_s", static_cast<double>(watchdog::stuckUs() / 1000000));
     json.AddItem("gps_anchor_calls", static_cast<double>(gps.anchorCalls));
     json.AddItem("gps_anchor_pushed", static_cast<double>(gps.anchorPushed));
-    json.AddItem("gps_anchor_dup_edge", static_cast<double>(gps.anchorDupEdge));
+    json.AddItem("gps_anchor_no_pulse", static_cast<double>(gps.anchorNoPulse));
     json.AddItem("gps_anchor_stale", static_cast<double>(gps.anchorStale));
-    json.AddItem("gps_anchor_untrusted", static_cast<double>(gps.anchorUntrusted));
+    json.AddItem("gps_anchor_gap_refused", static_cast<double>(gps.anchorGapRefused));
     json.AddItem("gps_rate_resets", static_cast<double>(gps.rateResets));
     json.AddItem("gps_rate_reset_reason", static_cast<double>(gps.rateResetReason));
     if (gps.ppsAgeUs >= 0) {
@@ -565,6 +565,7 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
         json.AddItem("gps_time_valid", gps.timeValid);
         json.AddItem("gps_fix_ok", gps.fixOk);
         json.AddItem("gps_pps_count", static_cast<double>(gps.ppsCount));
+        json.AddItem("gps_pps_spacing_dropped", static_cast<double>(gps.ppsSpacingDropped));
         json.AddItem("gps_anchored", gps.anchored);
         /* Framing: good frames, checksum or length drops, baud rescans. */
         json.AddItem("gps_frames", static_cast<double>(gps.frames));
@@ -779,6 +780,7 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
     m.flag("ntpbox_gps_fix_ok", gps.fixOk);
     m.flag("ntpbox_gps_anchored", gps.anchored);
     m.counter("ntpbox_gps_pps_total", gps.ppsCount);
+    m.counter("ntpbox_gps_pps_spacing_dropped_total", gps.ppsSpacingDropped);
     {
         pps_latency::Stats latency = {};
         if (pps_latency::stats(&latency)) {

@@ -70,6 +70,8 @@ public:
         uint8_t  fixType     = 0;     /* u-blox fix type: 0 none, 2 2D, 3 3D */
         uint8_t  satellites  = 0;
         uint32_t ppsCount    = 0;
+        /* Edges rejected by the spacing rule, since boot. */
+        uint32_t ppsSpacingDropped = 0;
         int64_t  ppsAgeUs    = -1; /* since the last edge; -1 means never */
         int64_t  anchorAgeUs = -1; /* since the last edge that was paired and trusted */
         /* The last edge on the 1588 counter; zero before the counter runs. */
@@ -115,9 +117,9 @@ public:
          * because the only symptom of the silent early returns was a rate fit
          * that never completed. */
         uint32_t anchorCalls     = 0;
-        uint32_t anchorDupEdge   = 0; /* this edge was already anchored */
+        uint32_t anchorNoPulse   = 0; /* a frame with no new pulse to pair with */
         uint32_t anchorStale     = 0; /* edge older than the pairing window */
-        uint32_t anchorUntrusted = 0; /* the edge failed its gates */
+        uint32_t anchorGapRefused = 0; /* the edge failed its spacing or continuity gates */
         uint32_t anchorPushed    = 0; /* reached pushRateSample() */
         uint32_t rateResets      = 0; /* resetRateWindow() calls */
         /* Receiver stream health. Age is -1 before the first frame. */
@@ -687,9 +689,9 @@ private:
     /* Why the rate window is or is not filling. Plain counters, relaxed: they
      * are telemetry, and any order is good enough to read them. */
     std::atomic<uint32_t> m_anchorCalls{0};
-    std::atomic<uint32_t> m_anchorDupEdge{0};
+    std::atomic<uint32_t> m_anchorNoPulse{0};
     std::atomic<uint32_t> m_anchorStale{0};
-    std::atomic<uint32_t> m_anchorUntrusted{0};
+    std::atomic<uint32_t> m_anchorGapRefused{0};
     std::atomic<uint32_t> m_anchorPushed{0};
     std::atomic<uint32_t> m_rateResets{0};
     /* The watchdog's own state: the last frame it saw, from the frame counter,
@@ -719,6 +721,9 @@ private:
     int64_t  m_lastSweepUs  = 0;
     int64_t  m_ppsPtpNs     = 0;
     uint32_t m_ppsCount     = 0;
+    /* Edges the 500 ms spacing rule turned away, counted here so a pulse the
+     * ESP dropped can be told apart from a pulse the module skipped. */
+    std::atomic<uint32_t> m_ppsSpacingDropped{0};
     int64_t  m_anchorUtcNs  = 0;
     int64_t  m_anchorMonoUs = 0;
     /* The same anchor on the mono counter's own nanoseconds, so a reading

@@ -97,6 +97,11 @@ void IRAM_ATTR GpsTime::recordEdge(const int64_t edgeNs, const int64_t edgePhcNs
             m_ppsPtpNs = edgePhcNs;
         }
         ++m_ppsCount;
+    } else if (nowUs >= m_ppsSuppressUntilUs && m_ppsCount != 0) {
+        /* Inside the spacing window of the last accepted edge: counted, so a
+         * pulse the ESP dropped is not mistaken for a pulse the module skipped.
+         * The POST /gps/pps suppression above is a test hook and is not counted. */
+        m_ppsSpacingDropped.fetch_add(1, std::memory_order_relaxed);
     }
     portEXIT_CRITICAL_ISR(&m_mux);
     m_edgeSeq.fetch_add(1, std::memory_order_release);

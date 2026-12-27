@@ -68,7 +68,7 @@ receiver or the UART, not the servo. Check `msg_ubx` and `io_rx_bytes` in
 climbing, because PPS is a separate pin.
 
 If `calls` climbs and `pushed` does not, the servo is dropping the edges, and
-`stale`, `dup_edge` or `untrusted` says which return is taken.
+`stale`, `no_pulse` or `gap_refused` says which return is taken.
 
 ## Result, 2026-12-12
 

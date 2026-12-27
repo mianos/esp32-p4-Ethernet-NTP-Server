@@ -506,7 +506,10 @@ Edge IRAM_ATTR finish(bool phcRead, const int64_t fallbackStampNs)
     } else {
         /* A negative capture interval means a newer edge overwrote s_cap;
          * that stamp is not this edge and must not be used. A late ISR with
-         * a non-negative capture stays accepted for the anchor's outlier gate. */
+         * a non-negative capture stays placed here on purpose: the stamp is
+         * still the capture, and the anchor's outlier gate (kOutlierNs) is
+         * what refuses it. Dropping it here would lose a good edge whenever
+         * the ISR merely ran late. */
         if (ns < 0) {
             edge.placed = false;
         }

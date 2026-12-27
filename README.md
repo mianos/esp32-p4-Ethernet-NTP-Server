@@ -1510,9 +1510,12 @@ it.
 the only one that moves.
 - **`gps_anchor_calls` climbs but `gps_anchor_pushed` does not.** The rate
 window cannot fill and the box will never claim stratum 1. `gps_anchor_stale`
-counts edges older than the 900 ms pairing window, `gps_anchor_dup_edge` counts
-edges already anchored, and `gps_anchor_untrusted` counts edges refused by the
-gates. `gps_rate_resets` with `gps_rate_reset_reason` says why the window was
+counts edges older than the 900 ms pairing window. `gps_anchor_no_pulse`
+counts frames that arrived with no new pulse to pair with.
+`gps_anchor_gap_refused` counts edges refused by the spacing and continuity
+gates, usually the second after a missed pulse.
+
+`gps_rate_resets` with `gps_rate_reset_reason` says why the window was
 emptied. 1 is edges refused, 2 is no reference for three seconds, 3 is a
 reference that jumped 100 ms, 4 is a clock step. `anchor()` logs the same
 breakdown once every 300 edges while the push count is not moving.
