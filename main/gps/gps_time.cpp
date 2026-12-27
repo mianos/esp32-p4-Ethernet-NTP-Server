@@ -113,17 +113,15 @@ void IRAM_ATTR GpsTime::ppsIsr(void *arg)
     const int64_t stampNs = mono::nowNs();
     pps_latency::afterStamp();
 
-    /* Read before taking m_mux, which the other core may be holding, and
-     * timed: the 1588 counter is reached over MDIO, so the read itself
-     * takes microseconds and the counter latches inside it. */
-    const int64_t phcIn   = mono::nowNs();
+    /* The PHC is read between the GPTimer brackets only; no second systimer
+     * read is taken around it. That removes two shared-snapshot reads from the
+     * PPS path and keeps the PHC bracket to the register read itself. */
     const int64_t edgePhcNs = ptp::hardware() ? ptp::nowNs() : 0;
-    const int64_t phcOut  = mono::nowNs();
     pps_latency::afterPhc();
 
     /* Core 1 is occasionally held off for 2-10 us. A wait before a read is
      * subtracted; a stall inside one cannot be placed, so the edge is dropped. */
-    const pps_latency::Edge edge = pps_latency::finish(stampNs, phcOut - phcIn);
+    const pps_latency::Edge edge = pps_latency::finish(stampNs);
     if (!edge.placed) {
         return;
     }

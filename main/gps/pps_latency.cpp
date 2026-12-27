@@ -344,12 +344,13 @@ void IRAM_ATTR lower(int64_t &least, const int64_t value)
 
 }  // namespace
 
-Edge IRAM_ATTR finish(const int64_t stampNs, const int64_t phcReadNs)
+Edge IRAM_ATTR finish(const int64_t stampNs)
 {
     Edge edge = {stampNs, 0, true};
     if (!s_live.load(std::memory_order_acquire)) {
         return edge;
     }
+    const int64_t phcReadNs = ticksNs(s_read[2], s_read[1]);
     const int64_t ns      = ticksNs(s_read[2], s_cap);
     const bool    matched = ns >= 0 && ns <= kMaxPlausibleNs;
 
