@@ -270,11 +270,11 @@ verdict.
 
 `Missing pulses` is the shortfall, `uptime` less `gps_pps_count`, minus the
 edges the latency probe dropped (`pps_latency_dropped`). A pulse that never
-arrives leaves that second's frame with no edge to pair with. The firmware
-calls that a duplicate edge. The next second's edge then lands two seconds
-after the last one, outside the 900 to 1100 ms gate, and is counted as
-untrusted. Both counters move together, and neither is a count of extra
-signals.
+arrives leaves that second's frame with no accepted edge to pair with. The
+firmware calls that a duplicate edge, but it is not a duplicated pulse. The
+next second's edge then lands two seconds after the last one, outside the 900
+to 1100 ms gate, and is counted as untrusted. Both counters move together, and
+neither is a count of extra signals.
 
 `Dropped edges` is `pps_latency_dropped`: the pulse reached the PPS interrupt,
 but a timer or counter read bracket stretched past the probe's placement

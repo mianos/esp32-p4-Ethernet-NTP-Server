@@ -1871,8 +1871,8 @@ def build(poller: Poller) -> dict[str, Any]:
                     per_hour=True, since=missing_base, window_s=window_s,
                     settled=settled, limit=MISSING_PPS_LIMIT,
                     parts={
-                        "frames with no pulse": integer(health.get("gps_anchor_dup_edge")) or 0,
-                        "edges refused after": integer(health.get("gps_anchor_untrusted")) or 0,
+                        "frames with no accepted edge": integer(health.get("gps_anchor_dup_edge")) or 0,
+                        "next edge refused": integer(health.get("gps_anchor_untrusted")) or 0,
                     }),
             _moving("probe_drops", "dropped edges", probe_now, uptime,
                     "PPS edge discarded because the latency probe could not place it",
