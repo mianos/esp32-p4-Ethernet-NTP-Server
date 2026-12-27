@@ -828,8 +828,9 @@ behind, so `ntpbox_clock_rate_ppb` is the measurement the servo cancels.
 
 What it leaves is the fit's residual, which shows up as the phase holding still
 (tens of ns, not tens of ppm). A rate left uncorrected would walk the phase 30
-µs a second. The mono counter is the systimer that `esp_timer` is built on. It
-is read at its own 16 MHz (62.5 ns), not in `esp_timer`'s whole microseconds.
+µs a second. The mono counter is systimer counter 1 at 16 MHz (62.5 ns),
+aligned to counter 0 at boot. Counter 0 is the one `esp_timer` reads. Using
+the tick counter keeps the PPS edge read off that shared snapshot.
 Same epoch, same crystal, a step finer.
 
 The rate is pushed into the 1588 counter (`esp_eth_mac_adj_ptp_time()`). The

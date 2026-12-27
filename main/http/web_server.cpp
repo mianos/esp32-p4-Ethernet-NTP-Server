@@ -26,7 +26,6 @@
 #include "clock/clock_source.h"
 #include "app/config_apply.h"
 #include "app/version.h"
-#include "app/cores.h"
 #include "app/watchdog.h"
 #include "app/logring.h"
 #include "http/auth.h"
@@ -269,7 +268,6 @@ void NtpWebServer::register_routes()
     static constexpr Route routes[] = {
         {"/metrics",      HTTP_GET,  metrics_get_handler, Access::Open},
         {"/clients",      HTTP_GET,  clients_get_handler, Access::Open},
-        {"/debug/spin",   HTTP_GET,  debug_spin_get_handler, Access::Open},
         {"/clients/events", HTTP_GET, clients_events_get_handler, Access::Open},
         {"/logs",         HTTP_GET,  logs_get_handler,    Access::Token},
         {"/auth",         HTTP_GET,  auth_get_handler,    Access::Open},
@@ -997,64 +995,6 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
     httpd_resp_set_type(req, "text/plain; version=0.0.4; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, m.out.c_str(), static_cast<ssize_t>(m.out.size()));
-}
-
-namespace {
-struct DebugSpin {
-    uint32_t   ms;
-    bool       useMono;
-    uint32_t   count;
-    TaskHandle_t waiter;
-};
-
-void debugSpinTask(void *arg)
-{
-    auto *spin = static_cast<DebugSpin *>(arg);
-    const int64_t endUs = esp_timer_get_time() + static_cast<int64_t>(spin->ms) * 1000;
-    uint32_t hits = 0;
-    while (esp_timer_get_time() < endUs) {
-        if (spin->useMono) {
-            (void)mono::nowNs();
-        } else {
-            (void)esp_timer_get_time();
-        }
-        ++hits;
-    }
-    spin->count = hits;
-    xTaskNotifyGive(spin->waiter);
-    vTaskDelete(nullptr);
-}
-}  // namespace
-
-esp_err_t NtpWebServer::debug_spin_get_handler(httpd_req_t *req)
-{
-    uint32_t ms = 5000;
-    bool     useMono = false;
-    char     query[96];
-    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
-        char value[16];
-        if (httpd_query_key_value(query, "ms", value, sizeof(value)) == ESP_OK) {
-            if (const auto asked = text::toNumber<uint32_t>(value); asked && *asked <= 30000) {
-                ms = *asked;
-            }
-        }
-        if (httpd_query_key_value(query, "mono", value, sizeof(value)) == ESP_OK &&
-            value[0] == '1') {
-            useMono = true;
-        }
-    }
-    DebugSpin spin{ms, useMono, 0, xTaskGetCurrentTaskHandle()};
-    if (xTaskCreatePinnedToCore(debugSpinTask, "debug_spin", 3072, &spin, 5, nullptr,
-                                cores::kWork) != pdPASS) {
-        return sendJsonError(req, 500, "cannot start spin task");
-    }
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(ms + 2000));
-    JsonWrapper doc;
-    doc.AddItem("core", xPortGetCoreID());
-    doc.AddItem("ms", ms);
-    doc.AddItem("mono", useMono);
-    doc.AddItem("count", static_cast<double>(spin.count));
-    return sendJson(req, doc, 200);
 }
 
 esp_err_t NtpWebServer::clients_get_handler(httpd_req_t *req)

@@ -21,12 +21,15 @@ namespace {
 
 constexpr const char *TAG = "mono";
 
-/* The P4 wires the systimer to XTAL and divides by a fixed 2.5: 40 MHz becomes
- * 16 MHz, so a tick is 62.5 ns. esp_timer divides the same counter by this to
- * report microseconds. */
+/* The P4 counters run at 16 MHz from XTAL, 62.5 ns a tick. */
 constexpr int64_t kTicksPerUs = 16;
 
 std::atomic<bool> s_live{false};
+uint64_t s_offsetTicks = 0;
+
+/* Counter 0 is shared with esp_timer; counter 1 is the FreeRTOS tick unit.
+ * Reading the tick unit avoids the much more frequent esp_timer snapshots. */
+constexpr uint32_t kMonoCounter = SYSTIMER_COUNTER_OS_TICK;
 std::atomic<uint32_t> s_reads{0};
 std::atomic<uint32_t> s_snapshotSpins{0};
 std::atomic<uint32_t> s_maxSnapshotSpins{0};
@@ -39,12 +42,12 @@ constexpr uint32_t kSnapshotSlowSpins = 8;
 /* systimer_hal_get_counter_value() without the HAL's context: latch, wait for
  * the latch, then read low, high and low again so a carry between the reads
  * cannot tear the value. */
-uint64_t IRAM_ATTR ticks()
+uint64_t IRAM_ATTR readCounter(uint32_t counter)
 {
     s_reads.fetch_add(1, std::memory_order_relaxed);
-    systimer_ll_counter_snapshot(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
+    systimer_ll_counter_snapshot(&SYSTIMER, counter);
     uint32_t spins = 0;
-    while (!systimer_ll_is_counter_value_valid(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER)) {
+    while (!systimer_ll_is_counter_value_valid(&SYSTIMER, counter)) {
         ++spins;
     }
     if (spins != 0) {
@@ -57,14 +60,14 @@ uint64_t IRAM_ATTR ticks()
             s_maxSnapshotSpins.store(spins, std::memory_order_relaxed);
         }
     }
-    uint32_t low   = systimer_ll_get_counter_value_low(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
+    uint32_t low   = systimer_ll_get_counter_value_low(&SYSTIMER, counter);
     uint32_t high  = 0;
     uint32_t again = 0;
     uint32_t loops = 0;
     do {
         again = low;
-        high  = systimer_ll_get_counter_value_high(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
-        low   = systimer_ll_get_counter_value_low(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
+        high  = systimer_ll_get_counter_value_high(&SYSTIMER, counter);
+        low   = systimer_ll_get_counter_value_low(&SYSTIMER, counter);
         ++loops;
     } while (low != again);
     s_lowHighLoops.fetch_add(loops, std::memory_order_relaxed);
@@ -76,6 +79,11 @@ uint64_t IRAM_ATTR ticks()
         s_maxLowHighLoops.store(loops, std::memory_order_relaxed);
     }
     return (static_cast<uint64_t>(high) << 32) | low;
+}
+
+uint64_t IRAM_ATTR ticks()
+{
+    return readCounter(kMonoCounter) + s_offsetTicks;
 }
 
 }  // namespace
@@ -124,6 +132,9 @@ bool begin()
     /* A wrong divisor would scale every edge, and the servo would answer with a
      * rate error no crystal has. Compare the counter with esp_timer over 20 ms
      * before the first edge is stamped. */
+    const uint64_t counter0 = readCounter(SYSTIMER_COUNTER_ESPTIMER);
+    const uint64_t counter1 = readCounter(SYSTIMER_COUNTER_OS_TICK);
+    s_offsetTicks           = counter0 - counter1;
     const int64_t ticksBefore = static_cast<int64_t>(ticks());
     const int64_t usBefore    = esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS(20));
