@@ -1,8 +1,8 @@
-/* PPS interrupt latency, and the stamps with its variable part removed.
+/* PPS interrupt latency and PHC correction.
  *
- * A GPIO ETM event captures a GPTimer at the edge; the handler reads the same
- * timer, and the difference is its latency. The floor (the fixed path) cancels
- * in the fit; the excess over it is subtracted from the stamps. */
+ * A GPIO ETM event captures a GPTimer at the edge; that capture is the edge
+ * timestamp. The PHC read is corrected for the wait between the edge and the
+ * PHC bracket; a cycle bracket times that read alone. */
 #pragma once
 
 #include <cstdint>
@@ -16,7 +16,6 @@ struct Stats {
     uint32_t edges;
     uint32_t unmatched; /* the capture did not land between the reads */
     uint32_t dropped;   /* a clock read was itself stalled, so the edge was not used */
-    uint32_t stampStalls; /* dropped because the mono read took longer than its floor */
     uint32_t phcStalls;   /* dropped because the PHC read took longer than its floor */
     int64_t  lastNs;
     int64_t  minNs; /* the floor: the fixed path, which the fit absorbs */
@@ -26,7 +25,6 @@ struct Stats {
      * served time can be taken from can disagree by. */
     int64_t  stampFloorNs;
     int64_t  phcFloorNs;
-    int64_t  lastStampTrimNs;
     int64_t  lastPhcLateNs;
     /* How long this edge's PHC read took. ptp::nowNs() reads the EMAC
      * PTP registers directly, with no bus transaction. */
@@ -35,15 +33,11 @@ struct Stats {
     int64_t  lastPhcSpanNs;
     int64_t  minStampSpanNs;
     int64_t  minPhcSpanNs;
-    int64_t  lastStampStallSpanNs;
     int64_t  lastPhcStallSpanNs;
     int64_t  maxStampSpanNs;
     int64_t  maxPhcSpanNs;
     /* CPU cycles the reads themselves took. The GPTimer spans above also
      * include the bracket reads, so only these decide a stall. */
-    uint32_t lastMonoCycles;
-    uint32_t minMonoCycles;
-    uint32_t maxMonoCycles;
     uint32_t lastPhcCycles;
     uint32_t minPhcCycles;
     uint32_t maxPhcCycles;
@@ -76,23 +70,27 @@ esp_err_t begin(int pin);
 
 /* The edge as the handler should record it. */
 struct Edge {
-    int64_t edgeNs;    /* the mono stamp, less this edge's wait above the floor */
+    int64_t edgeNs;    /* the capture stamp mapped to the mono epoch */
     int64_t phcLateNs; /* the same for the PHC read, to subtract from it */
     bool    placed;    /* false: the read itself exceeded its cycle floor */
 };
 
-/* The handler's probe reads, around its mono stamp and its PHC read.
- * The GPTimer brackets place each read against the edge. The cycle
- * brackets, taken inside the same calls, time each read alone, so a
- * slow bracket read cannot drop a good edge. */
+/* The PHC probe reads. The GPTimer brackets place the PHC read against the
+ * edge; the cycle bracket times that read alone, so a slow bracket read
+ * cannot drop a good edge. */
 void beforeStamp();
 void afterStamp();
 void afterPhc();
 
 /* Publishes this edge's figures and returns its corrected stamps. Without a
- * running probe or a usable capture the stamps come back as taken. Safe with
- * the flash cache off. */
-Edge finish();
+ * running probe the fallback mono stamp is returned. phcRead says whether the
+ * PHC read happened, so its floors are not polluted by empty
+ * intervals. Safe with the flash cache off. */
+Edge finish(bool phcRead, int64_t fallbackStampNs);
+
+/* Whether the probe is live. False after a failed setup or calibration; the
+ * ISR then falls back to the uncorrected mono stamp. */
+bool running();
 
 /* The last edge and its latency, for the anchor to compare with the fit error.
  * Keyed by the corrected stamp in us, as recorded. False when that stamp is not

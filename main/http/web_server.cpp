@@ -783,7 +783,6 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
         pps_latency::Stats latency = {};
         if (pps_latency::stats(&latency)) {
             m.counter("ntpbox_gps_pps_latency_dropped_total", latency.dropped);
-            m.counter("ntpbox_gps_pps_stamp_stalls_total", latency.stampStalls);
             m.counter("ntpbox_gps_pps_phc_stalls_total", latency.phcStalls);
         }
     }
@@ -1507,21 +1506,15 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         doc.AddItem("pps_latency_edges", static_cast<double>(latency.edges));
         doc.AddItem("pps_latency_unmatched", static_cast<double>(latency.unmatched));
         doc.AddItem("pps_latency_dropped", static_cast<double>(latency.dropped));
-        doc.AddItem("pps_latency_stamp_stalls", static_cast<double>(latency.stampStalls));
         doc.AddItem("pps_latency_phc_stalls", static_cast<double>(latency.phcStalls));
         doc.AddItem("pps_latency_stamp_span_ns", static_cast<double>(latency.lastStampSpanNs));
         doc.AddItem("pps_latency_phc_span_ns", static_cast<double>(latency.lastPhcSpanNs));
         doc.AddItem("pps_latency_stamp_span_min_ns", static_cast<double>(latency.minStampSpanNs));
         doc.AddItem("pps_latency_phc_span_min_ns", static_cast<double>(latency.minPhcSpanNs));
-        doc.AddItem("pps_latency_last_stamp_stall_span_ns",
-                    static_cast<double>(latency.lastStampStallSpanNs));
         doc.AddItem("pps_latency_last_phc_stall_span_ns",
                     static_cast<double>(latency.lastPhcStallSpanNs));
         doc.AddItem("pps_latency_max_stamp_span_ns", static_cast<double>(latency.maxStampSpanNs));
         doc.AddItem("pps_latency_max_phc_span_ns", static_cast<double>(latency.maxPhcSpanNs));
-        doc.AddItem("pps_latency_mono_cycles", static_cast<double>(latency.lastMonoCycles));
-        doc.AddItem("pps_latency_mono_cycles_min", static_cast<double>(latency.minMonoCycles));
-        doc.AddItem("pps_latency_mono_cycles_max", static_cast<double>(latency.maxMonoCycles));
         doc.AddItem("pps_latency_phc_cycles", static_cast<double>(latency.lastPhcCycles));
         doc.AddItem("pps_latency_phc_cycles_min", static_cast<double>(latency.minPhcCycles));
         doc.AddItem("pps_latency_phc_cycles_max", static_cast<double>(latency.maxPhcCycles));
@@ -1529,7 +1522,6 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
          * between the served-time anchors can be read off. */
         doc.AddItem("pps_stamp_floor_ns", static_cast<double>(latency.stampFloorNs));
         doc.AddItem("pps_phc_floor_ns", static_cast<double>(latency.phcFloorNs));
-        doc.AddItem("pps_stamp_trim_ns", static_cast<double>(latency.lastStampTrimNs));
         doc.AddItem("pps_phc_late_ns", static_cast<double>(latency.lastPhcLateNs));
         doc.AddItem("pps_phc_read_ns", static_cast<double>(latency.lastPhcReadNs));
         doc.AddItem("pps_phc_read_min_ns", static_cast<double>(latency.phcReadMinNs));
@@ -1716,26 +1708,20 @@ static constexpr const char *kPolled[] = {
     "pps_latency_min_ns",
     "pps_latency_max_ns",
     "pps_latency_dropped",
-    "pps_latency_stamp_stalls",
     "pps_latency_phc_stalls",
     "pps_latency_stamp_span_ns",
     "pps_latency_phc_span_ns",
     "pps_latency_stamp_span_min_ns",
     "pps_latency_phc_span_min_ns",
-    "pps_latency_last_stamp_stall_span_ns",
     "pps_latency_last_phc_stall_span_ns",
     "pps_latency_max_stamp_span_ns",
     "pps_latency_max_phc_span_ns",
-    "pps_latency_mono_cycles",
-    "pps_latency_mono_cycles_min",
-    "pps_latency_mono_cycles_max",
     "pps_latency_phc_cycles",
     "pps_latency_phc_cycles_min",
     "pps_latency_phc_cycles_max",
     "pps_latency_hist",
     "pps_stamp_floor_ns",
     "pps_phc_floor_ns",
-    "pps_stamp_trim_ns",
     "pps_phc_late_ns",
     "pps_phc_read_ns",
     "pps_phc_read_min_ns",

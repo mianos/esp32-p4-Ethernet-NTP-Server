@@ -102,21 +102,27 @@ void IRAM_ATTR GpsTime::recordEdge(const int64_t edgeNs, const int64_t edgePhcNs
     m_edgeSeq.fetch_add(1, std::memory_order_release);
 }
 
-/* The GPIO edge handler. pps_latency takes the interrupt wait back out. */
+/* The GPIO edge handler. The edge time is the ETM capture; the PHC read is
+ * cycle-bracketed so its wait can be removed without dropping a good edge. */
 void IRAM_ATTR GpsTime::ppsIsr(void *arg)
 {
     auto *self = static_cast<GpsTime *>(arg);
     /* The handler is in IRAM, so it runs with the flash cache off. */
+    /* A down probe falls back to an uncorrected mono stamp, so the PPS path
+     * still works. The normal path reads no mono timer. */
+    const bool    probeUp  = pps_latency::running();
+    const int64_t fallback = probeUp ? 0 : mono::nowNs();
     pps_latency::beforeStamp();
     pps_latency::afterStamp();
 
     /* The edge time comes from the ETM capture mapped to mono with the
      * calibrated timer offset; no mono GPTimer read is taken here. The PHC
      * read sits between its own GPTimer span and cycle bracket. */
-    const int64_t edgePhcNs = ptp::hardware() ? ptp::nowNs() : 0;
+    const bool    phcRead   = ptp::hardware();
+    const int64_t edgePhcNs = phcRead ? ptp::nowNs() : 0;
     pps_latency::afterPhc();
 
-    const pps_latency::Edge edge = pps_latency::finish();
+    const pps_latency::Edge edge = pps_latency::finish(phcRead, fallback);
     if (!edge.placed) {
         return;
     }
@@ -214,8 +220,10 @@ esp_err_t GpsTime::begin()
         return ESP_OK;
     }
 
-    /* Confirm the edge stamp's tick before the first one is taken. */
-    mono::begin();
+    /* Confirm the fallback edge stamp's tick before the first one is taken. */
+    if (!mono::begin()) {
+        ESP_LOGW(TAG, "mono timer unavailable; PPS falls back to esp_timer");
+    }
 
     /* Start at the rate the receiver was last heard on; it keeps its saved rate
      * across a power cut. */

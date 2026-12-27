@@ -97,29 +97,21 @@ uint32_t          s_hist[kBuckets];
  * The cycle brackets time each read alone, beside its GPTimer span. */
 uint64_t s_cap;
 uint64_t s_read[3];
-uint32_t s_cycleMonoStart;
-uint32_t s_cycleMonoEnd;
 uint32_t s_cyclePhcStart;
 uint32_t s_cyclePhcEnd;
-uint32_t s_minMonoCycles = UINT32_MAX;
 uint32_t s_minPhcCycles  = UINT32_MAX;
-uint32_t s_lastMonoCycles;
 uint32_t s_lastPhcCycles;
-uint32_t s_maxMonoCycles;
 uint32_t s_maxPhcCycles;
 int64_t  s_minStampAtNs   = INT64_MAX;
 int64_t  s_minPhcAtNs     = INT64_MAX;
 int64_t  s_minStampSpanNs = INT64_MAX;
 int64_t  s_minPhcSpanNs   = INT64_MAX;
-int64_t  s_lastStampTrimNs;
 int64_t  s_lastPhcLateNs;
 int64_t  s_lastPhcReadNs;
 std::atomic<uint32_t> s_dropped{0};
-std::atomic<uint32_t> s_stampStalls{0};
 std::atomic<uint32_t> s_phcStalls{0};
 int64_t s_lastStampSpanNs;
 int64_t s_lastPhcSpanNs;
-int64_t s_lastStampStallSpanNs;
 int64_t s_lastPhcStallSpanNs;
 int64_t s_maxStampSpanNs;
 int64_t s_maxPhcSpanNs;
@@ -313,9 +305,22 @@ esp_err_t begin(const int pin)
     /* Before the handler can run: the first edge is corrected against the path
      * a previous boot measured, not against an empty minimum. */
     loadFloors();
-    unsigned long long captureRaw = 0;
-    if (gptimer_get_raw_count(s_timer, &captureRaw) == ESP_OK) {
-        s_captureOffsetNs = mono::nowNs() - static_cast<int64_t>(captureRaw) * kTickNs;
+    bool calibrated = false;
+    unsigned long long captureBefore = 0;
+    unsigned long long captureAfter = 0;
+    if (gptimer_get_raw_count(s_timer, &captureBefore) == ESP_OK) {
+        const int64_t monoNow = mono::nowNs();
+        if (gptimer_get_raw_count(s_timer, &captureAfter) == ESP_OK) {
+            const int64_t captureMid = (static_cast<int64_t>(captureBefore) +
+                                        static_cast<int64_t>(captureAfter)) / 2;
+            s_captureOffsetNs = monoNow - captureMid * kTickNs;
+            calibrated = true;
+        }
+    }
+    if (!calibrated) {
+        ESP_LOGE(TAG, "capture timer calibration failed; PPS probe stays down");
+        s_live.store(false, std::memory_order_release);
+        return ESP_ERR_INVALID_STATE;
     }
     s_live.store(true, std::memory_order_release);
 
@@ -333,15 +338,11 @@ void IRAM_ATTR beforeStamp()
      * same register and would overwrite it. */
     gptimer_get_captured_count(s_timer, &s_cap);
     gptimer_get_raw_count(s_timer, &s_read[0]);
-    /* The cycle bracket starts after the bracket read, so it times
-     * only the mono read that follows. */
-    s_cycleMonoStart = esp_cpu_get_cycle_count();
 }
 
 void IRAM_ATTR afterStamp()
 {
     if (s_live.load(std::memory_order_acquire)) {
-        s_cycleMonoEnd = esp_cpu_get_cycle_count();
         gptimer_get_raw_count(s_timer, &s_read[1]);
         /* The PHC cycle bracket starts after its bracket read. */
         s_cyclePhcStart = esp_cpu_get_cycle_count();
@@ -372,58 +373,54 @@ void IRAM_ATTR lower(int64_t &least, const int64_t value)
 
 }  // namespace
 
-Edge IRAM_ATTR finish()
+bool running()
 {
-    Edge edge = {0, 0, true};
+    return s_live.load(std::memory_order_acquire);
+}
+
+Edge IRAM_ATTR finish(bool phcRead, const int64_t fallbackStampNs)
+{
+    Edge edge = {fallbackStampNs, 0, true};
     if (!s_live.load(std::memory_order_acquire)) {
         return edge;
     }
-    const int64_t phcReadNs = ticksNs(s_read[2], s_read[1]);
-    const int64_t ns      = ticksNs(s_read[2], s_cap);
-    const bool    matched = ns >= 0 && ns <= kMaxPlausibleNs;
+    const int64_t phcReadNs = phcRead ? ticksNs(s_read[2], s_read[1]) : 0;
+    const int64_t ns        = ticksNs(s_read[2], s_cap);
+    const bool    matched   = ns >= 0 && ns <= kMaxPlausibleNs;
 
     int64_t phcLate = 0;
-
     if (matched) {
         const int64_t stampAtNs   = ticksNs(s_read[0], s_cap);
         const int64_t phcAtNs     = ticksNs(s_read[1], s_cap);
         const int64_t stampSpanNs = ticksNs(s_read[1], s_read[0]);
         const int64_t phcSpanNs   = ticksNs(s_read[2], s_read[1]);
         lower(s_minStampAtNs, stampAtNs);
-        lower(s_minPhcAtNs, phcAtNs);
         lower(s_minStampSpanNs, stampSpanNs);
-        lower(s_minPhcSpanNs, phcSpanNs);
-        /* What this boot reaches on its own, for the stale-floor warning. */
         lower(s_seenStampAtNs, stampAtNs);
-        lower(s_seenPhcAtNs, phcAtNs);
-        /* How often the path has been this fast, so that one lucky capture
-         * cannot become the floor every later boot is seeded with. */
         if (stampAtNs - s_minStampAtNs <= kFloorBandNs) {
             ++s_stampBand;
         }
-        if (phcAtNs - s_minPhcAtNs <= kFloorBandNs) {
-            ++s_phcBand;
+        if (phcRead) {
+            lower(s_minPhcAtNs, phcAtNs);
+            lower(s_minPhcSpanNs, phcSpanNs);
+            lower(s_seenPhcAtNs, phcAtNs);
+            if (phcAtNs - s_minPhcAtNs <= kFloorBandNs) {
+                ++s_phcBand;
+            }
         }
-        /* The cycle brackets time each read alone. A stretched GPTimer
-         * span can be a slow bracket read, not a slow stamp, so only
-         * the cycles decide whether the edge is placed. */
-        const uint32_t monoCycles = s_cycleMonoEnd - s_cycleMonoStart;
-        const uint32_t phcCycles  = s_cyclePhcEnd - s_cyclePhcStart;
-        if (monoCycles < s_minMonoCycles) {
-            s_minMonoCycles = monoCycles;
+        const uint32_t phcCycles = s_cyclePhcEnd - s_cyclePhcStart;
+        if (phcRead) {
+            if (phcCycles < s_minPhcCycles) {
+                s_minPhcCycles = phcCycles;
+            }
+            if (phcCycles > s_maxPhcCycles) {
+                s_maxPhcCycles = phcCycles;
+            }
+            s_lastPhcCycles = phcCycles;
+        } else {
+            s_lastPhcCycles = 0;
         }
-        if (phcCycles < s_minPhcCycles) {
-            s_minPhcCycles = phcCycles;
-        }
-        s_lastMonoCycles = monoCycles;
-        s_lastPhcCycles  = phcCycles;
-        if (monoCycles > s_maxMonoCycles) {
-            s_maxMonoCycles = monoCycles;
-        }
-        if (phcCycles > s_maxPhcCycles) {
-            s_maxPhcCycles = phcCycles;
-        }
-        const bool phcStalled = phcCycles - s_minPhcCycles > kStallCycles;
+        const bool phcStalled = phcRead && phcCycles - s_minPhcCycles > kStallCycles;
         edge.placed           = !phcStalled;
         s_lastStampSpanNs     = stampSpanNs;
         s_lastPhcSpanNs       = phcSpanNs;
@@ -438,25 +435,32 @@ Edge IRAM_ATTR finish()
             s_lastPhcStallSpanNs = phcSpanNs;
         }
         edge.edgeNs = s_captureOffsetNs + static_cast<int64_t>(s_cap) * kTickNs;
-        phcLate     = phcAtNs - s_minPhcAtNs;
+        if (phcRead) {
+            phcLate = phcAtNs - s_minPhcAtNs;
+        }
         edge.phcLateNs = phcLate;
     } else {
         edge.edgeNs = s_captureOffsetNs + static_cast<int64_t>(s_cap) * kTickNs;
+        /* A negative capture interval means a newer edge overwrote s_cap;
+         * that stamp is not this edge and must not be used. A late ISR with
+         * a non-negative capture stays accepted for the anchor's outlier gate. */
+        if (ns < 0) {
+            edge.placed = false;
+        }
     }
 
     const uint32_t seq = s_seq.load(std::memory_order_relaxed) + 1;
     s_seq.store(seq, std::memory_order_relaxed);
     s_lastStampUs = edge.edgeNs / 1000;
-    s_lastStampTrimNs = 0;
     s_lastPhcLateNs   = phcLate;
-    s_lastPhcReadNs   = phcReadNs;
-    if (phcReadNs < s_phcReadMinNs) {
-        s_phcReadMinNs = phcReadNs;
-    }
-    if (phcReadNs > s_phcReadMaxNs) {
-        s_phcReadMaxNs = phcReadNs;
-    }
-    {
+    s_lastPhcReadNs   = phcRead ? phcReadNs : 0;
+    if (phcRead) {
+        if (phcReadNs < s_phcReadMinNs) {
+            s_phcReadMinNs = phcReadNs;
+        }
+        if (phcReadNs > s_phcReadMaxNs) {
+            s_phcReadMaxNs = phcReadNs;
+        }
         int bucket = 0;
         while (bucket < kBuckets - 1 && phcReadNs >= kBucketNs[bucket]) {
             ++bucket;
@@ -464,12 +468,8 @@ Edge IRAM_ATTR finish()
         ++s_phcReadHist[bucket];
     }
     ++s_edges;
-    if (!edge.placed) {
-        s_dropped.fetch_add(1, std::memory_order_relaxed);
-    }
     if (!matched) {
         ++s_unmatched;
-        /* Not this edge's figure, so the next lookup must not use it either. */
         s_lastNs = -1;
     } else {
         s_lastNs = ns;
@@ -485,6 +485,9 @@ Edge IRAM_ATTR finish()
         }
         ++s_hist[bucket];
     }
+    if (!edge.placed) {
+        s_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
     s_seq.store(seq + 1, std::memory_order_release);
     return edge;
 }
@@ -492,7 +495,6 @@ Edge IRAM_ATTR finish()
 void resetDropped()
 {
     s_dropped.store(0, std::memory_order_relaxed);
-    s_stampStalls.store(0, std::memory_order_relaxed);
     s_phcStalls.store(0, std::memory_order_relaxed);
 }
 
@@ -531,27 +533,21 @@ bool stats(Stats *out)
         copy.edges     = s_edges;
         copy.unmatched = s_unmatched;
         copy.dropped   = s_dropped.load(std::memory_order_relaxed);
-        copy.stampStalls = s_stampStalls.load(std::memory_order_relaxed);
         copy.phcStalls   = s_phcStalls.load(std::memory_order_relaxed);
         copy.lastNs    = s_lastNs;
         copy.minNs     = s_minNs == INT64_MAX ? 0 : s_minNs;
         copy.maxNs     = s_maxNs;
         copy.stampFloorNs    = s_minStampAtNs == INT64_MAX ? 0 : s_minStampAtNs;
         copy.phcFloorNs      = s_minPhcAtNs == INT64_MAX ? 0 : s_minPhcAtNs;
-        copy.lastStampTrimNs = s_lastStampTrimNs;
         copy.lastPhcLateNs   = s_lastPhcLateNs;
         copy.lastPhcReadNs   = s_lastPhcReadNs;
         copy.lastStampSpanNs = s_lastStampSpanNs;
         copy.lastPhcSpanNs   = s_lastPhcSpanNs;
         copy.minStampSpanNs  = s_minStampSpanNs == INT64_MAX ? 0 : s_minStampSpanNs;
         copy.minPhcSpanNs    = s_minPhcSpanNs == INT64_MAX ? 0 : s_minPhcSpanNs;
-        copy.lastStampStallSpanNs = s_lastStampStallSpanNs;
         copy.lastPhcStallSpanNs   = s_lastPhcStallSpanNs;
         copy.maxStampSpanNs       = s_maxStampSpanNs;
         copy.maxPhcSpanNs         = s_maxPhcSpanNs;
-        copy.lastMonoCycles       = s_lastMonoCycles;
-        copy.minMonoCycles        = s_minMonoCycles == UINT32_MAX ? 0 : s_minMonoCycles;
-        copy.maxMonoCycles        = s_maxMonoCycles;
         copy.lastPhcCycles        = s_lastPhcCycles;
         copy.minPhcCycles         = s_minPhcCycles == UINT32_MAX ? 0 : s_minPhcCycles;
         copy.maxPhcCycles         = s_maxPhcCycles;
