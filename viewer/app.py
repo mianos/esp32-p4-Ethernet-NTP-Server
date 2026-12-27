@@ -930,9 +930,9 @@ class Poller:
                 # fit being reset, the NTP fast ring dropping, and the serial
                 # errors. None of them is a reading on its own; a movement is.
                 "recoveries": num(health.get("gps_stream_recoveries")),
-                "anchor_no_pulse": num(health.get("gps_anchor_no_pulse", health.get("gps_anchor_dup_edge"))),
+                "anchor_no_pulse": num(health.get("gps_anchor_no_pulse")),
                 "anchor_stale": num(health.get("gps_anchor_stale")),
-                "anchor_gap_refused": num(health.get("gps_anchor_gap_refused", health.get("gps_anchor_untrusted"))),
+                "anchor_gap_refused": num(health.get("gps_anchor_gap_refused")),
                 "rate_resets": num(health.get("gps_rate_resets")),
                 "fast_drops": num(health.get("ntp_fast_drops")),
                 "dropped": num(health.get("ntp_dropped")),
@@ -1950,9 +1950,9 @@ def build(poller: Poller) -> dict[str, Any]:
             "task_silent_s": num(health.get("gps_task_silent_s")),
             "anchor_calls": integer(health.get("gps_anchor_calls")),
             "anchor_pushed": integer(health.get("gps_anchor_pushed")),
-            "anchor_no_pulse": integer(health.get("gps_anchor_no_pulse", health.get("gps_anchor_dup_edge"))),
+            "anchor_no_pulse": integer(health.get("gps_anchor_no_pulse")),
             "anchor_stale": integer(health.get("gps_anchor_stale")),
-            "anchor_gap_refused": integer(health.get("gps_anchor_gap_refused", health.get("gps_anchor_untrusted"))),
+            "anchor_gap_refused": integer(health.get("gps_anchor_gap_refused")),
             "rate_resets": integer(health.get("gps_rate_resets")),
             "rate_reset_reason": integer(health.get("gps_rate_reset_reason")),
         },
