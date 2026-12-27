@@ -301,7 +301,7 @@ void GpsTime::publishStatus()
             const int64_t phcBefore = ptp::nowNs();
             /* On the counter's own nanoseconds: the point of this reading is
              * a residual well under the microsecond esp_timer reports. */
-            const int64_t monoNs    = mono::nowNs();
+            const int64_t monoNs    = esp_timer_get_time() * 1000;
             const int64_t phcAfter  = ptp::nowNs();
             if (phcAfter - phcBefore < 2000) {
                 st.phcMonoDeltaNs = ((phcBefore + phcAfter) / 2 - ex.anchorPhcNs) -
