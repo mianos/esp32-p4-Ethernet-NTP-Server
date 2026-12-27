@@ -33,6 +33,7 @@
 #include "gps/gps_time.h"
 #include "gps/leap.h"
 #include "gps/pps_latency.h"
+#include "gps/mono.h"
 #include "net/net_log.h"
 #include "net/net_state.h"
 #include "ntp/fastpath.h"
@@ -786,6 +787,14 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
             m.counter("ntpbox_gps_pps_phc_stalls_total", latency.phcStalls);
         }
     }
+    {
+        mono::Stats monoStats = {};
+        if (mono::stats(&monoStats)) {
+            m.counter("ntpbox_mono_snapshot_spins_total", monoStats.snapshotSpins);
+            m.counter("ntpbox_mono_slow_reads_total", monoStats.slowReads);
+            m.gaugeInt("ntpbox_mono_max_lowhigh_loops", monoStats.maxLowHighLoops);
+        }
+    }
     if (gps.ppsAgeUs >= 0) {
         m.micros("ntpbox_gps_pps_age_seconds", static_cast<double>(gps.ppsAgeUs));
     }
@@ -1504,6 +1513,12 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         doc.AddItem("pps_latency_phc_stalls", static_cast<double>(latency.phcStalls));
         doc.AddItem("pps_latency_stamp_span_ns", static_cast<double>(latency.lastStampSpanNs));
         doc.AddItem("pps_latency_phc_span_ns", static_cast<double>(latency.lastPhcSpanNs));
+        doc.AddItem("pps_latency_stamp_span_min_ns", static_cast<double>(latency.minStampSpanNs));
+        doc.AddItem("pps_latency_phc_span_min_ns", static_cast<double>(latency.minPhcSpanNs));
+        doc.AddItem("pps_latency_last_stamp_stall_span_ns",
+                    static_cast<double>(latency.lastStampStallSpanNs));
+        doc.AddItem("pps_latency_last_phc_stall_span_ns",
+                    static_cast<double>(latency.lastPhcStallSpanNs));
         /* The two floors, and this edge's corrections, so the difference
          * between the served-time anchors can be read off. */
         doc.AddItem("pps_stamp_floor_ns", static_cast<double>(latency.stampFloorNs));
@@ -1535,6 +1550,14 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
                     std::format("{}/{}/{}/{}/{}/{}", latency.hist[0], latency.hist[1],
                                 latency.hist[2], latency.hist[3], latency.hist[4],
                                 latency.hist[5]));
+    }
+    mono::Stats monoStats = {};
+    if (mono::stats(&monoStats)) {
+        doc.AddItem("mono_reads", static_cast<double>(monoStats.reads));
+        doc.AddItem("mono_snapshot_spins", static_cast<double>(monoStats.snapshotSpins));
+        doc.AddItem("mono_lowhigh_loops", static_cast<double>(monoStats.lowHighLoops));
+        doc.AddItem("mono_slow_reads", static_cast<double>(monoStats.slowReads));
+        doc.AddItem("mono_max_lowhigh_loops", static_cast<double>(monoStats.maxLowHighLoops));
     }
     /* NAV-PVT's offset into its second. */
     doc.AddItem("pvt_nano_ns", gps.pvtNanoNs);
@@ -1695,6 +1718,10 @@ static constexpr const char *kPolled[] = {
     "pps_latency_phc_stalls",
     "pps_latency_stamp_span_ns",
     "pps_latency_phc_span_ns",
+    "pps_latency_stamp_span_min_ns",
+    "pps_latency_phc_span_min_ns",
+    "pps_latency_last_stamp_stall_span_ns",
+    "pps_latency_last_phc_stall_span_ns",
     "pps_latency_hist",
     "pps_stamp_floor_ns",
     "pps_phc_floor_ns",
@@ -1704,6 +1731,11 @@ static constexpr const char *kPolled[] = {
     "pps_phc_read_min_ns",
     "pps_phc_read_max_ns",
     "pps_phc_read_hist",
+    "mono_reads",
+    "mono_snapshot_spins",
+    "mono_lowhigh_loops",
+    "mono_slow_reads",
+    "mono_max_lowhigh_loops",
     "pps_floor_seeded",
     "pps_floor_writes",
     "pps_floor_seed_stamp_ns",

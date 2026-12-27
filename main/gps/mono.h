@@ -17,6 +17,17 @@ namespace mono {
  * cache off. */
 int64_t nowNs();
 
+/* How the systimer snapshot behaved. A snapshot is shared with esp_timer on
+ * both cores; a spin or a second low/high pass is evidence of a collision. */
+struct Stats {
+    uint32_t reads;
+    uint32_t snapshotSpins;
+    uint32_t lowHighLoops;
+    uint32_t slowReads;
+    uint32_t maxLowHighLoops;
+};
+bool stats(Stats *out);
+
 /* Confirms the tick against esp_timer, so a wrong divisor cannot scale every
  * edge and reach the servo as a rate error no crystal has. False: nowNs() stays
  * on microseconds. */

@@ -103,6 +103,8 @@ std::atomic<uint32_t> s_stampStalls{0};
 std::atomic<uint32_t> s_phcStalls{0};
 int64_t s_lastStampSpanNs;
 int64_t s_lastPhcSpanNs;
+int64_t s_lastStampStallSpanNs;
+int64_t s_lastPhcStallSpanNs;
 int64_t s_phcReadMinNs = INT64_MAX;
 int64_t s_phcReadMaxNs;
 uint32_t s_phcReadHist[kBuckets];
@@ -383,9 +385,11 @@ Edge IRAM_ATTR finish(const int64_t stampNs, const int64_t phcReadNs)
         s_lastPhcSpanNs         = phcSpanNs;
         if (stampStalled) {
             s_stampStalls.fetch_add(1, std::memory_order_relaxed);
+            s_lastStampStallSpanNs = stampSpanNs;
         }
         if (phcStalled) {
             s_phcStalls.fetch_add(1, std::memory_order_relaxed);
+            s_lastPhcStallSpanNs = phcSpanNs;
         }
         stampTrim = stampAtNs - s_minStampAtNs;
         phcLate   = phcAtNs - s_minPhcAtNs;
@@ -492,6 +496,10 @@ bool stats(Stats *out)
         copy.lastPhcReadNs   = s_lastPhcReadNs;
         copy.lastStampSpanNs = s_lastStampSpanNs;
         copy.lastPhcSpanNs   = s_lastPhcSpanNs;
+        copy.minStampSpanNs  = s_minStampSpanNs == INT64_MAX ? 0 : s_minStampSpanNs;
+        copy.minPhcSpanNs    = s_minPhcSpanNs == INT64_MAX ? 0 : s_minPhcSpanNs;
+        copy.lastStampStallSpanNs = s_lastStampStallSpanNs;
+        copy.lastPhcStallSpanNs   = s_lastPhcStallSpanNs;
         copy.phcReadMinNs    = s_phcReadMinNs == INT64_MAX ? 0 : s_phcReadMinNs;
         copy.phcReadMaxNs    = s_phcReadMaxNs;
         std::memcpy(copy.phcReadHist, s_phcReadHist, sizeof copy.phcReadHist);

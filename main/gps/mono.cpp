@@ -27,23 +27,44 @@ constexpr const char *TAG = "mono";
 constexpr int64_t kTicksPerUs = 16;
 
 std::atomic<bool> s_live{false};
+std::atomic<uint32_t> s_reads{0};
+std::atomic<uint32_t> s_snapshotSpins{0};
+std::atomic<uint32_t> s_lowHighLoops{0};
+std::atomic<uint32_t> s_slowReads{0};
+std::atomic<uint32_t> s_maxLowHighLoops{0};
 
 /* systimer_hal_get_counter_value() without the HAL's context: latch, wait for
  * the latch, then read low, high and low again so a carry between the reads
  * cannot tear the value. */
 uint64_t IRAM_ATTR ticks()
 {
+    s_reads.fetch_add(1, std::memory_order_relaxed);
     systimer_ll_counter_snapshot(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
+    uint32_t spins = 0;
     while (!systimer_ll_is_counter_value_valid(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER)) {
+        ++spins;
+    }
+    if (spins != 0) {
+        s_snapshotSpins.fetch_add(spins, std::memory_order_relaxed);
     }
     uint32_t low   = systimer_ll_get_counter_value_low(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
     uint32_t high  = 0;
     uint32_t again = 0;
+    uint32_t loops = 0;
     do {
         again = low;
         high  = systimer_ll_get_counter_value_high(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
         low   = systimer_ll_get_counter_value_low(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
+        ++loops;
     } while (low != again);
+    s_lowHighLoops.fetch_add(loops, std::memory_order_relaxed);
+    if (loops > 1) {
+        s_slowReads.fetch_add(1, std::memory_order_relaxed);
+    }
+    uint32_t max = s_maxLowHighLoops.load(std::memory_order_relaxed);
+    if (loops > max) {
+        s_maxLowHighLoops.store(loops, std::memory_order_relaxed);
+    }
     return (static_cast<uint64_t>(high) << 32) | low;
 }
 
@@ -60,6 +81,19 @@ int64_t IRAM_ATTR nowNs()
     const int64_t us  = now / kTicksPerUs;
     /* The ticks that do not make a microsecond still carry 62.5 ns each. */
     return us * 1000 + (now % kTicksPerUs) * 1000 / kTicksPerUs;
+}
+
+bool stats(Stats *out)
+{
+    if (out == nullptr) {
+        return false;
+    }
+    out->reads           = s_reads.load(std::memory_order_relaxed);
+    out->snapshotSpins   = s_snapshotSpins.load(std::memory_order_relaxed);
+    out->lowHighLoops    = s_lowHighLoops.load(std::memory_order_relaxed);
+    out->slowReads       = s_slowReads.load(std::memory_order_relaxed);
+    out->maxLowHighLoops = s_maxLowHighLoops.load(std::memory_order_relaxed);
+    return s_live.load(std::memory_order_relaxed);
 }
 
 bool begin()
