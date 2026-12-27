@@ -102,25 +102,22 @@ void IRAM_ATTR GpsTime::recordEdge(const int64_t edgeNs, const int64_t edgePhcNs
     m_edgeSeq.fetch_add(1, std::memory_order_release);
 }
 
-/* The GPIO edge handler. The stamp is the systimer read at 62.5 ns; pps_latency
- * takes the interrupt wait back out. */
+/* The GPIO edge handler. pps_latency takes the interrupt wait back out. */
 void IRAM_ATTR GpsTime::ppsIsr(void *arg)
 {
     auto *self = static_cast<GpsTime *>(arg);
-    /* The systimer and the PHC are both register reads, so this runs with
-     * the flash cache off during an OTA write. */
+    /* The handler is in IRAM, so it runs with the flash cache off. */
     pps_latency::beforeStamp();
     const int64_t stampNs = mono::nowNs();
     pps_latency::afterStamp();
 
-    /* The PHC is read between the GPTimer brackets only; no second systimer
-     * read is taken around it. That removes two shared-snapshot reads from the
-     * PPS path and keeps the PHC bracket to the register read itself. */
+    /* The PHC read sits between its own brackets: a GPTimer span for the
+     * floor, and a cycle bracket for the stall decision. */
     const int64_t edgePhcNs = ptp::hardware() ? ptp::nowNs() : 0;
     pps_latency::afterPhc();
 
-    /* Core 1 is occasionally held off for 2-10 us. A wait before a read is
-     * subtracted; a stall inside one cannot be placed, so the edge is dropped. */
+    /* A wait before a read is subtracted. A stalled read cannot be placed,
+     * so the edge is dropped. */
     const pps_latency::Edge edge = pps_latency::finish(stampNs);
     if (!edge.placed) {
         return;

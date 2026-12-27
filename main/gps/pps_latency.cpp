@@ -2,6 +2,7 @@
 #include "gps/pps_latency.h"
 
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <inttypes.h>
 
@@ -12,10 +13,12 @@
 #include "esp_etm.h"
 #include "esp_attr.h"
 #include "esp_log.h"
+#include "esp_cpu.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "sdkconfig.h"
 
 namespace pps_latency {
 namespace {
@@ -33,10 +36,11 @@ static_assert(kTickNs * kResolutionHz == 1000000000LL, "the timer's tick must di
  * stretch, so the capture belongs to an earlier edge or none at all. */
 constexpr int64_t kMaxPlausibleNs = 100000;
 
-/* How much wider than its narrowest a bracket may be before the read inside it
- * cannot be placed. Normal brackets vary by about 100 ns; the stalls seen
- * inside them were 2-4 us. */
-constexpr int64_t kStallNs = 500;
+/* How much slower than its fastest a read may be before it cannot be
+ * placed: 500 ns at the configured CPU frequency. The cycle brackets
+ * time the read alone, so this is not a margin on a bracket span. */
+constexpr uint32_t kStallCycles =
+    static_cast<uint32_t>(CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ) * 500 / 1000;
 
 /* Upper edges of the buckets, in ns. The sixth bucket is unbounded. */
 /* In DRAM: the handler reads it, and .rodata is in flash, gone while OTA writes. */
@@ -88,9 +92,20 @@ uint32_t          s_hist[kBuckets];
 
 /* Handler-only state: the three reads of this edge and the least each interval
  * has been. The least edge-to-read figures are the floor the correction is
- * measured from, so a normal edge moves by tens of ns, not by the floor. */
+ * measured from, so a normal edge moves by tens of ns, not by the floor.
+ * The cycle brackets time each read alone, beside its GPTimer span. */
 uint64_t s_cap;
 uint64_t s_read[3];
+uint32_t s_cycleMonoStart;
+uint32_t s_cycleMonoEnd;
+uint32_t s_cyclePhcStart;
+uint32_t s_cyclePhcEnd;
+uint32_t s_minMonoCycles = UINT32_MAX;
+uint32_t s_minPhcCycles  = UINT32_MAX;
+uint32_t s_lastMonoCycles;
+uint32_t s_lastPhcCycles;
+uint32_t s_maxMonoCycles;
+uint32_t s_maxPhcCycles;
 int64_t  s_minStampAtNs   = INT64_MAX;
 int64_t  s_minPhcAtNs     = INT64_MAX;
 int64_t  s_minStampSpanNs = INT64_MAX;
@@ -312,18 +327,25 @@ void IRAM_ATTR beforeStamp()
      * same register and would overwrite it. */
     gptimer_get_captured_count(s_timer, &s_cap);
     gptimer_get_raw_count(s_timer, &s_read[0]);
+    /* The cycle bracket starts after the bracket read, so it times
+     * only the mono read that follows. */
+    s_cycleMonoStart = esp_cpu_get_cycle_count();
 }
 
 void IRAM_ATTR afterStamp()
 {
     if (s_live.load(std::memory_order_acquire)) {
+        s_cycleMonoEnd = esp_cpu_get_cycle_count();
         gptimer_get_raw_count(s_timer, &s_read[1]);
+        /* The PHC cycle bracket starts after its bracket read. */
+        s_cyclePhcStart = esp_cpu_get_cycle_count();
     }
 }
 
 void IRAM_ATTR afterPhc()
 {
     if (s_live.load(std::memory_order_acquire)) {
+        s_cyclePhcEnd = esp_cpu_get_cycle_count();
         gptimer_get_raw_count(s_timer, &s_read[2]);
     }
 }
@@ -378,11 +400,27 @@ Edge IRAM_ATTR finish(const int64_t stampNs)
         if (phcAtNs - s_minPhcAtNs <= kFloorBandNs) {
             ++s_phcBand;
         }
-        /* Each read sits a fixed way into its bracket, so the bracket's start is
-         * the read less a constant -- unless the bracket stretched, and then the
-         * read may be anywhere in it. */
-        const bool stampStalled = stampSpanNs - s_minStampSpanNs > kStallNs;
-        const bool phcStalled   = phcSpanNs - s_minPhcSpanNs > kStallNs;
+        /* The cycle brackets time each read alone. A stretched GPTimer
+         * span can be a slow bracket read, not a slow stamp, so only
+         * the cycles decide whether the edge is placed. */
+        const uint32_t monoCycles = s_cycleMonoEnd - s_cycleMonoStart;
+        const uint32_t phcCycles  = s_cyclePhcEnd - s_cyclePhcStart;
+        if (monoCycles < s_minMonoCycles) {
+            s_minMonoCycles = monoCycles;
+        }
+        if (phcCycles < s_minPhcCycles) {
+            s_minPhcCycles = phcCycles;
+        }
+        s_lastMonoCycles = monoCycles;
+        s_lastPhcCycles  = phcCycles;
+        if (monoCycles > s_maxMonoCycles) {
+            s_maxMonoCycles = monoCycles;
+        }
+        if (phcCycles > s_maxPhcCycles) {
+            s_maxPhcCycles = phcCycles;
+        }
+        const bool stampStalled = monoCycles - s_minMonoCycles > kStallCycles;
+        const bool phcStalled   = phcCycles - s_minPhcCycles > kStallCycles;
         edge.placed             = !stampStalled && !phcStalled;
         s_lastStampSpanNs       = stampSpanNs;
         s_lastPhcSpanNs         = phcSpanNs;
@@ -511,6 +549,12 @@ bool stats(Stats *out)
         copy.lastPhcStallSpanNs   = s_lastPhcStallSpanNs;
         copy.maxStampSpanNs       = s_maxStampSpanNs;
         copy.maxPhcSpanNs         = s_maxPhcSpanNs;
+        copy.lastMonoCycles       = s_lastMonoCycles;
+        copy.minMonoCycles        = s_minMonoCycles == UINT32_MAX ? 0 : s_minMonoCycles;
+        copy.maxMonoCycles        = s_maxMonoCycles;
+        copy.lastPhcCycles        = s_lastPhcCycles;
+        copy.minPhcCycles         = s_minPhcCycles == UINT32_MAX ? 0 : s_minPhcCycles;
+        copy.maxPhcCycles         = s_maxPhcCycles;
         copy.phcReadMinNs    = s_phcReadMinNs == INT64_MAX ? 0 : s_phcReadMinNs;
         copy.phcReadMaxNs    = s_phcReadMaxNs;
         std::memcpy(copy.phcReadHist, s_phcReadHist, sizeof copy.phcReadHist);

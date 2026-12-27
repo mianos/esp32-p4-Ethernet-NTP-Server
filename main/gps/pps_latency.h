@@ -16,8 +16,8 @@ struct Stats {
     uint32_t edges;
     uint32_t unmatched; /* the capture did not land between the reads */
     uint32_t dropped;   /* a clock read was itself stalled, so the edge was not used */
-    uint32_t stampStalls; /* dropped because the systimer read bracket stretched */
-    uint32_t phcStalls;   /* dropped because the PHC read bracket stretched */
+    uint32_t stampStalls; /* dropped because the mono read took longer than its floor */
+    uint32_t phcStalls;   /* dropped because the PHC read took longer than its floor */
     int64_t  lastNs;
     int64_t  minNs; /* the floor: the fixed path, which the fit absorbs */
     int64_t  maxNs;
@@ -28,8 +28,8 @@ struct Stats {
     int64_t  phcFloorNs;
     int64_t  lastStampTrimNs;
     int64_t  lastPhcLateNs;
-    /* How long this edge's PHC read took. The register is reached over
-     * MDIO and the counter latches inside that transaction. */
+    /* How long this edge's PHC read took. ptp::nowNs() reads the EMAC
+     * PTP registers directly, with no bus transaction. */
     int64_t  lastPhcReadNs;
     int64_t  lastStampSpanNs;
     int64_t  lastPhcSpanNs;
@@ -39,6 +39,14 @@ struct Stats {
     int64_t  lastPhcStallSpanNs;
     int64_t  maxStampSpanNs;
     int64_t  maxPhcSpanNs;
+    /* CPU cycles the reads themselves took. The GPTimer spans above also
+     * include the bracket reads, so only these decide a stall. */
+    uint32_t lastMonoCycles;
+    uint32_t minMonoCycles;
+    uint32_t maxMonoCycles;
+    uint32_t lastPhcCycles;
+    uint32_t minPhcCycles;
+    uint32_t maxPhcCycles;
     int64_t  phcReadMinNs;
     int64_t  phcReadMaxNs;
     uint32_t phcReadHist[6];
@@ -73,9 +81,10 @@ struct Edge {
     bool    placed;    /* false: a read stalled between its brackets, so drop the edge */
 };
 
-/* The handler's three probe reads, around its mono stamp and its PHC read.
- * A stall inside a bracket cannot be placed, so the brackets are what decide
- * whether the edge is used at all. */
+/* The handler's probe reads, around its mono stamp and its PHC read.
+ * The GPTimer brackets place each read against the edge. The cycle
+ * brackets, taken inside the same calls, time each read alone, so a
+ * slow bracket read cannot drop a good edge. */
 void beforeStamp();
 void afterStamp();
 void afterPhc();

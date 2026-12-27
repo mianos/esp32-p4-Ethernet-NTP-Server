@@ -1523,6 +1523,12 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
                     static_cast<double>(latency.lastPhcStallSpanNs));
         doc.AddItem("pps_latency_max_stamp_span_ns", static_cast<double>(latency.maxStampSpanNs));
         doc.AddItem("pps_latency_max_phc_span_ns", static_cast<double>(latency.maxPhcSpanNs));
+        doc.AddItem("pps_latency_mono_cycles", static_cast<double>(latency.lastMonoCycles));
+        doc.AddItem("pps_latency_mono_cycles_min", static_cast<double>(latency.minMonoCycles));
+        doc.AddItem("pps_latency_mono_cycles_max", static_cast<double>(latency.maxMonoCycles));
+        doc.AddItem("pps_latency_phc_cycles", static_cast<double>(latency.lastPhcCycles));
+        doc.AddItem("pps_latency_phc_cycles_min", static_cast<double>(latency.minPhcCycles));
+        doc.AddItem("pps_latency_phc_cycles_max", static_cast<double>(latency.maxPhcCycles));
         /* The two floors, and this edge's corrections, so the difference
          * between the served-time anchors can be read off. */
         doc.AddItem("pps_stamp_floor_ns", static_cast<double>(latency.stampFloorNs));
@@ -1731,6 +1737,12 @@ static constexpr const char *kPolled[] = {
     "pps_latency_last_phc_stall_span_ns",
     "pps_latency_max_stamp_span_ns",
     "pps_latency_max_phc_span_ns",
+    "pps_latency_mono_cycles",
+    "pps_latency_mono_cycles_min",
+    "pps_latency_mono_cycles_max",
+    "pps_latency_phc_cycles",
+    "pps_latency_phc_cycles_min",
+    "pps_latency_phc_cycles_max",
     "pps_latency_hist",
     "pps_stamp_floor_ns",
     "pps_phc_floor_ns",
