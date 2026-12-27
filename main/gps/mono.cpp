@@ -1,32 +1,27 @@
-/* The mono counter at the resolution a PPS edge needs: the systimer's own ticks.
- *
- * esp_timer reports microseconds by dividing this counter by 16. Reading it
- * here is a finer look at the same epoch, not a second time base, so the rate
- * error the servo measures stays the crystal's. Consumers that compare a stamp
- * with esp_timer_get_time() still agree within a microsecond. */
+/* The mono counter at the resolution a PPS edge needs: a dedicated GPTimer
+ * clocked from XTAL, aligned once to esp_timer's epoch. It has no snapshot
+ * register shared with the system timer, so another core cannot perturb it. */
 #include "gps/mono.h"
 
 #include <atomic>
 
 #include "esp_log.h"
-#include "esp_private/systimer.h"
+#include "driver/gptimer.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "hal/systimer_ll.h"
-#include "soc/systimer_struct.h"
 
 namespace mono {
 namespace {
 
 constexpr const char *TAG = "mono";
 
-/* The P4 wires the systimer to XTAL and divides by a fixed 2.5: 40 MHz becomes
- * 16 MHz, so a tick is 62.5 ns. esp_timer divides the same counter by this to
- * report microseconds. */
-constexpr int64_t kTicksPerUs = 16;
+/* XTAL is 40 MHz; the timer counts it directly, 25 ns a tick. */
+constexpr int64_t kTickNs = 25;
 
 std::atomic<bool> s_live{false};
+gptimer_handle_t s_timer = nullptr;
+int64_t s_offsetNs = 0;
 std::atomic<uint32_t> s_reads{0};
 std::atomic<uint32_t> s_snapshotSpins{0};
 std::atomic<uint32_t> s_maxSnapshotSpins{0};
@@ -34,63 +29,34 @@ std::atomic<uint32_t> s_snapshotSlowReads{0};
 std::atomic<uint32_t> s_lowHighLoops{0};
 std::atomic<uint32_t> s_slowReads{0};
 std::atomic<uint32_t> s_maxLowHighLoops{0};
-constexpr uint32_t kSnapshotSlowSpins = 8;
 
-/* systimer_hal_get_counter_value() without the HAL's context: latch, wait for
- * the latch, then read low, high and low again so a carry between the reads
- * cannot tear the value. */
-uint64_t IRAM_ATTR ticks()
+/* The counter is a dedicated GPTimer on XTAL. It has no snapshot register
+ * shared with esp_timer, so no other core can perturb the edge read. */
+int64_t ticksNs()
 {
-    s_reads.fetch_add(1, std::memory_order_relaxed);
-    systimer_ll_counter_snapshot(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
-    uint32_t spins = 0;
-    while (!systimer_ll_is_counter_value_valid(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER)) {
-        ++spins;
+    if (s_timer == nullptr) {
+        return -1;
     }
-    if (spins != 0) {
-        s_snapshotSpins.fetch_add(spins, std::memory_order_relaxed);
-        if (spins >= kSnapshotSlowSpins) {
-            s_snapshotSlowReads.fetch_add(1, std::memory_order_relaxed);
-        }
-        uint32_t maxSpins = s_maxSnapshotSpins.load(std::memory_order_relaxed);
-        if (spins > maxSpins) {
-            s_maxSnapshotSpins.store(spins, std::memory_order_relaxed);
-        }
+    unsigned long long raw = 0;
+    if (gptimer_get_raw_count(s_timer, &raw) != ESP_OK) {
+        return -1;
     }
-    uint32_t low   = systimer_ll_get_counter_value_low(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
-    uint32_t high  = 0;
-    uint32_t again = 0;
-    uint32_t loops = 0;
-    do {
-        again = low;
-        high  = systimer_ll_get_counter_value_high(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
-        low   = systimer_ll_get_counter_value_low(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
-        ++loops;
-    } while (low != again);
-    s_lowHighLoops.fetch_add(loops, std::memory_order_relaxed);
-    if (loops > 1) {
-        s_slowReads.fetch_add(1, std::memory_order_relaxed);
-    }
-    uint32_t max = s_maxLowHighLoops.load(std::memory_order_relaxed);
-    if (loops > max) {
-        s_maxLowHighLoops.store(loops, std::memory_order_relaxed);
-    }
-    return (static_cast<uint64_t>(high) << 32) | low;
+    return s_offsetNs + static_cast<int64_t>(raw) * kTickNs;
 }
 
 }  // namespace
 
 int64_t IRAM_ATTR nowNs()
 {
-    /* Before reading, not after: the wait for the latch inside ticks() would
-     * spin here, in the handler, if the counter were not running. */
+    s_reads.fetch_add(1, std::memory_order_relaxed);
     if (!s_live.load(std::memory_order_relaxed)) {
         return esp_timer_get_time() * 1000;
     }
-    const int64_t now = static_cast<int64_t>(ticks());
-    const int64_t us  = now / kTicksPerUs;
-    /* The ticks that do not make a microsecond still carry 62.5 ns each. */
-    return us * 1000 + (now % kTicksPerUs) * 1000 / kTicksPerUs;
+    const int64_t now = ticksNs();
+    if (now < 0) {
+        return esp_timer_get_time() * 1000;
+    }
+    return now;
 }
 
 bool stats(Stats *out)
@@ -121,34 +87,52 @@ void resetStats()
 
 bool begin()
 {
-    /* A wrong divisor would scale every edge, and the servo would answer with a
-     * rate error no crystal has. Compare the counter with esp_timer over 20 ms
-     * before the first edge is stamped. */
-    const int64_t ticksBefore = static_cast<int64_t>(ticks());
-    const int64_t usBefore    = esp_timer_get_time();
+    gptimer_config_t config = {};
+    config.clk_src          = GPTIMER_CLK_SRC_XTAL;
+    config.direction        = GPTIMER_COUNT_UP;
+    config.resolution_hz    = 40000000;
+    esp_err_t err           = gptimer_new_timer(&config, &s_timer);
+    if (err == ESP_OK) {
+        err = gptimer_enable(s_timer);
+    }
+    if (err == ESP_OK) {
+        err = gptimer_start(s_timer);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "mono GPTimer unavailable: %s", esp_err_to_name(err));
+        if (s_timer != nullptr) {
+            gptimer_disable(s_timer);
+            gptimer_del_timer(s_timer);
+            s_timer = nullptr;
+        }
+        s_live.store(false, std::memory_order_relaxed);
+        return false;
+    }
+
+    unsigned long long raw = 0;
+    (void)gptimer_get_raw_count(s_timer, &raw);
+    const int64_t us = esp_timer_get_time();
+    s_offsetNs       = us * 1000 - static_cast<int64_t>(raw) * kTickNs;
+    s_reads.store(0, std::memory_order_relaxed);
+
+    const int64_t rawBefore = static_cast<int64_t>(raw);
+    const int64_t usBefore  = us;
     vTaskDelay(pdMS_TO_TICKS(20));
-    const int64_t ticksAfter = static_cast<int64_t>(ticks());
-    const int64_t usAfter    = esp_timer_get_time();
-
-    const int64_t deltaTicks = ticksAfter - ticksBefore;
-    const int64_t deltaUs    = usAfter - usBefore;
-    const int64_t expected   = deltaUs * kTicksPerUs;
-    const int64_t error =
-        deltaTicks > expected ? deltaTicks - expected : expected - deltaTicks;
-    /* One percent: the delay is not exact, and four reads sit between the two
-     * samples. */
-    const bool ok = deltaUs > 0 && deltaTicks > 0 && error * 100 <= expected;
-
+    unsigned long long rawAfter = 0;
+    const int64_t usAfter       = esp_timer_get_time();
+    (void)gptimer_get_raw_count(s_timer, &rawAfter);
+    const int64_t deltaRaw = static_cast<int64_t>(rawAfter) - rawBefore;
+    const int64_t deltaUs  = usAfter - usBefore;
+    const int64_t expected = deltaUs * 1000 / kTickNs;
+    const int64_t error    = deltaRaw > expected ? deltaRaw - expected : expected - deltaRaw;
+    const bool ok = deltaUs > 0 && deltaRaw > 0 && error * 100 <= expected;
     s_live.store(ok, std::memory_order_relaxed);
     if (ok) {
-        ESP_LOGI(TAG, "mono: %lld ticks in %lld us -- the edge stamp is 62.5 ns",
-                 static_cast<long long>(deltaTicks), static_cast<long long>(deltaUs));
+        ESP_LOGI(TAG, "mono: GPTimer XTAL %lld ticks in %lld us, 25 ns tick",
+                 static_cast<long long>(deltaRaw), static_cast<long long>(deltaUs));
     } else {
-        ESP_LOGE(TAG,
-                 "mono: %lld ticks in %lld us, not %lld a us -- the edge stamp stays "
-                 "on esp_timer's microseconds",
-                 static_cast<long long>(deltaTicks), static_cast<long long>(deltaUs),
-                 static_cast<long long>(kTicksPerUs));
+        ESP_LOGE(TAG, "mono: GPTimer rate check failed: %lld ticks in %lld us",
+                 static_cast<long long>(deltaRaw), static_cast<long long>(deltaUs));
     }
     return ok;
 }
