@@ -1669,7 +1669,7 @@ MOVING_LIMITS = {
 # an hour, which reads as a few thousand per million and tells the reader
 # nothing. Counted per hour with its own limit, three an hour is a Tuesday and
 # thirty is a fault.
-MISSING_PPS_LIMIT = 12.0
+REJECTED_PPS_LIMIT = 12.0
 
 
 def counter_snapshot(health: dict[str, Any], info: dict[str, Any]) -> dict[str, int]:
@@ -1791,16 +1791,11 @@ def build(poller: Poller) -> dict[str, Any]:
         window_s = uptime - base[0]
         snap = base[1]
     settled = window_s is not None
-    # Pulses the board is short of. pps_count starts when the first pulse
-    # arrives and uptime starts at boot, so the shortfall also carries the
-    # seconds before the receiver's first pulse -- a few, on a warm start.
-    short_now = max(0, int(uptime) - edges)
-    short_base = None if snap is None else max(
-        0, int(snap.get("uptime_s") or 0) - int(snap.get("pps") or 0))
-    probe_now = integer(info.get("pps_latency_dropped")) or 0
-    probe_base = None if snap is None else (integer(snap.get("probe_drops")) or 0)
-    missing_now = max(0, short_now - probe_now)
-    missing_base = None if snap is None else max(0, short_base - (probe_base or 0))
+    # One quality value: a pulse arrived but the timing probe could not place
+    # it. The old uptime-minus-pps_count derivation mixed in boot residue and
+    # this same rejection, so it was removed.
+    rejected_now = integer(info.get("pps_latency_dropped")) or 0
+    rejected_base = None if snap is None else (integer(snap.get("probe_drops")) or 0)
 
     def since_of(key: str) -> int | None:
         """The counter as it stood at the baseline, or None if there is none."""
@@ -1866,18 +1861,10 @@ def build(poller: Poller) -> dict[str, Any]:
             # extra signals, so the panel shows the physical fact instead: how
             # many pulses the board is short of. The two counters go in the
             # tooltip as the pair they are.
-            _moving("missing_pps", "missing pulses", missing_now, uptime,
-                    "no GPS pulse for that second; the next edge is refused too",
-                    per_hour=True, since=missing_base, window_s=window_s,
-                    settled=settled, limit=MISSING_PPS_LIMIT,
-                    parts={
-                        "frames with no accepted edge": integer(health.get("gps_anchor_dup_edge")) or 0,
-                        "next edge refused": integer(health.get("gps_anchor_untrusted")) or 0,
-                    }),
-            _moving("probe_drops", "dropped edges", probe_now, uptime,
-                    "PPS edge discarded because the latency probe could not place it",
-                    per_hour=True, since=probe_base, window_s=window_s,
-                    settled=settled, limit=MISSING_PPS_LIMIT),
+            _moving("rejected_pulses", "rejected pulses", rejected_now, uptime,
+                    "pulse arrived but failed the timing-quality probe",
+                    per_hour=True, since=rejected_base, window_s=window_s,
+                    settled=settled, limit=REJECTED_PPS_LIMIT),
             _moving("rate_resets", "rate fit resets", health.get("gps_rate_resets"),
                     uptime, "rate window refitted",
                     per_hour=True, since=since_of("rate_resets"),
