@@ -54,7 +54,6 @@ constexpr int               kBuckets    = 6;
  * stall, not a path. Its own namespace: never printed by `config`, never reset
  * with one. */
 constexpr const char *kNvsNamespace = "pps";
-constexpr const char *kNvsStampKey  = "stamp_floor";
 constexpr const char *kNvsPhcKey    = "phc_floor";
 constexpr int64_t     kFloorMinNs   = 1;
 /* An edge this close to the floor is evidence that the floor is a property of
@@ -102,18 +101,14 @@ uint32_t s_cyclePhcEnd;
 uint32_t s_minPhcCycles  = UINT32_MAX;
 uint32_t s_lastPhcCycles;
 uint32_t s_maxPhcCycles;
-int64_t  s_minStampAtNs   = INT64_MAX;
 int64_t  s_minPhcAtNs     = INT64_MAX;
-int64_t  s_minStampSpanNs = INT64_MAX;
 int64_t  s_minPhcSpanNs   = INT64_MAX;
 int64_t  s_lastPhcLateNs;
 int64_t  s_lastPhcReadNs;
 std::atomic<uint32_t> s_dropped{0};
 std::atomic<uint32_t> s_phcStalls{0};
-int64_t s_lastStampSpanNs;
 int64_t s_lastPhcSpanNs;
 int64_t s_lastPhcStallSpanNs;
-int64_t s_maxStampSpanNs;
 int64_t s_maxPhcSpanNs;
 int64_t s_captureOffsetNs = 0;
 int64_t s_phcReadMinNs = INT64_MAX;
@@ -122,24 +117,19 @@ uint32_t s_phcReadHist[kBuckets];
 
 /* The floors a previous boot saved and this one started from, and this boot's
  * own best before that seed. Handler-only; stats() publishes them. */
-int64_t s_bootStampAtNs;
 int64_t s_bootPhcAtNs;
-int64_t s_seenStampAtNs = INT64_MAX;
 int64_t s_seenPhcAtNs   = INT64_MAX;
 bool    s_seeded;
 /* How many edges have landed within kFloorBandNs of each floor. Handler-only;
  * it is what says the floor may be saved. */
-uint32_t s_stampBand;
 uint32_t s_phcBand;
 
 /* What NVS holds as far as this boot knows, and whether a write is in flight.
  * 32 bits, so a task can read them without a lock; a floor is thousands of ns. */
-std::atomic<int32_t>  s_savedStampNs{0};
 std::atomic<int32_t>  s_savedPhcNs{0};
 std::atomic<uint32_t> s_writes{0};
 std::atomic<int64_t>  s_lastPersistUs{0};
 std::atomic<bool>     s_persisting{false};
-int32_t               s_pendingStampNs;
 int32_t               s_pendingPhcNs;
 unsigned              s_pendingWhich = 0; /* the floors the verdict named */
 bool                  s_riseChecked;
@@ -190,27 +180,19 @@ void loadFloors()
         return;
     }
 
-    int64_t         stamp    = 0;
-    int64_t         phc      = 0;
-    const esp_err_t stampErr = nvs_get_i64(handle, kNvsStampKey, &stamp);
-    const esp_err_t phcErr   = nvs_get_i64(handle, kNvsPhcKey, &phc);
+    int64_t         phc    = 0;
+    const esp_err_t phcErr = nvs_get_i64(handle, kNvsPhcKey, &phc);
     nvs_close(handle);
 
-    if (usableFloor(stampErr, stamp)) {
-        s_bootStampAtNs = stamp;
-        s_minStampAtNs  = stamp;
-    }
     if (usableFloor(phcErr, phc)) {
         s_bootPhcAtNs = phc;
         s_minPhcAtNs  = phc;
     }
 
-    s_savedStampNs.store(static_cast<int32_t>(s_bootStampAtNs));
     s_savedPhcNs.store(static_cast<int32_t>(s_bootPhcAtNs));
-    s_seeded = s_bootStampAtNs != 0 || s_bootPhcAtNs != 0;
+    s_seeded = s_bootPhcAtNs != 0;
     if (s_seeded) {
-        ESP_LOGI(TAG, "floors from NVS: stamp %lld ns, phc %lld ns",
-                 static_cast<long long>(s_bootStampAtNs),
+        ESP_LOGI(TAG, "floor from NVS: phc %lld ns",
                  static_cast<long long>(s_bootPhcAtNs));
     }
 }
@@ -219,18 +201,13 @@ void loadFloors()
  * decoder must not be waiting on that when the next UBX frame lands. */
 void persistTaskEntry(void *)
 {
-    const int64_t stamp = s_pendingStampNs;
     const int64_t phc   = s_pendingPhcNs;
-    const bool    doStamp = (s_pendingWhich & floor_persist::kStamp) != 0;
-    const bool    doPhc   = (s_pendingWhich & floor_persist::kPhc) != 0;
+    const bool    doPhc = (s_pendingWhich & floor_persist::kPhc) != 0;
 
     nvs_handle_t handle = 0;
     esp_err_t    err    = nvs_open(kNvsNamespace, NVS_READWRITE, &handle);
     if (err == ESP_OK) {
-        if (doStamp) {
-            err = nvs_set_i64(handle, kNvsStampKey, stamp);
-        }
-        if (err == ESP_OK && doPhc) {
+        if (doPhc) {
             err = nvs_set_i64(handle, kNvsPhcKey, phc);
         }
         if (err == ESP_OK) {
@@ -241,19 +218,14 @@ void persistTaskEntry(void *)
 
     s_lastPersistUs.store(esp_timer_get_time());
     if (err == ESP_OK) {
-        if (doStamp) {
-            s_savedStampNs.store(static_cast<int32_t>(stamp));
-        }
         if (doPhc) {
             s_savedPhcNs.store(static_cast<int32_t>(phc));
         }
         s_writes.fetch_add(1);
-        ESP_LOGI(TAG, "floors saved: stamp %lld ns, phc %lld ns",
-                 static_cast<long long>(doStamp ? stamp : -1),
-                 static_cast<long long>(doPhc ? phc : -1));
+        ESP_LOGI(TAG, "floor saved: phc %lld ns", static_cast<long long>(doPhc ? phc : -1));
     } else {
         /* Left pending; the gap keeps the retry to ten minutes. */
-        ESP_LOGW(TAG, "save floors: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "save floor: %s", esp_err_to_name(err));
     }
 
     s_persisting.store(false);
@@ -262,10 +234,9 @@ void persistTaskEntry(void *)
 
 /* Hand the floors to their own task. The pending values are set before the
  * in-flight flag, so the task never reads a half-written request. */
-void startPersist(const unsigned which, const int32_t stamp, const int32_t phc)
+void startPersist(const unsigned which, const int32_t phc)
 {
     s_pendingWhich    = which;
-    s_pendingStampNs  = stamp;
     s_pendingPhcNs    = phc;
     s_persisting.store(true);
     if (xTaskCreatePinnedToCore(persistTaskEntry, "pps_nvs", kPersistStack, nullptr,
@@ -366,7 +337,6 @@ void IRAM_ATTR captureEdge()
     /* The captured register first: the raw read is a software capture into that
      * same register and would overwrite it. */
     gptimer_get_captured_count(s_timer, &s_cap);
-    gptimer_get_raw_count(s_timer, &s_read[0]);
 }
 
 void IRAM_ATTR beforePhc()
@@ -464,18 +434,8 @@ Edge IRAM_ATTR finish(bool phcRead, const int64_t fallbackStampNs)
 
     int64_t phcLate = 0;
     if (matched) {
-        const int64_t stampAtNs   = ticksNs(s_read[0], s_cap);
-        const int64_t phcAtNs     = ticksNs(s_read[1], s_cap);
-        const int64_t stampSpanNs = ticksNs(s_read[1], s_read[0]);
-        const int64_t phcSpanNs   = ticksNs(s_read[2], s_read[1]);
-        lower(s_minStampAtNs, stampAtNs);
-        lower(s_minStampSpanNs, stampSpanNs);
-        lower(s_seenStampAtNs, stampAtNs);
-        if (stampAtNs - s_minStampAtNs <= kFloorBandNs) {
-            ++s_stampBand;
-        }
-        s_lastStampSpanNs = stampSpanNs;
-        raise(s_maxStampSpanNs, stampSpanNs);
+        const int64_t phcAtNs   = ticksNs(s_read[1], s_cap);
+        const int64_t phcSpanNs = ticksNs(s_read[2], s_read[1]);
         if (phcRead) {
             const int64_t phcReadNs = phcSpanNs;
             lower(s_minPhcAtNs, phcAtNs);
@@ -584,16 +544,12 @@ bool stats(Stats *out)
         copy.lastNs    = s_lastNs;
         copy.minNs     = sentinel(s_minNs);
         copy.maxNs     = s_maxNs;
-        copy.stampFloorNs    = sentinel(s_minStampAtNs);
         copy.phcFloorNs      = sentinel(s_minPhcAtNs);
         copy.lastPhcLateNs   = s_lastPhcLateNs;
         copy.lastPhcReadNs   = s_lastPhcReadNs;
-        copy.lastStampSpanNs = s_lastStampSpanNs;
         copy.lastPhcSpanNs   = s_lastPhcSpanNs;
-        copy.minStampSpanNs  = sentinel(s_minStampSpanNs);
         copy.minPhcSpanNs    = sentinel(s_minPhcSpanNs);
         copy.lastPhcStallSpanNs   = s_lastPhcStallSpanNs;
-        copy.maxStampSpanNs       = s_maxStampSpanNs;
         copy.maxPhcSpanNs         = s_maxPhcSpanNs;
         copy.lastPhcCycles        = s_lastPhcCycles;
         copy.minPhcCycles         = sentinel(s_minPhcCycles);
@@ -601,13 +557,9 @@ bool stats(Stats *out)
         copy.phcReadMinNs    = sentinel(s_phcReadMinNs);
         copy.phcReadMaxNs    = s_phcReadMaxNs;
         std::memcpy(copy.phcReadHist, s_phcReadHist, sizeof copy.phcReadHist);
-        copy.storedStampNs   = s_savedStampNs.load(std::memory_order_relaxed);
         copy.storedPhcNs     = s_savedPhcNs.load(std::memory_order_relaxed);
-        copy.seedStampNs     = s_bootStampAtNs;
         copy.seedPhcNs       = s_bootPhcAtNs;
-        copy.stampBand       = s_stampBand;
         copy.phcBand         = s_phcBand;
-        copy.seenStampNs     = sentinel(s_seenStampAtNs);
         copy.seenPhcNs       = sentinel(s_seenPhcAtNs);
         copy.seeded          = s_seeded;
         copy.writes          = s_writes.load(std::memory_order_relaxed);
@@ -626,41 +578,21 @@ void service()
         return;
     }
 
-    /* A boot whose own best stays well above the saved floor is on a slower path
-     * than the one that was saved, and the saved figure would then bias served
-     * time. Said once; nothing is adjusted behind the operator's back. */
-    const bool stampRose = s_bootStampAtNs != 0 && probe.seenStampNs != 0 &&
-                           probe.seenStampNs - s_bootStampAtNs > kFloorRiseNs;
+    /* A boot whose own best stays well above the saved PHC floor is on a
+     * slower path than the one that was saved. Said once; nothing is changed
+     * behind the operator's back. */
     const bool phcRose = s_bootPhcAtNs != 0 && probe.seenPhcNs != 0 &&
                          probe.seenPhcNs - s_bootPhcAtNs > kFloorRiseNs;
-    if (!s_riseChecked && (stampRose || phcRose) && probe.edges >= kFloorRiseEdges) {
+    if (!s_riseChecked && phcRose && probe.edges >= kFloorRiseEdges) {
         s_riseChecked = true;
-        ESP_LOGW(TAG, "floor rose: stamp best %lld ns against %lld ns saved, "
-                      "phc best %lld ns against %lld ns saved",
-                 static_cast<long long>(probe.seenStampNs),
-                 static_cast<long long>(s_bootStampAtNs),
+        ESP_LOGW(TAG, "PHC floor rose: best %lld ns against %lld ns saved",
                  static_cast<long long>(probe.seenPhcNs),
                  static_cast<long long>(s_bootPhcAtNs));
 
-        /* Corroborated by kFloorRiseEdges edges, so the path moved rather
-         * than this boot being unlucky. Re-seed only the floors that are
-         * stale, or the stale one biases every boot after it. */
-        unsigned which = 0;
-        if (floor_persist::stale(probe.seenStampNs, s_bootStampAtNs)) {
-            which |= floor_persist::kStamp;
-        }
-        if (floor_persist::stale(probe.seenPhcNs, s_bootPhcAtNs)) {
-            which |= floor_persist::kPhc;
-        }
-        if (which != 0 && !s_persisting.load()) {
-            ESP_LOGW(TAG, "re-seeding the stale floors to this boot's");
-            startPersist(which,
-                         (which & floor_persist::kStamp)
-                             ? static_cast<int32_t>(probe.seenStampNs)
-                             : 0,
-                         (which & floor_persist::kPhc)
-                             ? static_cast<int32_t>(probe.seenPhcNs)
-                             : 0);
+        if (floor_persist::stale(probe.seenPhcNs, s_bootPhcAtNs) &&
+            !s_persisting.load()) {
+            ESP_LOGW(TAG, "re-seeding the stale PHC floor to this boot's");
+            startPersist(floor_persist::kPhc, static_cast<int32_t>(probe.seenPhcNs));
         }
     }
 
@@ -671,11 +603,11 @@ void service()
     const int64_t      nowUs = esp_timer_get_time();
     const int64_t      last  = s_lastPersistUs.load();
     floor_persist::Gate gate;
-    gate.stampFloorNs = probe.stampFloorNs;
+    gate.stampFloorNs = 0;
     gate.phcFloorNs   = probe.phcFloorNs;
-    gate.savedStampNs = s_savedStampNs.load();
+    gate.savedStampNs = 0;
     gate.savedPhcNs   = s_savedPhcNs.load();
-    gate.stampBand    = probe.stampBand;
+    gate.stampBand    = 0;
     gate.phcBand      = probe.phcBand;
     gate.edges        = probe.edges;
     gate.wroteBefore  = last != 0;
@@ -689,9 +621,9 @@ void service()
     /* Only the floors that justified the write. Writing both meant a boot whose
      * PHC floor had got worse still overwrote a better one, as long as the stamp
      * floor had improved -- the case this module exists for. */
-    startPersist(verdict.which,
-                 (verdict.which & floor_persist::kStamp) ? static_cast<int32_t>(probe.stampFloorNs) : 0,
-                 (verdict.which & floor_persist::kPhc) ? static_cast<int32_t>(probe.phcFloorNs) : 0);
+    if (verdict.which & floor_persist::kPhc) {
+        startPersist(floor_persist::kPhc, static_cast<int32_t>(probe.phcFloorNs));
+    }
 }
 
 }  // namespace pps_latency

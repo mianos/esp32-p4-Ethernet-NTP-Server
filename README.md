@@ -915,13 +915,10 @@ microsecond predicts.
   the network stack therefore cannot hold the edge off. IDF's tick, idle task
   and flash-write parking still run on core 1. `tasks` and `intr` on the
   console show who is where.
-- A GPTimer capture, latched by the edge through the ETM, is read beside each
-clock read in the handler. The fixed path to the systimer stamp
-(`pps_stamp_floor_ns`, about 2.7 µs) is absorbed by the fit. The excess over it
-is subtracted from the stamps, and an edge whose clock read was itself stalled
-is dropped (`pps_latency_dropped`). The drop reasons are split into
-`pps_latency_stamp_stalls` and `pps_latency_phc_stalls`. The PHC read has its
-own `pps_phc_read_hist` and min/max fields in `/gps/info`.
+- A GPTimer capture, latched by the edge through the ETM, is the edge stamp.
+The PHC read is corrected against the capture-to-PHC wait. An edge whose PHC
+read itself stalls is dropped (`pps_latency_dropped`). The PHC read has its own
+`pps_phc_read_hist` and min/max fields in `/gps/info`.
 - The floors measure the fixed part of the path. The firmware saves them to
 NVS (namespace `pps`), and the next boot starts from them instead of relearning.
 The counters are `pps_floor_seeded`, `pps_floor_writes`, and three groups:

@@ -1509,20 +1509,15 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         doc.AddItem("pps_latency_unmatched", static_cast<double>(latency.unmatched));
         doc.AddItem("pps_latency_dropped", static_cast<double>(latency.dropped));
         doc.AddItem("pps_latency_phc_stalls", static_cast<double>(latency.phcStalls));
-        doc.AddItem("pps_latency_stamp_span_ns", static_cast<double>(latency.lastStampSpanNs));
         doc.AddItem("pps_latency_phc_span_ns", static_cast<double>(latency.lastPhcSpanNs));
-        doc.AddItem("pps_latency_stamp_span_min_ns", static_cast<double>(latency.minStampSpanNs));
         doc.AddItem("pps_latency_phc_span_min_ns", static_cast<double>(latency.minPhcSpanNs));
         doc.AddItem("pps_latency_last_phc_stall_span_ns",
                     static_cast<double>(latency.lastPhcStallSpanNs));
-        doc.AddItem("pps_latency_max_stamp_span_ns", static_cast<double>(latency.maxStampSpanNs));
         doc.AddItem("pps_latency_max_phc_span_ns", static_cast<double>(latency.maxPhcSpanNs));
         doc.AddItem("pps_latency_phc_cycles", static_cast<double>(latency.lastPhcCycles));
         doc.AddItem("pps_latency_phc_cycles_min", static_cast<double>(latency.minPhcCycles));
         doc.AddItem("pps_latency_phc_cycles_max", static_cast<double>(latency.maxPhcCycles));
-        /* The two floors, and this edge's corrections, so the difference
-         * between the served-time anchors can be read off. */
-        doc.AddItem("pps_stamp_floor_ns", static_cast<double>(latency.stampFloorNs));
+        /* The PHC floor and this edge's correction. */
         doc.AddItem("pps_phc_floor_ns", static_cast<double>(latency.phcFloorNs));
         doc.AddItem("pps_phc_late_ns", static_cast<double>(latency.lastPhcLateNs));
         doc.AddItem("pps_phc_read_ns", static_cast<double>(latency.lastPhcReadNs));
@@ -1534,17 +1529,14 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
                                 latency.phcReadHist[3], latency.phcReadHist[4],
                                 latency.phcReadHist[5]));
         /* What NVS holds as far as this boot knows, what it was seeded with,
-         * what this boot reaches on its own, and how many times the floors have
+         * what this boot reaches on its own, and how many times the floor has
          * been saved. Equal stored figures on two consecutive boots mean this
          * boot kept the last calibration. storedNs below seedNs means this boot
          * has since found a faster path. */
         doc.AddItem("pps_floor_seeded", latency.seeded);
         doc.AddItem("pps_floor_writes", static_cast<double>(latency.writes));
-        doc.AddItem("pps_floor_stored_stamp_ns", static_cast<double>(latency.storedStampNs));
         doc.AddItem("pps_floor_stored_phc_ns", static_cast<double>(latency.storedPhcNs));
-        doc.AddItem("pps_floor_seed_stamp_ns", static_cast<double>(latency.seedStampNs));
         doc.AddItem("pps_floor_seed_phc_ns", static_cast<double>(latency.seedPhcNs));
-        doc.AddItem("pps_floor_seen_stamp_ns", static_cast<double>(latency.seenStampNs));
         doc.AddItem("pps_floor_seen_phc_ns", static_cast<double>(latency.seenPhcNs));
         doc.AddItem("pps_latency_hist",
                     std::format("{}/{}/{}/{}/{}/{}", latency.hist[0], latency.hist[1],
@@ -1711,18 +1703,14 @@ static constexpr const char *kPolled[] = {
     "pps_latency_max_ns",
     "pps_latency_dropped",
     "pps_latency_phc_stalls",
-    "pps_latency_stamp_span_ns",
     "pps_latency_phc_span_ns",
-    "pps_latency_stamp_span_min_ns",
     "pps_latency_phc_span_min_ns",
     "pps_latency_last_phc_stall_span_ns",
-    "pps_latency_max_stamp_span_ns",
     "pps_latency_max_phc_span_ns",
     "pps_latency_phc_cycles",
     "pps_latency_phc_cycles_min",
     "pps_latency_phc_cycles_max",
     "pps_latency_hist",
-    "pps_stamp_floor_ns",
     "pps_phc_floor_ns",
     "pps_phc_late_ns",
     "pps_phc_read_ns",
@@ -1732,11 +1720,8 @@ static constexpr const char *kPolled[] = {
     "mono_reads",
     "pps_floor_seeded",
     "pps_floor_writes",
-    "pps_floor_seed_stamp_ns",
     "pps_floor_seed_phc_ns",
-    "pps_floor_stored_stamp_ns",
     "pps_floor_stored_phc_ns",
-    "pps_floor_seen_stamp_ns",
     "pps_floor_seen_phc_ns",
     "pvt_nano_ns",
     "pulse_offset_ns",

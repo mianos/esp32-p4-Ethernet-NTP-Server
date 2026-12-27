@@ -20,21 +20,16 @@ struct Stats {
     int64_t  lastNs;
     int64_t  minNs; /* the floor: the fixed path, which the fit absorbs */
     int64_t  maxNs;
-    /* The two floors this boot has learned, and what the last edge had
-     * taken off the PHC one. Their difference is what the two anchors
-     * served time can be taken from can disagree by. */
-    int64_t  stampFloorNs;
+    /* The PHC floor this boot has learned, and what the last edge had taken
+     * off it. */
     int64_t  phcFloorNs;
     int64_t  lastPhcLateNs;
     /* How long this edge's PHC read took. ptp::nowNs() reads the EMAC
      * PTP registers directly, with no bus transaction. */
     int64_t  lastPhcReadNs;
-    int64_t  lastStampSpanNs;
     int64_t  lastPhcSpanNs;
-    int64_t  minStampSpanNs;
     int64_t  minPhcSpanNs;
     int64_t  lastPhcStallSpanNs;
-    int64_t  maxStampSpanNs;
     int64_t  maxPhcSpanNs;
     /* CPU cycles the PHC read took. The GPTimer spans above also include
      * the bracket reads, so only these decide a stall. */
@@ -44,19 +39,13 @@ struct Stats {
     int64_t  phcReadMinNs;
     int64_t  phcReadMaxNs;
     uint32_t phcReadHist[6];
-    /* What NVS holds as far as this boot knows: the seed, then whatever this
-     * boot has since written back. The value this boot was seeded with, the
-     * best it has reached on its own, and how many times they have been saved.
+    /* What NVS holds for the PHC floor, the seed, and this boot's own best.
      * seenNs above seedNs means the path has got slower since it was saved. */
-    int64_t  storedStampNs;
     int64_t  storedPhcNs;
-    int64_t  seedStampNs;
     int64_t  seedPhcNs;
-    int64_t  seenStampNs;
     int64_t  seenPhcNs;
     /* Edges that landed within the persistence band of each floor: how well the
      * floor is corroborated, which decides whether it may be saved at all. */
-    uint32_t stampBand;
     uint32_t phcBand;
     bool     seeded;
     uint32_t writes;
