@@ -37,6 +37,8 @@ struct Stats {
     int64_t  minPhcSpanNs;
     int64_t  lastStampStallSpanNs;
     int64_t  lastPhcStallSpanNs;
+    int64_t  maxStampSpanNs;
+    int64_t  maxPhcSpanNs;
     int64_t  phcReadMinNs;
     int64_t  phcReadMaxNs;
     uint32_t phcReadHist[6];

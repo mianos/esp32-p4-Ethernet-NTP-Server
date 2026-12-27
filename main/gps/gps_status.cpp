@@ -594,6 +594,7 @@ void GpsTime::logLockChange()
             if (!m_lockResetDone) {
                 m_lockResetDone = true;
                 pps_latency::resetDropped();
+                mono::resetStats();
             }
             ESP_LOGI(TAG, "locked: stratum 1 from here on (PPS edges so far: %u, rate %+ld ppb)",
                      static_cast<unsigned>(st.ppsCount), static_cast<long>(st.ratePpb));

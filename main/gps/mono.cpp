@@ -29,9 +29,12 @@ constexpr int64_t kTicksPerUs = 16;
 std::atomic<bool> s_live{false};
 std::atomic<uint32_t> s_reads{0};
 std::atomic<uint32_t> s_snapshotSpins{0};
+std::atomic<uint32_t> s_maxSnapshotSpins{0};
+std::atomic<uint32_t> s_snapshotSlowReads{0};
 std::atomic<uint32_t> s_lowHighLoops{0};
 std::atomic<uint32_t> s_slowReads{0};
 std::atomic<uint32_t> s_maxLowHighLoops{0};
+constexpr uint32_t kSnapshotSlowSpins = 8;
 
 /* systimer_hal_get_counter_value() without the HAL's context: latch, wait for
  * the latch, then read low, high and low again so a carry between the reads
@@ -46,6 +49,13 @@ uint64_t IRAM_ATTR ticks()
     }
     if (spins != 0) {
         s_snapshotSpins.fetch_add(spins, std::memory_order_relaxed);
+        if (spins >= kSnapshotSlowSpins) {
+            s_snapshotSlowReads.fetch_add(1, std::memory_order_relaxed);
+        }
+        uint32_t maxSpins = s_maxSnapshotSpins.load(std::memory_order_relaxed);
+        if (spins > maxSpins) {
+            s_maxSnapshotSpins.store(spins, std::memory_order_relaxed);
+        }
     }
     uint32_t low   = systimer_ll_get_counter_value_low(&SYSTIMER, SYSTIMER_COUNTER_ESPTIMER);
     uint32_t high  = 0;
@@ -88,12 +98,25 @@ bool stats(Stats *out)
     if (out == nullptr) {
         return false;
     }
-    out->reads           = s_reads.load(std::memory_order_relaxed);
-    out->snapshotSpins   = s_snapshotSpins.load(std::memory_order_relaxed);
-    out->lowHighLoops    = s_lowHighLoops.load(std::memory_order_relaxed);
-    out->slowReads       = s_slowReads.load(std::memory_order_relaxed);
-    out->maxLowHighLoops = s_maxLowHighLoops.load(std::memory_order_relaxed);
+    out->reads             = s_reads.load(std::memory_order_relaxed);
+    out->snapshotSpins     = s_snapshotSpins.load(std::memory_order_relaxed);
+    out->maxSnapshotSpins  = s_maxSnapshotSpins.load(std::memory_order_relaxed);
+    out->snapshotSlowReads = s_snapshotSlowReads.load(std::memory_order_relaxed);
+    out->lowHighLoops      = s_lowHighLoops.load(std::memory_order_relaxed);
+    out->slowReads         = s_slowReads.load(std::memory_order_relaxed);
+    out->maxLowHighLoops   = s_maxLowHighLoops.load(std::memory_order_relaxed);
     return s_live.load(std::memory_order_relaxed);
+}
+
+void resetStats()
+{
+    s_reads.store(0, std::memory_order_relaxed);
+    s_snapshotSpins.store(0, std::memory_order_relaxed);
+    s_maxSnapshotSpins.store(0, std::memory_order_relaxed);
+    s_snapshotSlowReads.store(0, std::memory_order_relaxed);
+    s_lowHighLoops.store(0, std::memory_order_relaxed);
+    s_slowReads.store(0, std::memory_order_relaxed);
+    s_maxLowHighLoops.store(0, std::memory_order_relaxed);
 }
 
 bool begin()

@@ -22,11 +22,14 @@ int64_t nowNs();
 struct Stats {
     uint32_t reads;
     uint32_t snapshotSpins;
+    uint32_t maxSnapshotSpins;
+    uint32_t snapshotSlowReads;
     uint32_t lowHighLoops;
     uint32_t slowReads;
     uint32_t maxLowHighLoops;
 };
 bool stats(Stats *out);
+void resetStats();
 
 /* Confirms the tick against esp_timer, so a wrong divisor cannot scale every
  * edge and reach the servo as a rate error no crystal has. False: nowNs() stays

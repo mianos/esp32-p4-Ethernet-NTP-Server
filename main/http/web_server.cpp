@@ -791,7 +791,9 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
         mono::Stats monoStats = {};
         if (mono::stats(&monoStats)) {
             m.counter("ntpbox_mono_snapshot_spins_total", monoStats.snapshotSpins);
+            m.counter("ntpbox_mono_snapshot_slow_reads_total", monoStats.snapshotSlowReads);
             m.counter("ntpbox_mono_slow_reads_total", monoStats.slowReads);
+            m.gaugeInt("ntpbox_mono_max_snapshot_spins", monoStats.maxSnapshotSpins);
             m.gaugeInt("ntpbox_mono_max_lowhigh_loops", monoStats.maxLowHighLoops);
         }
     }
@@ -1519,6 +1521,8 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
                     static_cast<double>(latency.lastStampStallSpanNs));
         doc.AddItem("pps_latency_last_phc_stall_span_ns",
                     static_cast<double>(latency.lastPhcStallSpanNs));
+        doc.AddItem("pps_latency_max_stamp_span_ns", static_cast<double>(latency.maxStampSpanNs));
+        doc.AddItem("pps_latency_max_phc_span_ns", static_cast<double>(latency.maxPhcSpanNs));
         /* The two floors, and this edge's corrections, so the difference
          * between the served-time anchors can be read off. */
         doc.AddItem("pps_stamp_floor_ns", static_cast<double>(latency.stampFloorNs));
@@ -1555,6 +1559,9 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
     if (mono::stats(&monoStats)) {
         doc.AddItem("mono_reads", static_cast<double>(monoStats.reads));
         doc.AddItem("mono_snapshot_spins", static_cast<double>(monoStats.snapshotSpins));
+        doc.AddItem("mono_max_snapshot_spins", static_cast<double>(monoStats.maxSnapshotSpins));
+        doc.AddItem("mono_snapshot_slow_reads",
+                    static_cast<double>(monoStats.snapshotSlowReads));
         doc.AddItem("mono_lowhigh_loops", static_cast<double>(monoStats.lowHighLoops));
         doc.AddItem("mono_slow_reads", static_cast<double>(monoStats.slowReads));
         doc.AddItem("mono_max_lowhigh_loops", static_cast<double>(monoStats.maxLowHighLoops));
@@ -1722,6 +1729,8 @@ static constexpr const char *kPolled[] = {
     "pps_latency_phc_span_min_ns",
     "pps_latency_last_stamp_stall_span_ns",
     "pps_latency_last_phc_stall_span_ns",
+    "pps_latency_max_stamp_span_ns",
+    "pps_latency_max_phc_span_ns",
     "pps_latency_hist",
     "pps_stamp_floor_ns",
     "pps_phc_floor_ns",
@@ -1733,6 +1742,8 @@ static constexpr const char *kPolled[] = {
     "pps_phc_read_hist",
     "mono_reads",
     "mono_snapshot_spins",
+    "mono_max_snapshot_spins",
+    "mono_snapshot_slow_reads",
     "mono_lowhigh_loops",
     "mono_slow_reads",
     "mono_max_lowhigh_loops",
