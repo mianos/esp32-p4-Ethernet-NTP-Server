@@ -109,13 +109,16 @@ void testSettle()
     /* A floor no other edge agrees with is one lucky capture, not a path. */
     auto band       = settled(2600, 4475);
     band.stampBand  = floor_persist::kCorroborate - 1;
-    EXPECT("2 corroborating edges is not enough", false, due(band));
+    EXPECT("2 corroborating edges holds back only the stamp bit",
+           floor_persist::kPhc, floor_persist::judge(band).which);
     band.stampBand  = floor_persist::kCorroborate;
     EXPECT("3 corroborating edges is enough", true, due(band));
     band.phcBand    = floor_persist::kCorroborate - 1;
-    EXPECT("an uncorroborated PHC floor blocks the write", false, due(band));
+    EXPECT("an uncorroborated PHC floor holds back only the PHC bit",
+           floor_persist::kStamp, floor_persist::judge(band).which);
     band.phcBand = 0;
-    EXPECT("no edge near the PHC floor blocks the write", false, due(band));
+    EXPECT("no edge near the PHC floor holds back only the PHC bit",
+           floor_persist::kStamp, floor_persist::judge(band).which);
 }
 
 /* Nothing measured, or a write already running: the gate stays shut, and a
@@ -124,11 +127,13 @@ void testNotReady()
 {
     auto zero      = settled(2600, 4475);
     zero.stampFloorNs = 0;
-    EXPECT("no stamp floor measured yet", false, due(zero));
+    EXPECT("no stamp floor holds back only the stamp bit",
+           floor_persist::kPhc, floor_persist::judge(zero).which);
 
     auto zeroPhc   = settled(2600, 4475);
     zeroPhc.phcFloorNs = 0;
-    EXPECT("no PHC floor measured yet", false, due(zeroPhc));
+    EXPECT("no PHC floor holds back only the PHC bit",
+           floor_persist::kStamp, floor_persist::judge(zeroPhc).which);
 
     auto busy  = settled(2600, 4475);
     busy.inFlight = true;
@@ -152,7 +157,7 @@ void testGap()
 }
 
 /* A missing key reads back as zero, so a floor with nothing to improve on is
- * worth writing at once -- and the persist task writes both keys together. */
+ * worth writing at once, on its own if the other key is present. */
 void testMissingKey()
 {
     auto g       = settled(2650, 4525);

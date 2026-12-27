@@ -112,8 +112,8 @@ void IRAM_ATTR GpsTime::ppsIsr(void *arg)
      * still works. The normal path reads no mono timer. */
     const bool    probeUp  = pps_latency::running();
     const int64_t fallback = probeUp ? 0 : mono::nowNs();
-    pps_latency::beforeStamp();
-    pps_latency::afterStamp();
+    pps_latency::captureEdge();
+    pps_latency::beforePhc();
 
     /* The edge time comes from the ETM capture mapped to mono with the
      * calibrated timer offset; no mono GPTimer read is taken here. The PHC
@@ -208,7 +208,7 @@ esp_err_t GpsTime::beginInterruptEdge()
         err = gpio_isr_handler_add(kPpsPin, &GpsTime::ppsIsr, this);
     }
     if (err == ESP_OK) {
-        ESP_LOGI(TAG, "PPS edge: GPIO interrupt on core %d (stamp on entry)",
+        ESP_LOGI(TAG, "PPS edge: GPIO interrupt on core %d (hardware capture)",
                  static_cast<int>(xPortGetCoreID()));
     }
     return err;

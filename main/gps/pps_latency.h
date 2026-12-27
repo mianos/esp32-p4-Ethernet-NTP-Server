@@ -15,13 +15,13 @@ namespace pps_latency {
 struct Stats {
     uint32_t edges;
     uint32_t unmatched; /* the capture did not land between the reads */
-    uint32_t dropped;   /* a clock read was itself stalled, so the edge was not used */
+    uint32_t dropped;   /* the edge was not used: a stalled PHC read or a lost capture */
     uint32_t phcStalls;   /* dropped because the PHC read took longer than its floor */
     int64_t  lastNs;
     int64_t  minNs; /* the floor: the fixed path, which the fit absorbs */
     int64_t  maxNs;
-    /* The two floors the stamps are corrected against, and what the last
-     * edge had taken off each. Their difference is what the two anchors
+    /* The two floors this boot has learned, and what the last edge had
+     * taken off the PHC one. Their difference is what the two anchors
      * served time can be taken from can disagree by. */
     int64_t  stampFloorNs;
     int64_t  phcFloorNs;
@@ -36,8 +36,8 @@ struct Stats {
     int64_t  lastPhcStallSpanNs;
     int64_t  maxStampSpanNs;
     int64_t  maxPhcSpanNs;
-    /* CPU cycles the reads themselves took. The GPTimer spans above also
-     * include the bracket reads, so only these decide a stall. */
+    /* CPU cycles the PHC read took. The GPTimer spans above also include
+     * the bracket reads, so only these decide a stall. */
     uint32_t lastPhcCycles;
     uint32_t minPhcCycles;
     uint32_t maxPhcCycles;
@@ -72,14 +72,15 @@ esp_err_t begin(int pin);
 struct Edge {
     int64_t edgeNs;    /* the capture stamp mapped to the mono epoch */
     int64_t phcLateNs; /* the same for the PHC read, to subtract from it */
-    bool    placed;    /* false: the read itself exceeded its cycle floor */
+    bool    placed;    /* false: the PHC read stalled, or the capture was overwritten */
 };
 
-/* The PHC probe reads. The GPTimer brackets place the PHC read against the
- * edge; the cycle bracket times that read alone, so a slow bracket read
- * cannot drop a good edge. */
-void beforeStamp();
-void afterStamp();
+/* The probe reads, in ISR order: take the capture, then bracket the PHC
+ * read. The GPTimer brackets place the PHC read against the edge; the
+ * cycle bracket times that read alone, so a slow bracket read cannot
+ * drop a good edge. */
+void captureEdge();
+void beforePhc();
 void afterPhc();
 
 /* Publishes this edge's figures and returns its corrected stamps. Without a

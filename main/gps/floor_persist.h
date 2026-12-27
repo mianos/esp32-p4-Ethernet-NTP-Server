@@ -28,9 +28,9 @@ constexpr int64_t kImproveNs = 50;
 /* At most one write in this long, which bounds a path still walking down. */
 constexpr int64_t kGapUs = 600000000;
 
-/* Both floors are written together: they are properties of the same path from
- * the same board, and one without the other would seed the next boot with a
- * stamp figure measured against a different PHC figure. */
+/* Each floor is judged on its own: a floor this boot has corroborated and
+ * improved may be written even when the other has not, so a slow stamp path
+ * cannot hold a better PHC floor back. */
 enum Which : unsigned { kStamp = 1, kPhc = 2 };
 
 struct Gate {
@@ -80,16 +80,15 @@ struct Verdict {
 inline Verdict judge(const Gate &g)
 {
     Verdict v;
-    if (g.inFlight || g.stampFloorNs <= 0 || g.phcFloorNs <= 0) {
+    if (g.inFlight || g.edges < kSettleEdges) {
         return v;
     }
-    if (g.edges < kSettleEdges || !corroborated(g.stampBand) || !corroborated(g.phcBand)) {
-        return v;
-    }
-    if (worthSaving(g.stampFloorNs, g.savedStampNs)) {
+    if (g.stampFloorNs > 0 && corroborated(g.stampBand) &&
+        worthSaving(g.stampFloorNs, g.savedStampNs)) {
         v.which |= kStamp;
     }
-    if (worthSaving(g.phcFloorNs, g.savedPhcNs)) {
+    if (g.phcFloorNs > 0 && corroborated(g.phcBand) &&
+        worthSaving(g.phcFloorNs, g.savedPhcNs)) {
         v.which |= kPhc;
     }
     if (v.which == 0) {

@@ -25,8 +25,9 @@ int64_t s_offsetNs = 0;
 std::atomic<uint32_t> s_reads{0};
 
 /* The counter is a dedicated GPTimer on PLL_F80M. It has no snapshot register
- * shared with esp_timer, so no other core can perturb the edge read. */
-int64_t ticksNs()
+ * shared with esp_timer, so no other core can perturb the edge read.
+ * -1 when the counter cannot be read. */
+int64_t readNs()
 {
     if (s_timer == nullptr) {
         return -1;
@@ -46,7 +47,7 @@ int64_t IRAM_ATTR nowNs()
     if (!s_live.load(std::memory_order_relaxed)) {
         return esp_timer_get_time() * 1000;
     }
-    const int64_t now = ticksNs();
+    const int64_t now = readNs();
     if (now < 0) {
         return esp_timer_get_time() * 1000;
     }
@@ -92,7 +93,14 @@ bool begin()
     }
 
     unsigned long long raw = 0;
-    (void)gptimer_get_raw_count(s_timer, &raw);
+    if (gptimer_get_raw_count(s_timer, &raw) != ESP_OK) {
+        ESP_LOGE(TAG, "mono GPTimer read failed at start");
+        gptimer_disable(s_timer);
+        gptimer_del_timer(s_timer);
+        s_timer = nullptr;
+        s_live.store(false, std::memory_order_relaxed);
+        return false;
+    }
     const int64_t us = esp_timer_get_time();
     s_offsetNs       = us * 1000 - static_cast<int64_t>(raw) * kTickNs;
     s_reads.store(0, std::memory_order_relaxed);
@@ -102,12 +110,12 @@ bool begin()
     vTaskDelay(pdMS_TO_TICKS(20));
     unsigned long long rawAfter = 0;
     const int64_t usAfter       = esp_timer_get_time();
-    (void)gptimer_get_raw_count(s_timer, &rawAfter);
-    const int64_t deltaRaw = static_cast<int64_t>(rawAfter) - rawBefore;
+    const bool readOk = gptimer_get_raw_count(s_timer, &rawAfter) == ESP_OK;
+    const int64_t deltaRaw = readOk ? static_cast<int64_t>(rawAfter) - rawBefore : 0;
     const int64_t deltaUs  = usAfter - usBefore;
     const int64_t expected = deltaUs * 1000 / kTickNs;
     const int64_t error    = deltaRaw > expected ? deltaRaw - expected : expected - deltaRaw;
-    const bool ok = deltaUs > 0 && deltaRaw > 0 && error * 100 <= expected;
+    const bool ok = readOk && deltaUs > 0 && deltaRaw > 0 && error * 100 <= expected;
     s_live.store(ok, std::memory_order_relaxed);
     if (ok) {
         ESP_LOGI(TAG, "mono: GPTimer PLL %lld ticks in %lld us, 25 ns tick",

@@ -94,7 +94,7 @@ uint32_t          s_hist[kBuckets];
 /* Handler-only state: the three reads of this edge and the least each interval
  * has been. The least edge-to-read figures are the floor the correction is
  * measured from, so a normal edge moves by tens of ns, not by the floor.
- * The cycle brackets time each read alone, beside its GPTimer span. */
+ * The cycle bracket times the PHC read alone, beside its GPTimer span. */
 uint64_t s_cap;
 uint64_t s_read[3];
 uint32_t s_cyclePhcStart;
@@ -169,8 +169,15 @@ void teardown()
     }
 }
 
-/* Seeded at begin(), before the handler runs, so the first edge is corrected
- * against the path a previous boot measured instead of against nothing. */
+/* A saved floor counts only if the key was read and the value is a plausible
+ * path: not a stall, and not the zero a missing key reads back as. */
+bool usableFloor(const esp_err_t err, const int64_t value)
+{
+    return err == ESP_OK && value >= kFloorMinNs && value <= kMaxPlausibleNs;
+}
+
+/* Seeded at begin(), before the handler runs, so the first edges are
+ * measured against the path a previous boot learned instead of nothing. */
 void loadFloors()
 {
     nvs_handle_t handle = 0;
@@ -189,11 +196,11 @@ void loadFloors()
     const esp_err_t phcErr   = nvs_get_i64(handle, kNvsPhcKey, &phc);
     nvs_close(handle);
 
-    if (stampErr == ESP_OK && stamp >= kFloorMinNs && stamp <= kMaxPlausibleNs) {
+    if (usableFloor(stampErr, stamp)) {
         s_bootStampAtNs = stamp;
         s_minStampAtNs  = stamp;
     }
-    if (phcErr == ESP_OK && phc >= kFloorMinNs && phc <= kMaxPlausibleNs) {
+    if (usableFloor(phcErr, phc)) {
         s_bootPhcAtNs = phc;
         s_minPhcAtNs  = phc;
     }
@@ -253,7 +260,41 @@ void persistTaskEntry(void *)
     vTaskDelete(nullptr);
 }
 
+/* Hand the floors to their own task. The pending values are set before the
+ * in-flight flag, so the task never reads a half-written request. */
+void startPersist(const unsigned which, const int32_t stamp, const int32_t phc)
+{
+    s_pendingWhich    = which;
+    s_pendingStampNs  = stamp;
+    s_pendingPhcNs    = phc;
+    s_persisting.store(true);
+    if (xTaskCreatePinnedToCore(persistTaskEntry, "pps_nvs", kPersistStack, nullptr,
+                                kPersistPriority, nullptr, cores::kWork) != pdPASS) {
+        s_persisting.store(false);
+        ESP_LOGW(TAG, "no task to save the floors: left pending");
+    }
+}
+
 }  // namespace
+
+/* Map the capture timer onto the mono epoch. The mono read is bracketed by
+ * two capture reads and the offset uses their midpoint, so the mono read's
+ * own duration does not shift every edge by the same amount. */
+bool calibrateOffset()
+{
+    unsigned long long before = 0;
+    unsigned long long after  = 0;
+    if (gptimer_get_raw_count(s_timer, &before) != ESP_OK) {
+        return false;
+    }
+    const int64_t monoNow = mono::nowNs();
+    if (gptimer_get_raw_count(s_timer, &after) != ESP_OK) {
+        return false;
+    }
+    const int64_t mid = (static_cast<int64_t>(before) + static_cast<int64_t>(after)) / 2;
+    s_captureOffsetNs = monoNow - mid * kTickNs;
+    return true;
+}
 
 esp_err_t begin(const int pin)
 {
@@ -302,24 +343,12 @@ esp_err_t begin(const int pin)
         teardown();
         return err;
     }
-    /* Before the handler can run: the first edge is corrected against the path
-     * a previous boot measured, not against an empty minimum. */
+    /* Before the handler can run: seed from the path a previous boot
+     * measured, not from an empty minimum. */
     loadFloors();
-    bool calibrated = false;
-    unsigned long long captureBefore = 0;
-    unsigned long long captureAfter = 0;
-    if (gptimer_get_raw_count(s_timer, &captureBefore) == ESP_OK) {
-        const int64_t monoNow = mono::nowNs();
-        if (gptimer_get_raw_count(s_timer, &captureAfter) == ESP_OK) {
-            const int64_t captureMid = (static_cast<int64_t>(captureBefore) +
-                                        static_cast<int64_t>(captureAfter)) / 2;
-            s_captureOffsetNs = monoNow - captureMid * kTickNs;
-            calibrated = true;
-        }
-    }
-    if (!calibrated) {
+    if (!calibrateOffset()) {
         ESP_LOGE(TAG, "capture timer calibration failed; PPS probe stays down");
-        s_live.store(false, std::memory_order_release);
+        teardown();
         return ESP_ERR_INVALID_STATE;
     }
     s_live.store(true, std::memory_order_release);
@@ -329,7 +358,7 @@ esp_err_t begin(const int pin)
     return ESP_OK;
 }
 
-void IRAM_ATTR beforeStamp()
+void IRAM_ATTR captureEdge()
 {
     if (!s_live.load(std::memory_order_acquire)) {
         return;
@@ -340,7 +369,7 @@ void IRAM_ATTR beforeStamp()
     gptimer_get_raw_count(s_timer, &s_read[0]);
 }
 
-void IRAM_ATTR afterStamp()
+void IRAM_ATTR beforePhc()
 {
     if (s_live.load(std::memory_order_acquire)) {
         gptimer_get_raw_count(s_timer, &s_read[1]);
@@ -371,6 +400,51 @@ void IRAM_ATTR lower(int64_t &least, const int64_t value)
     }
 }
 
+void IRAM_ATTR raise(int64_t &greatest, const int64_t value)
+{
+    if (value > greatest) {
+        greatest = value;
+    }
+}
+
+/* The capture mapped to the mono epoch. One place, so a matched and an
+ * unmatched edge cannot drift apart in how they are stamped. */
+int64_t IRAM_ATTR captureStampNs()
+{
+    return s_captureOffsetNs + static_cast<int64_t>(s_cap) * kTickNs;
+}
+
+/* Upper-bound buckets: the first edge past the last bound is the last one. */
+int IRAM_ATTR bucketIndex(const int64_t value)
+{
+    int bucket = 0;
+    while (bucket < kBuckets - 1 && value >= kBucketNs[bucket]) {
+        ++bucket;
+    }
+    return bucket;
+}
+
+/* A sample into a min, a max, and a histogram: the same three updates every
+ * measured interval needs. */
+void IRAM_ATTR record(int64_t &least, int64_t &greatest, uint32_t *hist,
+                      const int64_t value)
+{
+    lower(least, value);
+    raise(greatest, value);
+    ++hist[bucketIndex(value)];
+}
+
+/* A floor not yet learned reads back as zero, not as its sentinel. */
+int64_t sentinel(const int64_t value)
+{
+    return value == INT64_MAX ? 0 : value;
+}
+
+uint32_t sentinel(const uint32_t value)
+{
+    return value == UINT32_MAX ? 0 : value;
+}
+
 }  // namespace
 
 bool running()
@@ -384,9 +458,9 @@ Edge IRAM_ATTR finish(bool phcRead, const int64_t fallbackStampNs)
     if (!s_live.load(std::memory_order_acquire)) {
         return edge;
     }
-    const int64_t phcReadNs = phcRead ? ticksNs(s_read[2], s_read[1]) : 0;
-    const int64_t ns        = ticksNs(s_read[2], s_cap);
-    const bool    matched   = ns >= 0 && ns <= kMaxPlausibleNs;
+    const int64_t ns = ticksNs(s_read[2], s_cap);
+    const bool    matched = ns >= 0 && ns <= kMaxPlausibleNs;
+    edge.edgeNs = captureStampNs();
 
     int64_t phcLate = 0;
     if (matched) {
@@ -400,16 +474,19 @@ Edge IRAM_ATTR finish(bool phcRead, const int64_t fallbackStampNs)
         if (stampAtNs - s_minStampAtNs <= kFloorBandNs) {
             ++s_stampBand;
         }
+        s_lastStampSpanNs = stampSpanNs;
+        raise(s_maxStampSpanNs, stampSpanNs);
         if (phcRead) {
+            const int64_t phcReadNs = phcSpanNs;
             lower(s_minPhcAtNs, phcAtNs);
             lower(s_minPhcSpanNs, phcSpanNs);
             lower(s_seenPhcAtNs, phcAtNs);
             if (phcAtNs - s_minPhcAtNs <= kFloorBandNs) {
                 ++s_phcBand;
             }
-        }
-        const uint32_t phcCycles = s_cyclePhcEnd - s_cyclePhcStart;
-        if (phcRead) {
+            s_lastPhcSpanNs = phcSpanNs;
+            raise(s_maxPhcSpanNs, phcSpanNs);
+            const uint32_t phcCycles = s_cyclePhcEnd - s_cyclePhcStart;
             if (phcCycles < s_minPhcCycles) {
                 s_minPhcCycles = phcCycles;
             }
@@ -417,30 +494,16 @@ Edge IRAM_ATTR finish(bool phcRead, const int64_t fallbackStampNs)
                 s_maxPhcCycles = phcCycles;
             }
             s_lastPhcCycles = phcCycles;
-        } else {
-            s_lastPhcCycles = 0;
+            edge.placed = phcCycles - s_minPhcCycles <= kStallCycles;
+            if (!edge.placed) {
+                s_phcStalls.fetch_add(1, std::memory_order_relaxed);
+                s_lastPhcStallSpanNs = phcSpanNs;
+            }
+            record(s_phcReadMinNs, s_phcReadMaxNs, s_phcReadHist, phcReadNs);
+            s_lastPhcReadNs = phcReadNs;
+            phcLate         = phcAtNs - s_minPhcAtNs;
         }
-        const bool phcStalled = phcRead && phcCycles - s_minPhcCycles > kStallCycles;
-        edge.placed           = !phcStalled;
-        s_lastStampSpanNs     = stampSpanNs;
-        s_lastPhcSpanNs       = phcSpanNs;
-        if (stampSpanNs > s_maxStampSpanNs) {
-            s_maxStampSpanNs = stampSpanNs;
-        }
-        if (phcSpanNs > s_maxPhcSpanNs) {
-            s_maxPhcSpanNs = phcSpanNs;
-        }
-        if (phcStalled) {
-            s_phcStalls.fetch_add(1, std::memory_order_relaxed);
-            s_lastPhcStallSpanNs = phcSpanNs;
-        }
-        edge.edgeNs = s_captureOffsetNs + static_cast<int64_t>(s_cap) * kTickNs;
-        if (phcRead) {
-            phcLate = phcAtNs - s_minPhcAtNs;
-        }
-        edge.phcLateNs = phcLate;
     } else {
-        edge.edgeNs = s_captureOffsetNs + static_cast<int64_t>(s_cap) * kTickNs;
         /* A negative capture interval means a newer edge overwrote s_cap;
          * that stamp is not this edge and must not be used. A late ISR with
          * a non-negative capture stays accepted for the anchor's outlier gate. */
@@ -448,24 +511,15 @@ Edge IRAM_ATTR finish(bool phcRead, const int64_t fallbackStampNs)
             edge.placed = false;
         }
     }
+    edge.phcLateNs = phcLate;
 
     const uint32_t seq = s_seq.load(std::memory_order_relaxed) + 1;
     s_seq.store(seq, std::memory_order_relaxed);
     s_lastStampUs = edge.edgeNs / 1000;
-    s_lastPhcLateNs   = phcLate;
-    s_lastPhcReadNs   = phcRead ? phcReadNs : 0;
-    if (phcRead) {
-        if (phcReadNs < s_phcReadMinNs) {
-            s_phcReadMinNs = phcReadNs;
-        }
-        if (phcReadNs > s_phcReadMaxNs) {
-            s_phcReadMaxNs = phcReadNs;
-        }
-        int bucket = 0;
-        while (bucket < kBuckets - 1 && phcReadNs >= kBucketNs[bucket]) {
-            ++bucket;
-        }
-        ++s_phcReadHist[bucket];
+    s_lastPhcLateNs = phcLate;
+    if (!phcRead) {
+        s_lastPhcCycles = 0;
+        s_lastPhcReadNs = 0;
     }
     ++s_edges;
     if (!matched) {
@@ -473,17 +527,7 @@ Edge IRAM_ATTR finish(bool phcRead, const int64_t fallbackStampNs)
         s_lastNs = -1;
     } else {
         s_lastNs = ns;
-        if (ns < s_minNs) {
-            s_minNs = ns;
-        }
-        if (ns > s_maxNs) {
-            s_maxNs = ns;
-        }
-        int bucket = 0;
-        while (bucket < kBuckets - 1 && ns >= kBucketNs[bucket]) {
-            ++bucket;
-        }
-        ++s_hist[bucket];
+        record(s_minNs, s_maxNs, s_hist, ns);
     }
     if (!edge.placed) {
         s_dropped.fetch_add(1, std::memory_order_relaxed);
@@ -535,23 +579,23 @@ bool stats(Stats *out)
         copy.dropped   = s_dropped.load(std::memory_order_relaxed);
         copy.phcStalls   = s_phcStalls.load(std::memory_order_relaxed);
         copy.lastNs    = s_lastNs;
-        copy.minNs     = s_minNs == INT64_MAX ? 0 : s_minNs;
+        copy.minNs     = sentinel(s_minNs);
         copy.maxNs     = s_maxNs;
-        copy.stampFloorNs    = s_minStampAtNs == INT64_MAX ? 0 : s_minStampAtNs;
-        copy.phcFloorNs      = s_minPhcAtNs == INT64_MAX ? 0 : s_minPhcAtNs;
+        copy.stampFloorNs    = sentinel(s_minStampAtNs);
+        copy.phcFloorNs      = sentinel(s_minPhcAtNs);
         copy.lastPhcLateNs   = s_lastPhcLateNs;
         copy.lastPhcReadNs   = s_lastPhcReadNs;
         copy.lastStampSpanNs = s_lastStampSpanNs;
         copy.lastPhcSpanNs   = s_lastPhcSpanNs;
-        copy.minStampSpanNs  = s_minStampSpanNs == INT64_MAX ? 0 : s_minStampSpanNs;
-        copy.minPhcSpanNs    = s_minPhcSpanNs == INT64_MAX ? 0 : s_minPhcSpanNs;
+        copy.minStampSpanNs  = sentinel(s_minStampSpanNs);
+        copy.minPhcSpanNs    = sentinel(s_minPhcSpanNs);
         copy.lastPhcStallSpanNs   = s_lastPhcStallSpanNs;
         copy.maxStampSpanNs       = s_maxStampSpanNs;
         copy.maxPhcSpanNs         = s_maxPhcSpanNs;
         copy.lastPhcCycles        = s_lastPhcCycles;
-        copy.minPhcCycles         = s_minPhcCycles == UINT32_MAX ? 0 : s_minPhcCycles;
+        copy.minPhcCycles         = sentinel(s_minPhcCycles);
         copy.maxPhcCycles         = s_maxPhcCycles;
-        copy.phcReadMinNs    = s_phcReadMinNs == INT64_MAX ? 0 : s_phcReadMinNs;
+        copy.phcReadMinNs    = sentinel(s_phcReadMinNs);
         copy.phcReadMaxNs    = s_phcReadMaxNs;
         std::memcpy(copy.phcReadHist, s_phcReadHist, sizeof copy.phcReadHist);
         copy.storedStampNs   = s_savedStampNs.load(std::memory_order_relaxed);
@@ -560,8 +604,8 @@ bool stats(Stats *out)
         copy.seedPhcNs       = s_bootPhcAtNs;
         copy.stampBand       = s_stampBand;
         copy.phcBand         = s_phcBand;
-        copy.seenStampNs     = s_seenStampAtNs == INT64_MAX ? 0 : s_seenStampAtNs;
-        copy.seenPhcNs       = s_seenPhcAtNs == INT64_MAX ? 0 : s_seenPhcAtNs;
+        copy.seenStampNs     = sentinel(s_seenStampAtNs);
+        copy.seenPhcNs       = sentinel(s_seenPhcAtNs);
         copy.seeded          = s_seeded;
         copy.writes          = s_writes.load(std::memory_order_relaxed);
         std::memcpy(copy.hist, s_hist, sizeof copy.hist);
@@ -582,30 +626,38 @@ void service()
     /* A boot whose own best stays well above the saved floor is on a slower path
      * than the one that was saved, and the saved figure would then bias served
      * time. Said once; nothing is adjusted behind the operator's back. */
-    if (!s_riseChecked && s_bootStampAtNs != 0 && probe.seenStampNs != 0 &&
-        probe.edges >= kFloorRiseEdges) {
+    const bool stampRose = s_bootStampAtNs != 0 && probe.seenStampNs != 0 &&
+                           probe.seenStampNs - s_bootStampAtNs > kFloorRiseNs;
+    const bool phcRose = s_bootPhcAtNs != 0 && probe.seenPhcNs != 0 &&
+                         probe.seenPhcNs - s_bootPhcAtNs > kFloorRiseNs;
+    if (!s_riseChecked && (stampRose || phcRose) && probe.edges >= kFloorRiseEdges) {
         s_riseChecked = true;
-        if (probe.seenStampNs - s_bootStampAtNs > kFloorRiseNs) {
-            ESP_LOGW(TAG, "floor rose: best %lld ns this boot against %lld ns saved",
-                     static_cast<long long>(probe.seenStampNs),
-                     static_cast<long long>(s_bootStampAtNs));
+        ESP_LOGW(TAG, "floor rose: stamp best %lld ns against %lld ns saved, "
+                      "phc best %lld ns against %lld ns saved",
+                 static_cast<long long>(probe.seenStampNs),
+                 static_cast<long long>(s_bootStampAtNs),
+                 static_cast<long long>(probe.seenPhcNs),
+                 static_cast<long long>(s_bootPhcAtNs));
 
-            /* Corroborated by kFloorRiseEdges edges, so the path moved rather
-             * than this boot being unlucky. Replace the seed, or the stale one
-             * biases every stamp of this boot and every boot after it. */
-            if (floor_persist::stale(probe.seenStampNs, s_bootStampAtNs) &&
-                !s_persisting.load()) {
-                ESP_LOGW(TAG, "re-seeding the floors to this boot's");
-                s_pendingWhich   = floor_persist::kStamp | floor_persist::kPhc;
-                s_pendingStampNs = probe.seenStampNs;
-                s_pendingPhcNs   = probe.seenPhcNs;
-                s_persisting.store(true);
-                if (xTaskCreatePinnedToCore(persistTaskEntry, "pps_nvs", kPersistStack, nullptr,
-                                            kPersistPriority, nullptr, cores::kWork) != pdPASS) {
-                    s_persisting.store(false);
-                    ESP_LOGW(TAG, "no task to save the floors: left pending");
-                }
-            }
+        /* Corroborated by kFloorRiseEdges edges, so the path moved rather
+         * than this boot being unlucky. Re-seed only the floors that are
+         * stale, or the stale one biases every boot after it. */
+        unsigned which = 0;
+        if (floor_persist::stale(probe.seenStampNs, s_bootStampAtNs)) {
+            which |= floor_persist::kStamp;
+        }
+        if (floor_persist::stale(probe.seenPhcNs, s_bootPhcAtNs)) {
+            which |= floor_persist::kPhc;
+        }
+        if (which != 0 && !s_persisting.load()) {
+            ESP_LOGW(TAG, "re-seeding the stale floors to this boot's");
+            startPersist(which,
+                         (which & floor_persist::kStamp)
+                             ? static_cast<int32_t>(probe.seenStampNs)
+                             : 0,
+                         (which & floor_persist::kPhc)
+                             ? static_cast<int32_t>(probe.seenPhcNs)
+                             : 0);
         }
     }
 
@@ -634,15 +686,9 @@ void service()
     /* Only the floors that justified the write. Writing both meant a boot whose
      * PHC floor had got worse still overwrote a better one, as long as the stamp
      * floor had improved -- the case this module exists for. */
-    s_pendingWhich    = verdict.which;
-    s_pendingStampNs  = (verdict.which & floor_persist::kStamp) ? probe.stampFloorNs : 0;
-    s_pendingPhcNs    = (verdict.which & floor_persist::kPhc) ? probe.phcFloorNs : 0;
-    s_persisting.store(true);
-    if (xTaskCreatePinnedToCore(persistTaskEntry, "pps_nvs", kPersistStack, nullptr,
-                                kPersistPriority, nullptr, cores::kWork) != pdPASS) {
-        s_persisting.store(false);
-        ESP_LOGW(TAG, "no task to save the floors: left pending");
-    }
+    startPersist(verdict.which,
+                 (verdict.which & floor_persist::kStamp) ? static_cast<int32_t>(probe.stampFloorNs) : 0,
+                 (verdict.which & floor_persist::kPhc) ? static_cast<int32_t>(probe.phcFloorNs) : 0);
 }
 
 }  // namespace pps_latency
