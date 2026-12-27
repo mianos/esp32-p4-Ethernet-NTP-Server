@@ -1704,7 +1704,7 @@ def _moving(key: str, name: str, total: Any, base: float, why: str,
             *, per_hour: bool = False, per_10k: bool = False,
             parts: dict[str, int] | None = None, since: int | None = None,
             window_s: float | None = None, settled: bool = True,
-            limit: float | None = None) -> dict[str, Any]:
+            limit: float | None = None, origin: str = "boot") -> dict[str, Any]:
     """One counter that is expected to move, with its rate and its limit.
 
     `base` is the lifetime denominator: seconds of uptime for the servo
@@ -1743,6 +1743,7 @@ def _moving(key: str, name: str, total: Any, base: float, why: str,
         "rate_suffix": suffix,
         "limit": MOVING_LIMITS.get(unit) if limit is None else limit,
         "parts": parts,
+        "origin": origin,
     }
 
 
@@ -1864,7 +1865,7 @@ def build(poller: Poller) -> dict[str, Any]:
             _moving("rejected_pulses", "rejected pulses", rejected_now, uptime,
                     "pulse arrived but failed the timing-quality probe",
                     per_hour=True, since=rejected_base, window_s=window_s,
-                    settled=settled, limit=REJECTED_PPS_LIMIT),
+                    settled=settled, limit=REJECTED_PPS_LIMIT, origin="lock"),
             _moving("rate_resets", "rate fit resets", health.get("gps_rate_resets"),
                     uptime, "rate window refitted",
                     per_hour=True, since=since_of("rate_resets"),
@@ -1895,9 +1896,10 @@ def build(poller: Poller) -> dict[str, Any]:
     for item in faults["moves"]:
         rate, limit = item["rate"], item["limit"]
         if rate is not None and limit and rate > limit:
-            span = "since settling" if faults["since_s"] else "since boot"
+            origin = "since lock" if item.get("origin") == "lock" else "since boot"
+            span = f"since settling ({origin})" if faults["since_s"] else origin
             notes.append(f"{item['name']} {rate:g} {item['rate_unit']} {span}, past the "
-                         f"{limit:g} limit ({item['total']} since boot)")
+                         f"{limit:g} limit ({item['total']} {origin})")
 
     return {
         "ok": poller.error is None,

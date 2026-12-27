@@ -675,7 +675,8 @@ function render(body) {
       : '';
     const span = since ? `${fmt(item.moved, 0)} in the last ${fmt(since, 0, ' s')}`
                        : 'no rate yet, still settling';
-    const tip = `${item.name}: ${span}, ${fmt(item.total)} since boot${parts}. ${item.why}.`;
+    const origin = item.origin === 'lock' ? 'since lock' : 'since boot';
+    const tip = `${item.name}: ${span}, ${fmt(item.total)} ${origin}${parts}. ${item.why}.`;
     return cell(item.name, rate == null ? '—' : `${rate}${item.rate_suffix || ''}`,
       over ? 'bad' : near ? 'warn' : 'good', '', tip);
   }));

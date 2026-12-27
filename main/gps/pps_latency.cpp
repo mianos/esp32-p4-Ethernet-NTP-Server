@@ -98,7 +98,14 @@ int64_t  s_minPhcSpanNs   = INT64_MAX;
 int64_t  s_lastStampTrimNs;
 int64_t  s_lastPhcLateNs;
 int64_t  s_lastPhcReadNs;
-uint32_t s_dropped;
+std::atomic<uint32_t> s_dropped{0};
+std::atomic<uint32_t> s_stampStalls{0};
+std::atomic<uint32_t> s_phcStalls{0};
+int64_t s_lastStampSpanNs;
+int64_t s_lastPhcSpanNs;
+int64_t s_phcReadMinNs = INT64_MAX;
+int64_t s_phcReadMaxNs;
+uint32_t s_phcReadHist[kBuckets];
 
 /* The floors a previous boot saved and this one started from, and this boot's
  * own best before that seed. Handler-only; stats() publishes them. */
@@ -369,8 +376,17 @@ Edge IRAM_ATTR finish(const int64_t stampNs, const int64_t phcReadNs)
         /* Each read sits a fixed way into its bracket, so the bracket's start is
          * the read less a constant -- unless the bracket stretched, and then the
          * read may be anywhere in it. */
-        edge.placed =
-            stampSpanNs - s_minStampSpanNs <= kStallNs && phcSpanNs - s_minPhcSpanNs <= kStallNs;
+        const bool stampStalled = stampSpanNs - s_minStampSpanNs > kStallNs;
+        const bool phcStalled   = phcSpanNs - s_minPhcSpanNs > kStallNs;
+        edge.placed             = !stampStalled && !phcStalled;
+        s_lastStampSpanNs       = stampSpanNs;
+        s_lastPhcSpanNs         = phcSpanNs;
+        if (stampStalled) {
+            s_stampStalls.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (phcStalled) {
+            s_phcStalls.fetch_add(1, std::memory_order_relaxed);
+        }
         stampTrim = stampAtNs - s_minStampAtNs;
         phcLate   = phcAtNs - s_minPhcAtNs;
         edge.edgeNs -= stampTrim;
@@ -383,9 +399,22 @@ Edge IRAM_ATTR finish(const int64_t stampNs, const int64_t phcReadNs)
     s_lastStampTrimNs = stampTrim;
     s_lastPhcLateNs   = phcLate;
     s_lastPhcReadNs   = phcReadNs;
+    if (phcReadNs < s_phcReadMinNs) {
+        s_phcReadMinNs = phcReadNs;
+    }
+    if (phcReadNs > s_phcReadMaxNs) {
+        s_phcReadMaxNs = phcReadNs;
+    }
+    {
+        int bucket = 0;
+        while (bucket < kBuckets - 1 && phcReadNs >= kBucketNs[bucket]) {
+            ++bucket;
+        }
+        ++s_phcReadHist[bucket];
+    }
     ++s_edges;
     if (!edge.placed) {
-        ++s_dropped;
+        s_dropped.fetch_add(1, std::memory_order_relaxed);
     }
     if (!matched) {
         ++s_unmatched;
@@ -407,6 +436,13 @@ Edge IRAM_ATTR finish(const int64_t stampNs, const int64_t phcReadNs)
     }
     s_seq.store(seq + 1, std::memory_order_release);
     return edge;
+}
+
+void resetDropped()
+{
+    s_dropped.store(0, std::memory_order_relaxed);
+    s_stampStalls.store(0, std::memory_order_relaxed);
+    s_phcStalls.store(0, std::memory_order_relaxed);
 }
 
 bool forEdge(const int64_t stampUs, int64_t *ns)
@@ -443,7 +479,9 @@ bool stats(Stats *out)
         Stats copy     = {};
         copy.edges     = s_edges;
         copy.unmatched = s_unmatched;
-        copy.dropped   = s_dropped;
+        copy.dropped   = s_dropped.load(std::memory_order_relaxed);
+        copy.stampStalls = s_stampStalls.load(std::memory_order_relaxed);
+        copy.phcStalls   = s_phcStalls.load(std::memory_order_relaxed);
         copy.lastNs    = s_lastNs;
         copy.minNs     = s_minNs == INT64_MAX ? 0 : s_minNs;
         copy.maxNs     = s_maxNs;
@@ -452,6 +490,11 @@ bool stats(Stats *out)
         copy.lastStampTrimNs = s_lastStampTrimNs;
         copy.lastPhcLateNs   = s_lastPhcLateNs;
         copy.lastPhcReadNs   = s_lastPhcReadNs;
+        copy.lastStampSpanNs = s_lastStampSpanNs;
+        copy.lastPhcSpanNs   = s_lastPhcSpanNs;
+        copy.phcReadMinNs    = s_phcReadMinNs == INT64_MAX ? 0 : s_phcReadMinNs;
+        copy.phcReadMaxNs    = s_phcReadMaxNs;
+        std::memcpy(copy.phcReadHist, s_phcReadHist, sizeof copy.phcReadHist);
         copy.storedStampNs   = s_savedStampNs.load(std::memory_order_relaxed);
         copy.storedPhcNs     = s_savedPhcNs.load(std::memory_order_relaxed);
         copy.seedStampNs     = s_bootStampAtNs;

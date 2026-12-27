@@ -799,6 +799,7 @@ private:
     bool         m_frameSeen         = false;
     bool         m_fixLogged         = false;
     bool         m_wasLocked         = false;
+    bool         m_lockResetDone     = false;
     bool         m_ackLogged         = false;
     bool         m_noDataLogged      = false;
     int          m_baudIndex         = 0;

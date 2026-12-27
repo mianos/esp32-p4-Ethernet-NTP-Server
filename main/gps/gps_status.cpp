@@ -4,6 +4,7 @@
 
 #include "gps/leap.h"
 #include "gps/mono.h"
+#include "gps/pps_latency.h"
 
 namespace {
 
@@ -590,6 +591,10 @@ void GpsTime::logLockChange()
     if (st.locked != m_wasLocked) {
         m_wasLocked = st.locked;
         if (st.locked) {
+            if (!m_lockResetDone) {
+                m_lockResetDone = true;
+                pps_latency::resetDropped();
+            }
             ESP_LOGI(TAG, "locked: stratum 1 from here on (PPS edges so far: %u, rate %+ld ppb)",
                      static_cast<unsigned>(st.ppsCount), static_cast<long>(st.ratePpb));
         } else if (st.ppsCount == 0) {

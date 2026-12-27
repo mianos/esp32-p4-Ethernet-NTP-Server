@@ -16,6 +16,8 @@ struct Stats {
     uint32_t edges;
     uint32_t unmatched; /* the capture did not land between the reads */
     uint32_t dropped;   /* a clock read was itself stalled, so the edge was not used */
+    uint32_t stampStalls; /* dropped because the systimer read bracket stretched */
+    uint32_t phcStalls;   /* dropped because the PHC read bracket stretched */
     int64_t  lastNs;
     int64_t  minNs; /* the floor: the fixed path, which the fit absorbs */
     int64_t  maxNs;
@@ -29,6 +31,11 @@ struct Stats {
     /* How long this edge's PHC read took. The register is reached over
      * MDIO and the counter latches inside that transaction. */
     int64_t  lastPhcReadNs;
+    int64_t  lastStampSpanNs;
+    int64_t  lastPhcSpanNs;
+    int64_t  phcReadMinNs;
+    int64_t  phcReadMaxNs;
+    uint32_t phcReadHist[6];
     /* What NVS holds as far as this boot knows: the seed, then whatever this
      * boot has since written back. The value this boot was seeded with, the
      * best it has reached on its own, and how many times they have been saved.
@@ -79,6 +86,10 @@ bool forEdge(int64_t stampUs, int64_t *ns);
 
 /* A consistent copy of the counters. False when the probe is not running. */
 bool stats(Stats *out);
+
+/* Clear the dropped-edge count. Called once when GPS first locks, so the
+ * quality value starts with the locked receiver rather than the boot. */
+void resetDropped();
 
 /* Saves the floors when this boot has learned a lower one than NVS holds. Call
  * it from a task at about 1 Hz; the write runs on its own short-lived task, off

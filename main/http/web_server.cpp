@@ -778,6 +778,14 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
     m.flag("ntpbox_gps_fix_ok", gps.fixOk);
     m.flag("ntpbox_gps_anchored", gps.anchored);
     m.counter("ntpbox_gps_pps_total", gps.ppsCount);
+    {
+        pps_latency::Stats latency = {};
+        if (pps_latency::stats(&latency)) {
+            m.counter("ntpbox_gps_pps_latency_dropped_total", latency.dropped);
+            m.counter("ntpbox_gps_pps_stamp_stalls_total", latency.stampStalls);
+            m.counter("ntpbox_gps_pps_phc_stalls_total", latency.phcStalls);
+        }
+    }
     if (gps.ppsAgeUs >= 0) {
         m.micros("ntpbox_gps_pps_age_seconds", static_cast<double>(gps.ppsAgeUs));
     }
@@ -1492,6 +1500,10 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         doc.AddItem("pps_latency_edges", static_cast<double>(latency.edges));
         doc.AddItem("pps_latency_unmatched", static_cast<double>(latency.unmatched));
         doc.AddItem("pps_latency_dropped", static_cast<double>(latency.dropped));
+        doc.AddItem("pps_latency_stamp_stalls", static_cast<double>(latency.stampStalls));
+        doc.AddItem("pps_latency_phc_stalls", static_cast<double>(latency.phcStalls));
+        doc.AddItem("pps_latency_stamp_span_ns", static_cast<double>(latency.lastStampSpanNs));
+        doc.AddItem("pps_latency_phc_span_ns", static_cast<double>(latency.lastPhcSpanNs));
         /* The two floors, and this edge's corrections, so the difference
          * between the served-time anchors can be read off. */
         doc.AddItem("pps_stamp_floor_ns", static_cast<double>(latency.stampFloorNs));
@@ -1499,6 +1511,13 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         doc.AddItem("pps_stamp_trim_ns", static_cast<double>(latency.lastStampTrimNs));
         doc.AddItem("pps_phc_late_ns", static_cast<double>(latency.lastPhcLateNs));
         doc.AddItem("pps_phc_read_ns", static_cast<double>(latency.lastPhcReadNs));
+        doc.AddItem("pps_phc_read_min_ns", static_cast<double>(latency.phcReadMinNs));
+        doc.AddItem("pps_phc_read_max_ns", static_cast<double>(latency.phcReadMaxNs));
+        doc.AddItem("pps_phc_read_hist",
+                    std::format("{}/{}/{}/{}/{}/{}", latency.phcReadHist[0],
+                                latency.phcReadHist[1], latency.phcReadHist[2],
+                                latency.phcReadHist[3], latency.phcReadHist[4],
+                                latency.phcReadHist[5]));
         /* What NVS holds as far as this boot knows, what it was seeded with,
          * what this boot reaches on its own, and how many times the floors have
          * been saved. Equal stored figures on two consecutive boots mean this
@@ -1672,12 +1691,19 @@ static constexpr const char *kPolled[] = {
     "pps_latency_min_ns",
     "pps_latency_max_ns",
     "pps_latency_dropped",
+    "pps_latency_stamp_stalls",
+    "pps_latency_phc_stalls",
+    "pps_latency_stamp_span_ns",
+    "pps_latency_phc_span_ns",
     "pps_latency_hist",
     "pps_stamp_floor_ns",
     "pps_phc_floor_ns",
     "pps_stamp_trim_ns",
     "pps_phc_late_ns",
     "pps_phc_read_ns",
+    "pps_phc_read_min_ns",
+    "pps_phc_read_max_ns",
+    "pps_phc_read_hist",
     "pps_floor_seeded",
     "pps_floor_writes",
     "pps_floor_seed_stamp_ns",

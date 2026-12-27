@@ -272,7 +272,8 @@ verdict.
 interrupt, but a timer or counter read bracket stretched past the probe's
 placement budget. The firmware discarded it instead of using an uncertain
 timestamp. It is the one quality value for a pulse that did not meet the
-standard.
+standard. The firmware clears it at its first lock, so the total is since the
+receiver locked rather than since boot.
 
 The old `missing pulses` figure was removed. It derived a count from `uptime`
 less `gps_pps_count`, which mixed startup residue into the same probe
