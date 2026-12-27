@@ -1,5 +1,5 @@
 /* The mono counter at the resolution a PPS edge needs: a dedicated GPTimer
- * clocked from XTAL, aligned once to esp_timer's epoch. It has no snapshot
+ * clocked from PLL_F80M, aligned once to esp_timer's epoch. It has no snapshot
  * register shared with the system timer, so another core cannot perturb it. */
 #include "gps/mono.h"
 
@@ -16,7 +16,7 @@ namespace {
 
 constexpr const char *TAG = "mono";
 
-/* XTAL is 40 MHz; the timer counts it directly, 25 ns a tick. */
+/* The timer runs at 40 MHz from PLL_F80M; one tick is 25 ns. */
 constexpr int64_t kTickNs = 25;
 
 std::atomic<bool> s_live{false};
@@ -30,7 +30,7 @@ std::atomic<uint32_t> s_lowHighLoops{0};
 std::atomic<uint32_t> s_slowReads{0};
 std::atomic<uint32_t> s_maxLowHighLoops{0};
 
-/* The counter is a dedicated GPTimer on XTAL. It has no snapshot register
+/* The counter is a dedicated GPTimer on PLL_F80M. It has no snapshot register
  * shared with esp_timer, so no other core can perturb the edge read. */
 int64_t ticksNs()
 {

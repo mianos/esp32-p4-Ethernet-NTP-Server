@@ -828,9 +828,9 @@ behind, so `ntpbox_clock_rate_ppb` is the measurement the servo cancels.
 
 What it leaves is the fit's residual, which shows up as the phase holding still
 (tens of ns, not tens of ppm). A rate left uncorrected would walk the phase 30
-µs a second. The mono counter is systimer counter 1 at 16 MHz (62.5 ns),
-aligned to counter 0 at boot. Counter 0 is the one `esp_timer` reads. Using
-the tick counter keeps the PPS edge read off that shared snapshot.
+µs a second. The mono counter is a dedicated GPTimer at 40 MHz (25 ns),
+aligned to `esp_timer` at boot. It has no snapshot register shared with either
+the system timer or the RTOS tick.
 Same epoch, same crystal, a step finer.
 
 The rate is pushed into the 1588 counter (`esp_eth_mac_adj_ptp_time()`). The
@@ -903,8 +903,8 @@ individual edges.
 ### Accuracy, and the parts that are not
 
 - The edge is stamped in the interrupt handler, with the variable part of the
-interrupt latency measured and removed (below). The stamp is the systimer's
-count, 62.5 ns, not `esp_timer`'s microseconds.
+interrupt latency measured and removed (below). The stamp is the dedicated
+GPTimer's count, 25 ns, not `esp_timer`'s microseconds.
 
 Reading the same counter a step finer took the fit residual from about 293 ns
 rms to 48-72 ns rms. The worst case went from 568 ns to 139-176 ns. Both over
