@@ -251,7 +251,7 @@ void persistTaskEntry(void *)
                  static_cast<long long>(doStamp ? stamp : -1),
                  static_cast<long long>(doPhc ? phc : -1));
     } else {
-        /* Left pending, and the gap keeps the retry to one a minute. */
+        /* Left pending; the gap keeps the retry to ten minutes. */
         ESP_LOGW(TAG, "save floors: %s", esp_err_to_name(err));
     }
 
@@ -601,9 +601,8 @@ void service()
                 !s_persisting.load()) {
                 ESP_LOGW(TAG, "re-seeding the floors to this boot's");
                 s_pendingWhich   = floor_persist::kStamp | floor_persist::kPhc;
-                s_pendingStampNs = probe.stampFloorNs != 0 ? probe.stampFloorNs
-                                                           : probe.seenStampNs;
-                s_pendingPhcNs   = probe.phcFloorNs;
+                s_pendingStampNs = probe.seenStampNs;
+                s_pendingPhcNs   = probe.seenPhcNs;
                 s_persisting.store(true);
                 if (xTaskCreatePinnedToCore(persistTaskEntry, "pps_nvs", kPersistStack, nullptr,
                                             kPersistPriority, nullptr, cores::kWork) != pdPASS) {

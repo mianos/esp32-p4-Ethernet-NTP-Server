@@ -23,12 +23,6 @@ std::atomic<bool> s_live{false};
 gptimer_handle_t s_timer = nullptr;
 int64_t s_offsetNs = 0;
 std::atomic<uint32_t> s_reads{0};
-std::atomic<uint32_t> s_snapshotSpins{0};
-std::atomic<uint32_t> s_maxSnapshotSpins{0};
-std::atomic<uint32_t> s_snapshotSlowReads{0};
-std::atomic<uint32_t> s_lowHighLoops{0};
-std::atomic<uint32_t> s_slowReads{0};
-std::atomic<uint32_t> s_maxLowHighLoops{0};
 
 /* The counter is a dedicated GPTimer on PLL_F80M. It has no snapshot register
  * shared with esp_timer, so no other core can perturb the edge read. */
@@ -64,25 +58,13 @@ bool stats(Stats *out)
     if (out == nullptr) {
         return false;
     }
-    out->reads             = s_reads.load(std::memory_order_relaxed);
-    out->snapshotSpins     = s_snapshotSpins.load(std::memory_order_relaxed);
-    out->maxSnapshotSpins  = s_maxSnapshotSpins.load(std::memory_order_relaxed);
-    out->snapshotSlowReads = s_snapshotSlowReads.load(std::memory_order_relaxed);
-    out->lowHighLoops      = s_lowHighLoops.load(std::memory_order_relaxed);
-    out->slowReads         = s_slowReads.load(std::memory_order_relaxed);
-    out->maxLowHighLoops   = s_maxLowHighLoops.load(std::memory_order_relaxed);
+    out->reads = s_reads.load(std::memory_order_relaxed);
     return s_live.load(std::memory_order_relaxed);
 }
 
 void resetStats()
 {
     s_reads.store(0, std::memory_order_relaxed);
-    s_snapshotSpins.store(0, std::memory_order_relaxed);
-    s_maxSnapshotSpins.store(0, std::memory_order_relaxed);
-    s_snapshotSlowReads.store(0, std::memory_order_relaxed);
-    s_lowHighLoops.store(0, std::memory_order_relaxed);
-    s_slowReads.store(0, std::memory_order_relaxed);
-    s_maxLowHighLoops.store(0, std::memory_order_relaxed);
 }
 
 bool begin()
@@ -128,7 +110,7 @@ bool begin()
     const bool ok = deltaUs > 0 && deltaRaw > 0 && error * 100 <= expected;
     s_live.store(ok, std::memory_order_relaxed);
     if (ok) {
-        ESP_LOGI(TAG, "mono: GPTimer XTAL %lld ticks in %lld us, 25 ns tick",
+        ESP_LOGI(TAG, "mono: GPTimer PLL %lld ticks in %lld us, 25 ns tick",
                  static_cast<long long>(deltaRaw), static_cast<long long>(deltaUs));
     } else {
         ESP_LOGE(TAG, "mono: GPTimer rate check failed: %lld ticks in %lld us",

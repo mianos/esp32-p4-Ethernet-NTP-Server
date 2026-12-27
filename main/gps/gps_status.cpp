@@ -299,8 +299,8 @@ void GpsTime::publishStatus()
     if (st.anchored && ex.anchorPhcNs != 0 && ptp::hardware()) {
         for (int attempt = 0; attempt < 3; ++attempt) {
             const int64_t phcBefore = ptp::nowNs();
-            /* On the counter's own nanoseconds: the point of this reading is
-             * a residual well under the microsecond esp_timer reports. */
+            /* The PHC bracket is sub-microsecond; the mono side is
+             * deliberately the coarser esp_timer reading. */
             const int64_t monoNs    = esp_timer_get_time() * 1000;
             const int64_t phcAfter  = ptp::nowNs();
             if (phcAfter - phcBefore < 2000) {

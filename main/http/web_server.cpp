@@ -790,11 +790,7 @@ esp_err_t NtpWebServer::metrics_get_handler(httpd_req_t *req)
     {
         mono::Stats monoStats = {};
         if (mono::stats(&monoStats)) {
-            m.counter("ntpbox_mono_snapshot_spins_total", monoStats.snapshotSpins);
-            m.counter("ntpbox_mono_snapshot_slow_reads_total", monoStats.snapshotSlowReads);
-            m.counter("ntpbox_mono_slow_reads_total", monoStats.slowReads);
-            m.gaugeInt("ntpbox_mono_max_snapshot_spins", monoStats.maxSnapshotSpins);
-            m.gaugeInt("ntpbox_mono_max_lowhigh_loops", monoStats.maxLowHighLoops);
+            m.gaugeInt("ntpbox_mono_reads", monoStats.reads);
         }
     }
     if (gps.ppsAgeUs >= 0) {
@@ -1564,13 +1560,6 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
     mono::Stats monoStats = {};
     if (mono::stats(&monoStats)) {
         doc.AddItem("mono_reads", static_cast<double>(monoStats.reads));
-        doc.AddItem("mono_snapshot_spins", static_cast<double>(monoStats.snapshotSpins));
-        doc.AddItem("mono_max_snapshot_spins", static_cast<double>(monoStats.maxSnapshotSpins));
-        doc.AddItem("mono_snapshot_slow_reads",
-                    static_cast<double>(monoStats.snapshotSlowReads));
-        doc.AddItem("mono_lowhigh_loops", static_cast<double>(monoStats.lowHighLoops));
-        doc.AddItem("mono_slow_reads", static_cast<double>(monoStats.slowReads));
-        doc.AddItem("mono_max_lowhigh_loops", static_cast<double>(monoStats.maxLowHighLoops));
     }
     /* NAV-PVT's offset into its second. */
     doc.AddItem("pvt_nano_ns", gps.pvtNanoNs);
@@ -1753,12 +1742,6 @@ static constexpr const char *kPolled[] = {
     "pps_phc_read_max_ns",
     "pps_phc_read_hist",
     "mono_reads",
-    "mono_snapshot_spins",
-    "mono_max_snapshot_spins",
-    "mono_snapshot_slow_reads",
-    "mono_lowhigh_loops",
-    "mono_slow_reads",
-    "mono_max_lowhigh_loops",
     "pps_floor_seeded",
     "pps_floor_writes",
     "pps_floor_seed_stamp_ns",

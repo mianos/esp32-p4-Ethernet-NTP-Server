@@ -13,16 +13,9 @@ namespace mono {
  * cache off. */
 int64_t nowNs();
 
-/* How the systimer snapshot behaved. A snapshot is shared with esp_timer on
- * both cores; a spin or a second low/high pass is evidence of a collision. */
+/* Reads of the dedicated GPTimer since the last reset. */
 struct Stats {
     uint32_t reads;
-    uint32_t snapshotSpins;
-    uint32_t maxSnapshotSpins;
-    uint32_t snapshotSlowReads;
-    uint32_t lowHighLoops;
-    uint32_t slowReads;
-    uint32_t maxLowHighLoops;
 };
 bool stats(Stats *out);
 void resetStats();

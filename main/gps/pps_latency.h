@@ -78,7 +78,7 @@ esp_err_t begin(int pin);
 struct Edge {
     int64_t edgeNs;    /* the mono stamp, less this edge's wait above the floor */
     int64_t phcLateNs; /* the same for the PHC read, to subtract from it */
-    bool    placed;    /* false: a read stalled between its brackets, so drop the edge */
+    bool    placed;    /* false: the read itself exceeded its cycle floor */
 };
 
 /* The handler's probe reads, around its mono stamp and its PHC read.
