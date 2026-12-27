@@ -108,17 +108,15 @@ void IRAM_ATTR GpsTime::ppsIsr(void *arg)
     auto *self = static_cast<GpsTime *>(arg);
     /* The handler is in IRAM, so it runs with the flash cache off. */
     pps_latency::beforeStamp();
-    const int64_t stampNs = mono::nowNs();
     pps_latency::afterStamp();
 
-    /* The PHC read sits between its own brackets: a GPTimer span for the
-     * floor, and a cycle bracket for the stall decision. */
+    /* The edge time comes from the ETM capture mapped to mono with the
+     * calibrated timer offset; no mono GPTimer read is taken here. The PHC
+     * read sits between its own GPTimer span and cycle bracket. */
     const int64_t edgePhcNs = ptp::hardware() ? ptp::nowNs() : 0;
     pps_latency::afterPhc();
 
-    /* A wait before a read is subtracted. A stalled read cannot be placed,
-     * so the edge is dropped. */
-    const pps_latency::Edge edge = pps_latency::finish(stampNs);
+    const pps_latency::Edge edge = pps_latency::finish();
     if (!edge.placed) {
         return;
     }

@@ -92,7 +92,7 @@ void afterPhc();
 /* Publishes this edge's figures and returns its corrected stamps. Without a
  * running probe or a usable capture the stamps come back as taken. Safe with
  * the flash cache off. */
-Edge finish(int64_t stampNs);
+Edge finish();
 
 /* The last edge and its latency, for the anchor to compare with the fit error.
  * Keyed by the corrected stamp in us, as recorded. False when that stamp is not

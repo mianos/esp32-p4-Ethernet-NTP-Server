@@ -1,5 +1,6 @@
 #include "gps/floor_persist.h"
 #include "gps/pps_latency.h"
+#include "gps/mono.h"
 
 #include <atomic>
 #include <cstdint>
@@ -122,6 +123,7 @@ int64_t s_lastStampStallSpanNs;
 int64_t s_lastPhcStallSpanNs;
 int64_t s_maxStampSpanNs;
 int64_t s_maxPhcSpanNs;
+int64_t s_captureOffsetNs = 0;
 int64_t s_phcReadMinNs = INT64_MAX;
 int64_t s_phcReadMaxNs;
 uint32_t s_phcReadHist[kBuckets];
@@ -311,6 +313,10 @@ esp_err_t begin(const int pin)
     /* Before the handler can run: the first edge is corrected against the path
      * a previous boot measured, not against an empty minimum. */
     loadFloors();
+    unsigned long long captureRaw = 0;
+    if (gptimer_get_raw_count(s_timer, &captureRaw) == ESP_OK) {
+        s_captureOffsetNs = mono::nowNs() - static_cast<int64_t>(captureRaw) * kTickNs;
+    }
     s_live.store(true, std::memory_order_release);
 
     ESP_LOGI(TAG, "GPIO%d: hardware capture at %" PRIu32 " Hz, latency in %lld ns ticks", pin,
@@ -366,9 +372,9 @@ void IRAM_ATTR lower(int64_t &least, const int64_t value)
 
 }  // namespace
 
-Edge IRAM_ATTR finish(const int64_t stampNs)
+Edge IRAM_ATTR finish()
 {
-    Edge edge = {stampNs, 0, true};
+    Edge edge = {0, 0, true};
     if (!s_live.load(std::memory_order_acquire)) {
         return edge;
     }
@@ -376,9 +382,7 @@ Edge IRAM_ATTR finish(const int64_t stampNs)
     const int64_t ns      = ticksNs(s_read[2], s_cap);
     const bool    matched = ns >= 0 && ns <= kMaxPlausibleNs;
 
-    /* What this edge's stamps were corrected by, published below. */
-    int64_t stampTrim = 0;
-    int64_t phcLate   = 0;
+    int64_t phcLate = 0;
 
     if (matched) {
         const int64_t stampAtNs   = ticksNs(s_read[0], s_cap);
@@ -419,35 +423,31 @@ Edge IRAM_ATTR finish(const int64_t stampNs)
         if (phcCycles > s_maxPhcCycles) {
             s_maxPhcCycles = phcCycles;
         }
-        const bool stampStalled = monoCycles - s_minMonoCycles > kStallCycles;
-        const bool phcStalled   = phcCycles - s_minPhcCycles > kStallCycles;
-        edge.placed             = !stampStalled && !phcStalled;
-        s_lastStampSpanNs       = stampSpanNs;
-        s_lastPhcSpanNs         = phcSpanNs;
+        const bool phcStalled = phcCycles - s_minPhcCycles > kStallCycles;
+        edge.placed           = !phcStalled;
+        s_lastStampSpanNs     = stampSpanNs;
+        s_lastPhcSpanNs       = phcSpanNs;
         if (stampSpanNs > s_maxStampSpanNs) {
             s_maxStampSpanNs = stampSpanNs;
         }
         if (phcSpanNs > s_maxPhcSpanNs) {
             s_maxPhcSpanNs = phcSpanNs;
         }
-        if (stampStalled) {
-            s_stampStalls.fetch_add(1, std::memory_order_relaxed);
-            s_lastStampStallSpanNs = stampSpanNs;
-        }
         if (phcStalled) {
             s_phcStalls.fetch_add(1, std::memory_order_relaxed);
             s_lastPhcStallSpanNs = phcSpanNs;
         }
-        stampTrim = stampAtNs - s_minStampAtNs;
-        phcLate   = phcAtNs - s_minPhcAtNs;
-        edge.edgeNs -= stampTrim;
+        edge.edgeNs = s_captureOffsetNs + static_cast<int64_t>(s_cap) * kTickNs;
+        phcLate     = phcAtNs - s_minPhcAtNs;
         edge.phcLateNs = phcLate;
+    } else {
+        edge.edgeNs = s_captureOffsetNs + static_cast<int64_t>(s_cap) * kTickNs;
     }
 
     const uint32_t seq = s_seq.load(std::memory_order_relaxed) + 1;
     s_seq.store(seq, std::memory_order_relaxed);
     s_lastStampUs = edge.edgeNs / 1000;
-    s_lastStampTrimNs = stampTrim;
+    s_lastStampTrimNs = 0;
     s_lastPhcLateNs   = phcLate;
     s_lastPhcReadNs   = phcReadNs;
     if (phcReadNs < s_phcReadMinNs) {
