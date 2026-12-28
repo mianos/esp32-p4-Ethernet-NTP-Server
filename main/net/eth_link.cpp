@@ -34,7 +34,7 @@
 
 namespace {
 
-constexpr const char *TAG = "eth_demo";
+constexpr const char *TAG = "eth_link";
 
 /* Addressing changes come from httpd, the console and the event task.
  * Recursive, because applySettings() calls onAddressUp(). */
@@ -80,8 +80,8 @@ void applyResolver(const std::string &text)
     esp_netif_set_dns_info(netif, ESP_NETIF_DNS_MAIN, &dns);
 }
 
-/* ---- Board wiring (Waveshare ESP32-P4-ETH, IP101GRI) --------------------
- * phyReset is active low; phyAddr 1 is set by the board's PHYAD straps. */
+/* Board wiring (Waveshare ESP32-P4-ETH, IP101GRI).
+ * phyReset is active low. phyAddr 1 is set by the board's PHYAD straps. */
 struct RmiiPins {
     int mdc;
     int mdio;
@@ -243,9 +243,7 @@ void confirmRunningImage()
 
 }  // namespace
 
-/* -------------------------------------------------------------------------
- * Bring-up
- * ---------------------------------------------------------------------- */
+/* Bring-up */
 EthernetLink &EthernetLink::instance()
 {
     static EthernetLink link;
@@ -541,9 +539,7 @@ esp_err_t EthernetLink::startStatusTask()
     return ESP_OK;
 }
 
-/* -------------------------------------------------------------------------
- * PHY diagnostics
- * ---------------------------------------------------------------------- */
+/* PHY diagnostics */
 std::optional<uint32_t> EthernetLink::readPhyReg(uint32_t reg)
 {
     uint32_t                  value = 0;
@@ -587,9 +583,7 @@ void EthernetLink::logPhyStatus()
              static_cast<int>((*bmsr >> 2) & 1u), static_cast<int>((*bmsr >> 5) & 1u), *bmcr);
 }
 
-/* -------------------------------------------------------------------------
- * Event handlers: trampolines to the instance passed as `arg`.
- * ---------------------------------------------------------------------- */
+/* Event handlers: trampolines to the instance passed as `arg`. */
 void EthernetLink::ethEventHandler(void *arg, esp_event_base_t, int32_t event_id, void *)
 {
     static_cast<EthernetLink *>(arg)->onEthEvent(event_id);
@@ -713,10 +707,8 @@ void EthernetLink::onGotIp6(const ip_event_got_ip6_t &event)
 }
 #endif
 
-/* -------------------------------------------------------------------------
- * Status task: logs while there is no address, and restarts the MAC if that
- * lasts.
- * ---------------------------------------------------------------------- */
+/* Status task: logs while there is no address, and restarts the MAC if that
+ * lasts. */
 bool EthernetLink::reachable() const
 {
     return m_haveIp.load(std::memory_order_relaxed) && net_state::linkUp();

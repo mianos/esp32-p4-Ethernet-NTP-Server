@@ -1,5 +1,4 @@
-/* Compiles this file's ESP_LOGD lines in; they stay hidden until raised with
- * the console's `log_level debug <tag>`. */
+/* Compiles this file's ESP_LOGD lines in. The runtime log level lives in app/console.cpp. */
 #define LOG_LOCAL_LEVEL ESP_LOG_DEBUG
 
 #include "ntp/ntp_server.h"
@@ -45,7 +44,7 @@
 
 namespace {
 
-/* ---- Shape of the conversation ---------------------------------------- */
+/* Shape of the conversation */
 
 constexpr int    kPort        = 123;
 constexpr size_t kPacketBytes = 48; /* NTPv4 header, no MAC */
@@ -73,7 +72,7 @@ constexpr size_t kOriginOffset   = 24;
 constexpr size_t kReceiveOffset  = 32;
 constexpr size_t kTransmitOffset = 40;
 
-/* ---- Protocol constants ----------------------------------------------- */
+/* Protocol constants */
 
 /* Seconds between 1900-01-01 and 1970-01-01. */
 constexpr uint32_t kNtpUnixDelta = 2208988800u;
@@ -99,10 +98,10 @@ constexpr uint32_t kRootDelay = 65; /* 1 ms */
 /* Dispersion growth since the last upstream sync: 15 ppm, 54 ms an hour. */
 constexpr double kDispersionPpm = 15.0;
 
-/* ---- Rate limiting ----------------------------------------------------
+/* Rate limiting policy.
  * A token bucket per source address: a burst of 16 (a few manual sntp runs),
  * then one every 2 s, then one KoD RATE a second, then silence. Eight sources
- * are tracked; the least recently seen is recycled. */
+ * are tracked, and the least recently seen is recycled. */
 
 constexpr int      kBucketDepth    = 16;
 constexpr uint32_t kRefillEveryMs  = 2000;
@@ -125,7 +124,7 @@ uint32_t fnv1a(const void *data, std::size_t n)
     return h;
 }
 
-/* ---- Wire format helpers ---------------------------------------------- */
+/* Wire format helpers */
 
 void store32(uint8_t *out, uint32_t value)
 {
@@ -273,7 +272,7 @@ client_table::Address clientAddress(const sockaddr_storage &src)
     return out;
 }
 
-/* ---- Interleaved mode (RFC 9769) --------------------------------------
+/* Interleaved mode (RFC 9769).
  *
  * An interleaved request carries, as its origin, the receive timestamp of our
  * previous reply; the answer carries that reply's measured transmit timestamp.
@@ -361,7 +360,7 @@ public:
     size_t    m_next  = 0;
 };
 
-/* ---- Rate limiting ---- */
+/* Rate limiting implementation: the RateLimiter class. */
 class RateLimiter {
 public:
     Action check(const sockaddr_storage &src, uint32_t nowMs)

@@ -33,7 +33,7 @@
 
 namespace gps_detail {
 
-/* ---- Wiring ------------------------------------------------------------ */
+/* Wiring */
 
 /* UART0 is the console (sdkconfig.defaults). */
 constexpr uart_port_t kUart = UART_NUM_1;
@@ -84,10 +84,9 @@ constexpr int64_t kTimeAidFrameUs  = 2000000;
 /* The receiver can stop transmitting while its PPS keeps pulsing, and the baud
  * scan cannot fix that: it is alive at a rate we already listen to, and quiet.
  * Re-programme it instead, at most this often, this many times per silence. */
-/* Quiet this long with frames, while PPS is still arriving, is a receiver that
- * has stopped talking. Ten seconds is ten missed solutions. */
+/* Quiet this long with frames is a receiver that has stopped talking. Ten
+ * seconds is ten missed solutions. */
 constexpr int64_t  kStreamQuietUs   = 10000000;
-constexpr int64_t  kPpsFreshUs      = 2000000;
 constexpr int64_t  kRecoverRetryUs  = 30000000;
 constexpr uint32_t kRecoverMaxTries = 10;
 
@@ -137,7 +136,6 @@ constexpr int64_t kMinEdgeSpacingUs = 500000;
 /* Spacing, second continuity, the outlier window and the spike count are in
  * edge_policy.h. */
 
-/* Consecutive refused edges after which the fit is discarded and rebuilt. */
 constexpr uint32_t kRejectStreakReacquire = edge_policy::kReacquireStreak;
 
 /* The lock's gates, bands and streak are in lock_gate.h. */

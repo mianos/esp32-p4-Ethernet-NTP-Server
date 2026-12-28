@@ -1,5 +1,4 @@
-/* Compiles this file's ESP_LOGD lines in; they stay hidden until raised with
- * the console's `log_level debug <tag>`. */
+/* Compiles this file's ESP_LOGD lines in. The runtime log level lives in app/console.cpp. */
 #define LOG_LOCAL_LEVEL ESP_LOG_DEBUG
 
 #include "ptp/ptp.h"
@@ -144,9 +143,7 @@ void maybeRecordUdp(const uint8_t *frame, uint32_t len, int64_t ns)
     }
 }
 
-/* ------------------------------------------------------------------ PTP ---
- *
- * Two-step only: the MAC cannot insert a stamp into an outgoing frame. The
+/* PTP. Two-step only: the MAC cannot insert a stamp into an outgoing frame. The
  * counter is UTC, so the TAI-UTC offset is added to every stamp and announced. */
 
 constexpr uint8_t kMsgSync      = 0x00;
@@ -437,7 +434,7 @@ void ptpTask(void *)
     vTaskDelete(nullptr);
 }
 
-/* ---- slave ---- */
+/* slave */
 
 void sendDelayReq(const uint8_t mac[6])
 {

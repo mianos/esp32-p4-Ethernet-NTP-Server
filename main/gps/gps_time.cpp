@@ -340,9 +340,8 @@ void GpsTime::task()
         /* Beaten before anything else, so a step that blocks is visible as a
          * heartbeat that stopped. The judge is in app/watchdog.h. */
         watchdog::heartbeat();
-        /* One pass. Each step keeps its own deadline in a member and returns
-         * at once when that deadline has not come, so this order is the only
-         * precedence. The line is read first, then what the deadlines, the
+        /* One pass. The deadline rule is in the note at the top of
+         * gps_poll.cpp. The line is read first, then what the deadlines, the
          * HTTP requests and the receiver's own state say is due. */
         pumpRx();
 

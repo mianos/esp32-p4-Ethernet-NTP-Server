@@ -29,7 +29,6 @@
 
 namespace {
 
-/* Shares eth_link.cpp's tag. */
 constexpr const char *TAG = "boot";
 
 /* A stale NVS layout is erased rather than migrated. */

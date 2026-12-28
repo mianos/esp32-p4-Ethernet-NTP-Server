@@ -12,12 +12,11 @@
  * The system clock is slewed to the same anchor for logs and HTTP but is not
  * what replies are built from. */
 
-/* Lock needs an edge within 3 s, or within 10 minutes once the rate is known,
- * with dispersion growing 1 ppm per second of holdover; otherwise this
- * reference answers stratum 16. Under timeSource=auto, ClockSource may hand
- * over to upstream SNTP. The ten minutes is the lock window, not what gets
- * served: at 1 us a second the 400 us kServeHonestNs is reached about six
- * minutes in, and that gate demotes first. */
+/* Lock needs an edge within edge_policy.h's kLockWindowUs. Once the rate is
+ * known, holdover runs for kHoldoverWindowUs while dispersion grows, and
+ * beyond that this reference answers stratum 16. Under timeSource=auto,
+ * ClockSource may hand over to upstream SNTP. The served path demotes first:
+ * kServeHonestNs in gps_status.cpp fires before holdover ends. */
 
 /* Leap seconds come from NAV-TIMELS and are announced, not smeared. The
  * receiver is configured on every boot; only its IO section is saved.
@@ -521,9 +520,8 @@ private:
     void        bridgeTask();
 
     void task();
-    /* The loop's steps, in gps_poll.cpp: each keeps its own deadline in a
-     * member and returns at once while that deadline has not come, so the
-     * order they are called in is the only precedence there is. */
+    /* The loop's steps, in gps_poll.cpp: the deadline rule is in the note at
+     * the top of that file. */
     void pumpRx();
     void publishIfDue(int64_t nowUs);
     void pollTimTp(int64_t nowUs);
@@ -926,7 +924,7 @@ private:
      * voted on in the low 24 bits, the run of bad votes above. */
     mutable std::atomic<uint32_t> m_gate{0};
 
-    /* ---- The published status ----------------------------------------- */
+    /* The published status */
 
     /* What status() needs beyond StatusData: raw times the reader turns into
      * ages, and text in fixed buffers. */

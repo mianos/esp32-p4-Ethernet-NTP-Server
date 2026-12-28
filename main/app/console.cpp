@@ -62,6 +62,9 @@ Context s_ctx;
 constexpr const char *kPrompt = "ntp> ";
 
 bool s_prompted = false;
+/* This file owns the runtime log level for the whole app. A file that logs at
+ * debug level defines LOG_LOCAL_LEVEL as ESP_LOG_DEBUG to compile its ESP_LOGD
+ * lines in. They stay hidden until the runtime level allows debug. */
 esp_log_level_t s_logLevel = ESP_LOG_INFO;
 
 int cmdConsole(void *, int argc, char **argv)

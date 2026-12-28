@@ -31,10 +31,10 @@ public:
      * esp_event_loop_create_default(). */
     esp_err_t begin();
 
-    /* Stop and restart the MAC without rebooting. This clears the 1588 block,
-     * which is re-enabled from CLOCK_REALTIME and loses its rate steering until
-     * the servo pushes it again. Refuses while a restart is in flight; callers
-     * rate-limit it. */
+    /* Stop and restart the MAC without rebooting. The 1588 block keeps its
+     * counter value and the rate the servo pushed into it, since
+     * emac_hal_start() and emac_hal_stop() never touch it. Refuses while a
+     * restart is in flight. Callers rate-limit it. */
     esp_err_t restart(const char *why);
 
     /* Stop, reset the PHY and re-initialise the MAC (not just stop/start).

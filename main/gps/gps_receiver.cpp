@@ -515,7 +515,7 @@ void GpsTime::pump(int64_t timeoutUs)
         /* With a bridge client the bridge is the only reader; wait for the ACK
          * it feeds through. */
         if (m_bridgeActive) {
-            vTaskDelay(1); /* one tick: 2 ms rounds to none at 100 Hz, a spin */
+            vTaskDelay(1); /* one tick, see the tick note in gps_bridge.cpp */
             continue;
         }
         const int got = uart_read_bytes(kUart, buf, sizeof(buf), pdMS_TO_TICKS(20));

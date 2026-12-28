@@ -1,5 +1,4 @@
-/* Compiles this file's ESP_LOGD lines in; they stay hidden until raised with
- * the console's `log_level debug <tag>`. */
+/* Compiles this file's ESP_LOGD lines in. The runtime log level lives in app/console.cpp. */
 #define LOG_LOCAL_LEVEL ESP_LOG_DEBUG
 
 /* Anchoring, the rate fit, served time, the error budget and the system clock
