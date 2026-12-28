@@ -1378,7 +1378,8 @@ esp_err_t NtpWebServer::gps_samples_get_handler(httpd_req_t *req)
 
 /* The receiver diagnostics. /gps/info sends the keys in kPolled; /gps/bench
  * sends everything. */
-static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
+/* What the module reports, its config, and the survey it is doing. */
+static void emitSourceSection(const GpsTime::Status &gps, JsonWrapper &doc)
 {
     /* Who owns the clock, which the offsets below are measured against. */
     const ClockSource &arbiter = ClockSource::instance();
@@ -1486,6 +1487,11 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         doc.AddItem("timtp_flags", static_cast<double>(gps.timTpFlags));
     }
 
+}
+
+/* Servo counters, the latency probe, and the mono read count. */
+static void emitServoSection(const GpsTime::Status &gps, JsonWrapper &doc)
+{
     /* Servo counters and root delay (0). */
     doc.AddItem("root_delay_ns", static_cast<double>(gps.rootDelayNs));
     doc.AddItem("servo_steps", static_cast<double>(gps.servoSteps));
@@ -1547,6 +1553,11 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
     if (mono::stats(&monoStats)) {
         doc.AddItem("mono_reads", static_cast<double>(monoStats.reads));
     }
+}
+
+/* NAV-PVT, the hold state, and the solution the receiver publishes. */
+static void emitSolutionSection(const GpsTime::Status &gps, JsonWrapper &doc)
+{
     /* NAV-PVT's offset into its second. */
     doc.AddItem("pvt_nano_ns", gps.pvtNanoNs);
     doc.AddItem("pulse_offset_ns", gps.pulseOffsetNs);
@@ -1577,6 +1588,11 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         doc.AddItem("ttff_ms", static_cast<double>(gps.ttffMs));
         doc.AddItem("nav_status_age_s", static_cast<double>(gps.navStatusAgeUs) / 1e6);
     }
+}
+
+/* UART link health. Byte counters are cumulative. */
+static void emitLinkSection(const GpsTime::Status &gps, JsonWrapper &doc)
+{
     /* UART link health. Byte counters are cumulative. */
     /* Not gated on any message having arrived. */
     doc.AddItem("baud", static_cast<double>(gps.baud));
@@ -1602,6 +1618,11 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
         }
     }
 
+}
+
+/* RF state, MON-HW registers, C/N0, and the leap and holdover tail. */
+static void emitFrontendSection(const GpsTime::Status &gps, JsonWrapper &doc)
+{
     /* Reported even when the message is refused. */
     {
         static constexpr const char *kRfCfg[] = {"silent", "accepted", "rejected"};
@@ -1657,6 +1678,17 @@ static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
     if (gps.navSatAgeUs >= 0) {
         doc.AddItem("cn0_age_s", static_cast<double>(gps.navSatAgeUs) / 1e6);
     }
+}
+
+/* The receiver diagnostics. /gps/info sends the keys in kPolled; /gps/bench
+ * sends everything. The sections below run in this order. */
+static void emitGpsInfo(const GpsTime::Status &gps, JsonWrapper &doc)
+{
+    emitSourceSection(gps, doc);
+    emitServoSection(gps, doc);
+    emitSolutionSection(gps, doc);
+    emitLinkSection(gps, doc);
+    emitFrontendSection(gps, doc);
 }
 
 /* Keys /gps/info keeps; everything else is only in /gps/bench. */
