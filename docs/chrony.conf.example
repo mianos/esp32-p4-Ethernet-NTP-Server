@@ -10,8 +10,8 @@
 # transmit timestamp of the previous reply. Without it the transmit field is
 # written before the frame leaves, which showed as an 85 us bias on a test
 # client. The box falls back to basic replies when it has lost the exchange;
-# `chronyc ntpdata <addr>` shows `Interleaved: yes`, and the box counts them in
-# `ntp_interleaved_served`.
+# `chronyc ntpdata <addr>` shows `Interleaved: yes`, and the box counts the
+# exchanges it serves interleaved in `ntpbox_ntp_interleaved_hit_total`.
 
 server esp32p4-ntp iburst minpoll 4 maxpoll 6 xleave
 

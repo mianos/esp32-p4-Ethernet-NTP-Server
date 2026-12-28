@@ -122,11 +122,11 @@
 <body>
 
 <header>
-  <div><h1>Sky view <span class="sub" id="boxname">—</span></h1></div>
+  <div><h1>Sky view <span class="sub" id="boxname">-</span></h1></div>
   <div class="grow"></div>
   <a class="btn" href="/clients">Client usage</a>
   <span class="pill" id="verdict">starting</span>
-  <span class="pill" id="age">—</span>
+  <span class="pill" id="age">-</span>
   <button class="btn on" id="live">Live</button>
 </header>
 
@@ -160,11 +160,11 @@
     <div class="panel">
       <h2>Survey</h2>
       <div class="surveyline">
-        <span class="state" id="svinstate">—</span>
-        <span id="svintext">—</span>
+        <span class="state" id="svinstate">-</span>
+        <span id="svintext">-</span>
       </div>
       <div class="bar" style="margin-top:7px;height:8px;"><i id="svinbar" style="width:0%;background:var(--accent)"></i></div>
-      <div class="foot" id="svinfoot" style="margin-top:6px">—</div>
+      <div class="foot" id="svinfoot" style="margin-top:6px">-</div>
     </div>
 
     <div class="panel">
@@ -224,10 +224,10 @@
     <div class="panel">
       <h2>Link</h2>
       <div class="strip" id="linkstrip"></div>
-      <div class="foot" id="framesline" style="margin-top:8px;word-break:break-all">—</div>
+      <div class="foot" id="framesline" style="margin-top:8px;word-break:break-all">-</div>
       <details id="rawbox" style="margin-top:8px">
         <summary class="foot" style="cursor:pointer">raw io / msgpp</summary>
-        <div class="foot" id="raw" style="word-break:break-all">—</div>
+        <div class="foot" id="raw" style="word-break:break-all">-</div>
       </details>
     </div>
 
@@ -251,7 +251,7 @@
       <tbody id="clienttable"></tbody>
     </table>
   </div>
-  <div class="foot" id="clientfoot">—</div>
+  <div class="foot" id="clientfoot">-</div>
 </section>
 
 <div class="foot" id="foot">connecting…</div>
@@ -269,8 +269,8 @@ let colourMode = 'cno';
 
 const $ = (id) => document.getElementById(id);
 
-/* C/N0 to colour. The bands are the ones the receiver itself calls usable:
- * below 25 is marginal, 25-35 is workable, 40+ only comes from a clear view. */
+/* C/N0 to colour. The cutoffs are 20, 28, 36 and 43: grey below 20, red to
+ * 28, amber to 36, light green to 43, green above it. */
 function cnoColour(cno) {
   if (cno == null) return '#5a6b78';
   if (cno < 20) return '#5a6b78';
@@ -330,7 +330,7 @@ function drawFurniture() {
 }
 
 function fmt(value, digits = 0, unit = '') {
-  if (value == null || Number.isNaN(value)) return '—';
+  if (value == null || Number.isNaN(value)) return '-';
   const n = digits ? Number(value).toFixed(digits) : String(Math.round(value));
   return unit ? `${n}${unit}` : n;
 }
@@ -369,7 +369,7 @@ function activityClass(body, key) {
 }
 
 function duration(seconds) {
-  if (seconds == null) return '—';
+  if (seconds == null) return '-';
   const s = Math.max(0, Math.round(seconds));
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600),
         m = Math.floor((s % 3600) / 60), sec = s % 60;
@@ -422,7 +422,7 @@ function renderSky(body) {
 }
 
 function ago(seconds) {
-  if (seconds == null) return '—';
+  if (seconds == null) return '-';
   if (seconds < 90) return `${Math.round(seconds)}s ago`;
   return `${duration(seconds)} ago`;
 }
@@ -435,7 +435,7 @@ function pollSeconds(poll) {
 }
 
 function pollText(row) {
-  if (row.poll_min == null) return '—';
+  if (row.poll_min == null) return '-';
   const lo = pollSeconds(row.poll_min);
   const hi = pollSeconds(row.poll_max == null ? row.poll_min : row.poll_max);
   if (lo === hi) return lo;
@@ -450,7 +450,7 @@ function qpmText(row) {
 
 function flagDetails(row) {
   const flags = row.flags || [];
-  if (!flags.length) return { text: '—', cls: '' };
+  if (!flags.length) return { text: '-', cls: '' };
   const faults = flags.filter((f) => ['kod', 'limited', 'malformed', 'failed', 'control'].includes(f));
   return { text: flags.join(' · '), cls: faults.length ? 'fault' : 'rate' };
 }
@@ -489,27 +489,27 @@ function renderClients(body) {
     cell('Malformed', fmt(t.malformed), (t.malformed || 0) > 0 ? 'warn' : ''),
     cell('Evictions', fmt(c.evictions), (c.evictions || 0) > 0 ? 'warn' : ''),
   ]);
-  note.textContent = `${duration(c.window_s || 300)} · seq ${c.seq ?? '—'} · epoch ${c.epoch || '—'}`;
+  note.textContent = `${duration(c.window_s || 300)} · seq ${c.seq ?? '-'} · epoch ${c.epoch || '-'}`;
 
   for (const row of (c.clients || [])) {
     const tr = document.createElement('tr');
     if (row.idle) tr.className = 'idle';
     const source = document.createElement('td');
     source.className = 'ip';
-    source.textContent = row.ip || '—';
+    source.textContent = row.ip || '-';
     source.title = row.prefix || '';
     tr.appendChild(source);
 
     const net = document.createElement('td');
     net.className = 'net';
     const netParts = [row.asn, row.as_name || row.prefix, row.country].filter(Boolean);
-    net.textContent = netParts.length ? netParts.join(' · ') : '—';
+    net.textContent = netParts.length ? netParts.join(' · ') : '-';
     if (netParts.length) net.title = netParts.join(' · ');
     tr.appendChild(net);
 
     const ptr = document.createElement('td');
     ptr.className = 'ptr';
-    ptr.textContent = row.ptr || '—';
+    ptr.textContent = row.ptr || '-';
     if (row.ptr) ptr.title = row.ptr;
     tr.appendChild(ptr);
 
@@ -543,7 +543,7 @@ function renderClients(body) {
     if (row.malformed) bits.push(`${row.malformed} malformed${row.malformed_15m === 0 ? ' (lifetime)' : ''}`);
     if (row.failed) bits.push(`${row.failed} failed`);
     if (row.control) bits.push(`${row.control} ctl`);
-    outcome.textContent = bits.length ? bits.join(' · ') : '—';
+    outcome.textContent = bits.length ? bits.join(' · ') : '-';
     if (row.limited || row.failed || malformedRecent(row)) outcome.className = 'bad';
     tr.appendChild(outcome);
 
@@ -561,7 +561,7 @@ function renderClients(body) {
   if (idleRows) bits.push(`${idleRows} idle faded (>${duration(c.idle_s || 300)})`);
   if (c.stale) bits.push('stale');
   if (c.error) bits.push(c.error);
-  foot.textContent = bits.length ? bits.join(' · ') : '—';
+  foot.textContent = bits.length ? bits.join(' · ') : '-';
 }
 
 function render(body) {
@@ -604,8 +604,8 @@ function render(body) {
     fill('ntpstrip', []);
     fill('stampstrip', []);
     fill('linkstrip', []);
-    $('framesline').textContent = '—';
-    $('raw').textContent = '—';
+    $('framesline').textContent = '-';
+    $('raw').textContent = '-';
     $('sattable').replaceChildren();
     $('sparks').replaceChildren();
     $('foot').textContent = `no data yet · ${body.failures || 0}/${body.polls || 0} polls failed`;
@@ -614,7 +614,7 @@ function render(body) {
 
   if (!body.ok) {
     $('foot').textContent =
-      `showing data from ${body.age_s ?? '—'}s ago · ${body.failures}/${body.polls} polls failed`;
+      `showing data from ${body.age_s ?? '-'}s ago · ${body.failures}/${body.polls} polls failed`;
     /* Deliberately no return: the stale numbers stay, dimmed. */
   }
 
@@ -642,7 +642,7 @@ function render(body) {
     cell('CRC', windowed(body, 'crc', body.frames.dropped_crc), activityClass(body, 'crc')),
     cell('Rescans', windowed(body, 'rescans', body.frames.rescans), activityClass(body, 'rescans')),
     cell('Frames', fmt(body.frames.good)),
-    cell('Version', body.device.version || '—'),
+    cell('Version', body.device.version || '-'),
   ]);
 
   /* Two groups. The first must be zero, so the total is the whole story and
@@ -677,7 +677,7 @@ function render(body) {
                        : 'no rate yet, still settling';
     const origin = item.origin === 'lock' ? 'since lock' : 'since boot';
     const tip = `${item.name}: ${span}, ${fmt(item.total)} ${origin}${parts}. ${item.why}.`;
-    return cell(item.name, rate == null ? '—' : `${rate}${item.rate_suffix || ''}`,
+    return cell(item.name, rate == null ? '-' : `${rate}${item.rate_suffix || ''}`,
       over ? 'bad' : near ? 'warn' : 'good', '', tip);
   }));
 
@@ -728,16 +728,16 @@ function render(body) {
     cell('GDOP', fmt(body.receiver.gdop, 2)),
     cell('PDOP', fmt(body.receiver.pdop, 2)),
     cell('TTFF', fmt(body.receiver.ttff_ms, 0, ' ms')),
-    cell('TIM-TP', body.receiver.timtp || '—'),
+    cell('TIM-TP', body.receiver.timtp || '-'),
     cell('TP5', body.receiver.tp5_ok ? 'ok' : 'rejected', body.receiver.tp5_ok ? 'good' : 'warn'),
-    cell('Mode', body.receiver.time_mode || '—'),
+    cell('Mode', body.receiver.time_mode || '-'),
     cell('Sat age', fmt(body.signal.sats_age_ms, 0, ' ms')),
     cell('fAcc', fmt(body.receiver.f_acc_ps_s, 0, ' ps/s')),
     cell('Flags', fmt(body.receiver.nav_status_flags), ''),
     cell('Bridge', body.receiver.bridge_active
       ? `u-center ×${fmt(body.receiver.bridge_clients)}` : 'none',
       body.receiver.bridge_active ? 'warn' : ''),
-    cell('RF', body.receiver.rf_cfg || '—',
+    cell('RF', body.receiver.rf_cfg || '-',
       body.receiver.rf_cfg === 'accepted' ? 'good' : ''),
   ]);
 
@@ -762,9 +762,9 @@ function render(body) {
   /* "last": the age of the previous outage, not the current edge. */
   $('framesline').textContent = body.receiver.last_holdover_s
     ? `last holdover ${body.receiver.last_holdover_s.toFixed(1)} s, error `
-      + `${fmt(body.receiver.last_holdover_error_us, 0)} µs · frames: ${body.receiver.recent_frames || '—'}`
-    : `frames: ${body.receiver.recent_frames || '—'}`;
-  $('raw').textContent = `io ${body.receiver.io_hex || '—'}\nmsgpp ${body.receiver.msgpp_hex || '—'}`;
+      + `${fmt(body.receiver.last_holdover_error_us, 0)} µs · frames: ${body.receiver.recent_frames || '-'}`
+    : `frames: ${body.receiver.recent_frames || '-'}`;
+  $('raw').textContent = `io ${body.receiver.io_hex || '-'}\nmsgpp ${body.receiver.msgpp_hex || '-'}`;
 
   fill('ntpstrip', [
     cell('Serving', body.ntp.serving ? 'yes' : 'no', body.ntp.serving ? 'good' : 'bad'),
@@ -773,7 +773,7 @@ function render(body) {
     cell('KoD', fmt(body.ntp.kod), body.ntp.kod ? 'warn' : ''),
     cell('Dropped', fmt(body.ntp.dropped), body.ntp.dropped ? 'warn' : ''),
     cell('Clients', fmt(body.ntp.clients)),
-    cell('Last served', body.ntp.last_served_s == null ? '—' : `${fmt(body.ntp.last_served_s, 0)} s`),
+    cell('Last served', body.ntp.last_served_s == null ? '-' : `${fmt(body.ntp.last_served_s, 0)} s`),
     cell('Leap', fmt(body.ntp.leap), body.ntp.leap === 0 ? 'good' : 'warn'),
     cell('Root delay', fmt(body.ntp.root_delay_us, 0, ' µs')),
     cell('Root disp', fmt(body.ntp.root_dispersion_us, 0, ' µs')),
@@ -810,7 +810,7 @@ function render(body) {
     svCell.className = 'sv'; svCell.textContent = String(sat.sv);
     tr.appendChild(svCell);
     const cnoCell = document.createElement('td');
-    cnoCell.textContent = sat.cno == null ? '—' : sat.cno.toFixed(1);
+    cnoCell.textContent = sat.cno == null ? '-' : sat.cno.toFixed(1);
     cnoCell.style.color = cnoColour(sat.cno);
     tr.appendChild(cnoCell);
     const barCell = document.createElement('td');
@@ -824,7 +824,7 @@ function render(body) {
     tr.appendChild(barCell);
     const resCell = document.createElement('td');
     if (sat.prres_cm == null) {
-      resCell.textContent = '—';
+      resCell.textContent = '-';
       resCell.className = 'muted';
     } else {
       resCell.textContent = sat.prres_cm.toFixed(0);
@@ -855,16 +855,16 @@ function render(body) {
   $('svinfoot').textContent = survey.running
     ? `${fmt(survey.observations)} observations · accuracy ${fmt(survey.accuracy_mm)} mm, `
       + `limit ${fmt(survey.limit_mm)} mm · variance ${fmt(survey.variance_mm2)} mm²`
-    : `mode ${body.receiver.time_mode || '—'}`;
+    : `mode ${body.receiver.time_mode || '-'}`;
 
   if (body.ok) {
     $('foot').textContent = `${body.polls} polls · ${body.failures} failed · ${new Date().toLocaleTimeString()}`;
   }
 }
 
-/* ADEV across seven octaves. Only the octaves the firmware sent are drawn: a
- * gap at the long end means the window has not filled, and plotting a zero
- * there would look like a measurement. */
+/* ADEV over the log, computed by the viewer in build_long, not taken from
+ * the firmware. Each octave doubles tau and stops at an eighth of the span,
+ * which is six octaves at the default five-minute span. */
 /* Long-span charts out of the log. The firmware used to compute its own ADEV
  * over its 300 s fit and this page drew it; the host has the rows and can
  * compute any averaging time now, so the firmware copy is gone. */
@@ -1133,7 +1133,6 @@ function buildSpans() {
   }
 }
 
-/* Sparklines from the viewer's own ring buffer, not the box. */
 /* The strips are drawn from the log rather than the 300 s ring, so they can
  * reach back past it when a longer range is chosen. */
 let sparkSpan = 300;
@@ -1178,7 +1177,7 @@ async function renderSparks() {
     box.className = 'spark';
     const k = document.createElement('div'); k.className = 'k'; k.textContent = label;
     const v = document.createElement('div'); v.className = 'v';
-    v.textContent = values.length ? `${Math.round(values[values.length - 1])}${unit ? ' ' + unit : ''}` : '—';
+    v.textContent = values.length ? `${Math.round(values[values.length - 1])}${unit ? ' ' + unit : ''}` : '-';
     box.append(k, v);
 
     if (values.length > 1) {

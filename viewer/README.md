@@ -156,7 +156,7 @@ The tables retain full source addresses and enrichment for
 `CLIENT_RETENTION_D` days. The page respects `CLIENT_IPS=masked` for display,
 but masking does not delete the stored address or the enrichment.
 
-History only covers the sources present in the board's 1,000-entry hot table
+History only covers the sources present in the board's 8,000-entry hot table
 while the viewer polls it. The mirror follows all table entries through the
 change queue. A source that came and went between two polls never entered the table. It is
 visible only in the board's approximate distinct estimate and totals.
@@ -249,7 +249,7 @@ per ten thousand requests. `MOVING_LIMITS` sets where each turns amber and
 then red. The limits sit an order of magnitude above what a healthy box
 produces, so they catch a changed board rather than a bad afternoon.
 
-`MISSING_PPS_LIMIT` overrides it for the one counter whose normal rate is
+`REJECTED_PPS_LIMIT` overrides it for the one counter whose normal rate is
 known to be a few an hour. Totals, breakdowns and a one-line reason sit in
 the cell's tooltip rather than in prose under the strip.
 

@@ -89,6 +89,14 @@ $ ./tools/comment_check.py            # report per file
 $ ./tools/comment_check.py --strict   # exit 1 if anything is over a limit
 ```
 
+### The em dash
+
+`tools/glyph_check.py` fails the commit on any tracked file that contains
+U+2014. There is no count and no threshold here. The character is the strongest tell
+that a model wrote the text, and it turns up where the other gates do not look.
+String literals, shell scripts, test titles, and the missing-value placeholders
+in the pages all hide it. A placeholder is a hyphen.
+
 Docstrings count, since a docstring is a comment the interpreter hands to a
 reader. A usage example, a register map and a route table are set aside: an
 indented list inside a comment is data, not prose.
@@ -149,9 +157,9 @@ In this order. Skip a section rather than invent content for it.
 
 ## Before committing a doc change
 
-- `./tools/doc_check.py` for the docs and `./tools/ui_check.py` for the page,
-  both with `--strict`. `git config core.hooksPath .githooks` runs them on
-  every commit.
+- `./tools/doc_check.py` for the docs, `./tools/ui_check.py` for the page, and
+  `./tools/glyph_check.py` for the em dash in any tracked file, all three with
+  `--strict`. `git config core.hooksPath .githooks` runs them on every commit.
 - Read it out loud. If a sentence has no place to pause, split it.
 - Search for `—`, `;`, `carries`, `gives`, `is what`, `which is what`. Each is
   either removable or a sign the sentence is doing two jobs.

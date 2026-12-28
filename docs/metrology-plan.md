@@ -9,9 +9,9 @@ interesting they are.
 | | now |
 |---|---|
 | reference | u-blox LEA-M8T, `CFG-TP5` 1 Hz asserted, `TIM-TP` qErr applied, position surveyable |
-| discipline | PPS edge (interrupt latency excess removed, floors kept in NVS once corroborated) → anchor + least-squares rate over 300 anchors, rate pushed into the PHC, PHC phase stepped onto the edge |
-| serving | NTPv4 stratum 1 from the PHC, root delay 0, dispersion ~43 µs + 1 ppm/s, PTP two-step master |
-| timestamps | **hardware** receive and transmit (1588 unit) |
+| discipline | PPS edge (interrupt latency excess removed, floors kept in NVS once corroborated) → anchor + least-squares rate that commits at 60 anchors (`kRateMinSamples`), rate pushed into the PHC, PHC phase slewed onto the edge with a rate bias and stepped only beyond 1 ms |
+| serving | NTPv4 stratum 1 from the PHC, root delay 0, dispersion about 22 µs at the edge and growing 1 µs per second of holdover, PTP two-step master |
+| timestamps | **hardware** receive stamps. The transmit stamp in the packet is software, and the MAC-measured transmit stamp is kept for an interleaved client's next request |
 | PPS jitter | TIE 25–72 ns rms over the fit window, 890 ns while the receiver re-settles |
 | sky | 37 satellites with GPS+Galileo+GLONASS+QZSS, site scatter 26–30 m |
 | holdover | anchor + measured rate, demoted by the 400 µs dispersion gate after about 6 min |
@@ -119,11 +119,13 @@ watchdog clears.
 ## 5. Phase 3: one clock, stated properly
 
 - Done: the PHC is the served clock for both NTP and PTP. It is rate-steered
-  from the fit, and its phase is stepped onto the PPS edge in 10 µs steps.
-- Done: the anchor stamp is the systimer's own count at 62.5 ns, not
-  `esp_timer`'s whole microseconds. The fit residual is then the pulse and not
-  the truncation: 48–72 ns rms against about 293 ns before (2026-11-23).
-- Open: steer the phase through the rate instead of stepping it.
+  from the fit.
+- Done: the counter's phase against the PPS edge is walked out with a rate
+  bias of up to 20 ppm (`phcslew.h`). Only a phase beyond 1 ms is stepped.
+- Done: the anchor stamp is the dedicated 40 MHz mono timer's own count at
+  25 ns, not `esp_timer`'s whole microseconds. The fit residual is then the
+  pulse and not the truncation: 48–72 ns rms against about 293 ns before
+  (2026-11-23).
 - Uncertainty becomes a published number: a base term (PPS quantisation from
   `qErr`, cable, position, PHY asymmetry) plus growth while unlocked. That is
   what `rootDispersion` should be.
@@ -174,7 +176,7 @@ A sample carries, in nanoseconds unless the name says otherwise:
 - A composite score, if you want one, is defined in the README with its
   weights. Every input is published, so a change to the weights shows.
 - The ring buffer is in RAM only, where 1440 × ~200 B fits.
-- `/metrics` answers 404 unless it is enabled, because scanners will find it.
+- `/metrics` already ships in the web server. The quality endpoints below do not.
 - Alert thresholds are data (`/quality/thresholds`), not compiled in.
 
 Acceptance: a static page charts 24 h of TDEV and offset from the device alone,

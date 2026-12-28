@@ -72,13 +72,13 @@ The bridge decodes both directions separately, because the client's session and
 the receiver's message set are two streams that merely cross one socket. What it
 looks for:
 
-- a client `CFG-PRT` for port 1 → arm a rate change, wait for the ACK, drain the
-  transmitter, then switch. A NAK cancels. See the comment in `bridgeTask` for
+- a client `CFG-PRT` for port 1, and the bridge arms a rate change, waits for the ACK, drains the
+  transmitter, then switches. A NAK cancels. See the comment in `bridgeTask` for
   why an ACK that never arrives still switches.
-- a client `MON-COMMS` poll → the receiver ignores this message. The bridge
+- a client `MON-COMMS` poll, which the receiver ignores. The bridge
 answers it after 400 ms of silence, because u-center opens the port by polling
 it.
-- a receiver `MON-COMMS` reply → the module answered after all. Stand down.
+- a receiver `MON-COMMS` reply, which means the module answered after all. Stand down.
 
 ## Silence
 

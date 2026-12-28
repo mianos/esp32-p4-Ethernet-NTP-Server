@@ -108,7 +108,7 @@
 <body>
 
 <header>
-  <div><h1>Client usage <span class="sub" id="boxname">—</span></h1></div>
+  <div><h1>Client usage <span class="sub" id="boxname">-</span></h1></div>
   <a class="btn" href="/">← status</a>
   <div class="ranges" id="ranges">
     <button class="btn" data-span="3600">1h</button>
@@ -180,15 +180,15 @@
 
 <section class="panel" style="margin-top:12px">
   <div class="panelhead">
-    <h2>Counters <span class="muted" id="counternote">—</span></h2>
+    <h2>Counters <span class="muted" id="counternote">-</span></h2>
     <div class="grow"></div>
   </div>
-  <div class="foot" id="counterdetail">—</div>
+  <div class="foot" id="counterdetail">-</div>
 </section>
 
 <section class="panel" style="margin-top:12px">
   <div class="panelhead">
-    <h2>Bad actors <span class="muted" id="badnote">—</span></h2>
+    <h2>Bad actors <span class="muted" id="badnote">-</span></h2>
     <div class="grow"></div>
     <div class="ranges" id="badranges">
       <button class="btn on" data-badspan="86400">24h</button>
@@ -240,13 +240,13 @@ let loading = false;
 let lastLive = '';
 
 function fmt(value, digits = 0) {
-  if (value == null || Number.isNaN(Number(value))) return '—';
+  if (value == null || Number.isNaN(Number(value))) return '-';
   const n = Number(value);
   return digits ? n.toFixed(digits) : String(Math.round(n));
 }
 
 function duration(seconds) {
-  if (seconds == null) return '—';
+  if (seconds == null) return '-';
   const s = Math.max(0, Math.round(seconds));
   if (s < 90) return `${s}s`;
   if (s < 5400) return `${Math.round(s / 60)}m`;
@@ -255,19 +255,19 @@ function duration(seconds) {
 }
 
 function ago(seconds) {
-  if (seconds == null) return '—';
+  if (seconds == null) return '-';
   if (seconds < 90) return `${Math.round(seconds)}s ago`;
   return `${duration(seconds)} ago`;
 }
 
 function clock(ts) {
-  if (!ts) return '—';
+  if (!ts) return '-';
   const d = new Date(ts * 1000);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
 function stamp(ts) {
-  if (!ts) return '—';
+  if (!ts) return '-';
   const d = new Date(ts * 1000);
   const mon = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -298,13 +298,13 @@ function svgEl(name, attrs) {
 function td(text, cls) {
   const el = document.createElement('td');
   if (cls) el.className = cls;
-  el.textContent = text == null || text === '' ? '—' : String(text);
+  el.textContent = text == null || text === '' ? '-' : String(text);
   return el;
 }
 
 function networkText(row) {
   const parts = [row.asn, row.as_name || row.prefix, row.country].filter(Boolean);
-  return parts.length ? parts.join(' · ') : '—';
+  return parts.length ? parts.join(' · ') : '-';
 }
 
 function outcomeText(row) {
@@ -315,7 +315,7 @@ function outcomeText(row) {
   if (row.malformed) bits.push(`${row.malformed} malformed${row.malformed_15m === 0 ? ' (lifetime)' : ''}`);
   if (row.failed) bits.push(`${row.failed} failed`);
   if (row.control) bits.push(`${row.control} ctl`);
-  return bits.length ? bits.join(' · ') : '—';
+  return bits.length ? bits.join(' · ') : '-';
 }
 
 function emptyChart(host, text) {
@@ -436,7 +436,7 @@ function renderSummary(payload) {
     cell('Answered', fmt(s.answered), 'good'),
     cell('Limited', fmt(s.limited), (s.limited || 0) > 0 ? 'warn' : ''),
     cell('Malformed', fmt(s.malformed), (s.malformed || 0) > 0 ? 'bad' : ''),
-    cell('Top ASN', s.top_asn || '—', ''),
+    cell('Top ASN', s.top_asn || '-', ''),
   ]);
   const observed = s.observed_s ? ` · observing ${duration(s.observed_s)}` : '';
   $('range-note').textContent = `${duration(payload.span)} window = ${payload.buckets.length} buckets${observed}${payload.masked ? ' · addresses masked' : ''}`;
@@ -483,7 +483,7 @@ function renderAsns(payload) {
     const tr = document.createElement('tr');
     const name = td(row.asn === 'unknown' ? 'unknown' : `${row.asn}${row.as_name ? ' · ' + row.as_name : ''}`);
     name.className = 'net'; tr.appendChild(name);
-    tr.appendChild(td(row.country || '—'));
+    tr.appendChild(td(row.country || '-'));
     tr.appendChild(td(fmt(row.clients), 'num'));
     tr.appendChild(td(fmt(row.queries), 'num'));
     const bar = document.createElement('td');
@@ -507,7 +507,7 @@ function pollSeconds(poll) {
 }
 
 function pollText(row) {
-  if (row.poll_min == null) return '—';
+  if (row.poll_min == null) return '-';
   const lo = pollSeconds(row.poll_min);
   const hi = pollSeconds(row.poll_max == null ? row.poll_min : row.poll_max);
   if (lo === hi) return lo;
@@ -522,7 +522,7 @@ function qpmText(row) {
 
 function flagDetails(row) {
   const flags = row.flags || [];
-  if (!flags.length) return { text: '—', cls: '' };
+  if (!flags.length) return { text: '-', cls: '' };
   const faults = flags.filter((f) => ['kod', 'limited', 'malformed', 'failed', 'control'].includes(f));
   return { text: flags.join(' · '), cls: faults.length ? 'fault' : 'rate' };
 }
@@ -688,9 +688,9 @@ function sortKey(tr, index) {
   const cell = tr.children[index];
   if (!cell) return null;
   const raw = (cell.textContent || '').trim();
-  if (!raw || raw === '—') return null;
-  // Addresses first: a dotted quad also matches a bare number pattern, and
-  // Number("10.99.0.1") is NaN, which poisons the whole comparison.
+  if (!raw || raw === '-') return null;
+  /* Addresses first: a dotted quad also matches a bare number pattern, and
+     Number("10.99.0.1") is NaN, which poisons the whole comparison. */
   if (isAddress(raw)) return addressKey(raw);
   const match = /^(-?[\d.]+)\s*(s|m|h|d)?(?:\s+ago)?$/.exec(raw);
   if (match && Number.isFinite(Number(match[1]))) {
@@ -809,18 +809,18 @@ function renderBad(payload) {
     const qpm = td(fmt(row.qpm, 2), 'num');
     qpm.title = `queries per minute · peak ${fmt(row.peak_bin)} in one bin · ${fmt(row.bins)} bins`;
     tr.appendChild(qpm);
-    const iv = td(row.interval_s == null ? '—' : duration(row.interval_s), 'num');
+    const iv = td(row.interval_s == null ? '-' : duration(row.interval_s), 'num');
     iv.title = 'interval the observed rate implies';
     tr.appendChild(iv);
     const poll = td(row.poll_declared_s == null
-      ? '—'
+      ? '-'
       : `${duration(row.poll_declared_s)}${row.poll_min == null ? '' : ` (exp ${row.poll_min}` +
           `${row.poll_max != null && row.poll_max !== row.poll_min ? '–' + row.poll_max : ''})`}`);
     poll.title = row.poll_declared_s == null
       ? 'no poll exponent recorded in this window'
       : 'the poll interval the client declared, from its own packets';
     tr.appendChild(poll);
-    const shape = td(row.poll_tag || '—');
+    const shape = td(row.poll_tag || '-');
     if (row.poll_tag === 'about_60s') shape.className = 'rate';
     if (row.over_run_x != null) shape.title = `asking ${row.over_run_x}x faster than it declares`;
     tr.appendChild(shape);
@@ -828,7 +828,7 @@ function renderBad(payload) {
     sev.className = Number(row.severity) > 1 ? 'fault' : 'rate';
     tr.appendChild(sev);
     tr.appendChild(td(row.reasons, 'detail'));
-    tr.appendChild(td(row.last_t ? ago(Math.max(0, now - Number(row.last_t))) : '—'));
+    tr.appendChild(td(row.last_t ? ago(Math.max(0, now - Number(row.last_t))) : '-'));
     tbody.appendChild(tr);
   }
   applySort('badactors', -1);

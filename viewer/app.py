@@ -1,8 +1,8 @@
 """Sky view and health for the esp32p4-ntp box.
 
-The box serves plain JSON on three endpoints, and the polling stays server
+The box serves plain JSON on six endpoints, and the polling stays server
 side, so a tab refresh costs the board one poll and the page never thinks
-about CORS. The rate is fixed at 2 s, and a failed poll keeps the last good
+about CORS. The rate defaults to 2 s, and a failed poll keeps the last good
 answer with its age shown.
 
 Run it with ./run.sh, then open http://127.0.0.1:8765/.
@@ -145,7 +145,7 @@ CLIENT_BURST_PEAK = int(os.environ.get("CLIENT_BURST_PEAK", "8"))
 # Cap on bins written when a first-seen source is spread over its life.
 CLIENT_FIRST_SPREAD_BINS = 24
 QPM_CACHE_S = 10.0
-HISTORY_S = 300  # seconds of sparkline, ~150 samples at the default interval
+HISTORY_S = 300  # span of the recent-activity ring, its length follows POLL_S
 RECENT_S = 300  # window over which a cumulative fault counter is judged
 MIN_BASELINE_S = 30  # below this much history, claim nothing
 # The board counts its moving counters from power-on, and the first minutes of a
@@ -1133,8 +1133,8 @@ def verdict(doc: dict[str, Any], healthy: bool, recent: dict[str, Any]) -> tuple
         notes.append(f"jamming {info.get('jam')}")
     if sats_doc.get("age_ms") is not None and num(sats_doc["age_ms"]) > 10000:
         notes.append("satellite data stale")
-    # States, not counts: these are true while they are true and gone when they
-    # are not, so they need no window.
+    # These notes report states rather than counts. A state is true while it
+    # holds and gone when it does not, so it needs no window.
     if health.get("gps_stream_stalled"):
         notes.append("receiver stream stalled")
     silent = num(health.get("gps_task_silent_s")) or 0.0
@@ -1493,7 +1493,7 @@ def build_client_usage(span: int, top: int = 0) -> dict[str, Any]:
     """Bucketed client usage from the viewer's own samples and usage bins.
 
     The board's hot table is authoritative for live state. This function reads
-    the viewer's history: 1-minute-ish summary samples for the overall charts,
+    the viewer's history: summary samples every CLIENT_RECORD_S for the overall charts,
     and 5-minute per-source deltas for the top-clients and top-ASN tables. It
     never touches the board.
     """
@@ -2031,7 +2031,6 @@ def build(poller: Poller) -> dict[str, Any]:
             "recent_frames": text(info.get("recent_frames"), 200),
             "nav_status_flags": integer(info.get("nav_status_flags")),
             "nav_status_flags2": integer(info.get("nav_status_flags2")),
-            "f_acc_ps_s": num(info.get("f_acc_ps_s")),
             "leap_pending": info.get("leap_pending"),
             "leap_in_s": num(info.get("leap_in_s")),
             "last_holdover_s": num(info.get("last_holdover_s")),
@@ -2190,7 +2189,7 @@ async def clients_page(request: Request) -> Response:
 async def snapshot(request: Request) -> Response:
     """The cached snapshot, serialised once per poll.
 
-    Revalidation is the point: with several clients each polling at 2 s, the
+    Revalidation is the point: with several clients each polling at the 2 s default, the
     build and the bytes are paid once per poll and every other request is a
     cheap 304. Cache-Control is no-cache (revalidate), never no-store, or the
     clients would re-download unchanged bodies.
@@ -2420,8 +2419,9 @@ async def bad_actors(span: int = 86400, limit: int = 200) -> JSONResponse:
                 sql = handle.read()
         except OSError as exc:
             return {"available": False, "error": str(exc)}
-        # Not named span: assigning the closure's own parameter inside run()
-        # would make it local to run() and unbound on first read.
+        # The local is not named span, because assigning the closure's own
+        # parameter inside run() would make it local to run() and unbound on
+        # first read.
         window_s = max(3600, min(int(span), max(3600, CLIENT_RETENTION_D * 86400)))
         if SPAN_MARKER not in sql:
             return {"available": False, "error": "bad_actors.sql has no span marker"}
@@ -2444,7 +2444,8 @@ async def bad_actors(span: int = 86400, limit: int = 200) -> JSONResponse:
 
 @app.get("/api/long")
 async def long_window(span: int = 3600, boot: int | None = None) -> JSONResponse:
-    span = max(600, min(span, RETENTION_D * 86400))
+    # The floor is the shortest span the page offers, and LONG_SPANS holds it.
+    span = max(min(LONG_SPANS), min(span, RETENTION_D * 86400))
     # A boot is part of the key: the same span over one clock and over several
     # are different answers, and the second one is the one that used to be wrong.
     key = (span, boot)
