@@ -186,18 +186,18 @@ A healthy boot looks like this. Addresses and MAC are placeholders. The box
 prints its own.
 
 ```
-I (385) eth_demo: esp32p4-ntp: RMII + IP101, DHCP client, HTTP /healthz, NTP from GPS/PPS or upstream
+I (385) eth_link: esp32p4-ntp: RMII + IP101, DHCP client, HTTP /healthz, NTP from GPS/PPS or upstream
 I (395) settings: hostname=esp32p4-ntp tz=AEST-10AEDT,M10.1.0,M4.1.0/3 timeSource=gps ntpServer=(unset) serveNtp=on
 I (395) gps_time: UART1 38400 8N1 (esp TX 15 -> module RX, esp RX 16 <- module TX), PPS on GPIO14
 I (585) gps_time: UBX frames arriving at 38400 baud
 I (585) gps_time: module accepted the 1 Hz message set
 I (705) gps_time: 3D fix, 18 satellites, UTC 2026-11-13T12:17:19+1100 (nano 495480)
 I (705) gps_time: clock set from the GPS (2026-11-13T12:17:19+1100)
-I (955) eth_demo: MDIO addr 1: PHY ID 0x02430c54 (IP101 = 0x0243xxxx)
-I (2965) eth_demo: link up   (MAC 02:00:5e:00:53:01)
-I (4395) eth_demo: IPv6 link-local: fe80::200:5eff:fe00:5301
-I (7395) eth_demo: IPv6 global: 2001:db8::20
-I (7465) eth_demo: DHCP lease: ip 192.0.2.20  mask 255.255.255.0  gw 192.0.2.1
+I (955) eth_link: MDIO addr 1: PHY ID 0x02430c54 (IP101 = 0x0243xxxx)
+I (2965) eth_link: link up   (MAC 02:00:5e:00:53:01)
+I (4395) eth_link: IPv6 link-local: fe80::200:5eff:fe00:5301
+I (7395) eth_link: IPv6 global: 2001:db8::20
+I (7465) eth_link: DHCP lease: ip 192.0.2.20  mask 255.255.255.0  gw 192.0.2.1
 I (7475) WebServer: Starting server on port: 80
 I (7535) ntp_server: serving on udp/123 (dual-stack), reference: GPS/PPS, 3D fix, 18 satellites, stratum 16 (not locked: advertising stratum 16)
 I (67680) gps_time: servo: -30186 ppb (-30.186 ppm) over 60 anchors, residual 0.1 us
@@ -206,18 +206,18 @@ I (70680) gps_time: locked: stratum 1 from here on (PPS edges so far: 68, rate -
 ```
 
 The clock is set before the network is up, and the responder answers before the
-lease arrives. It answers stratum 16 for the first seventy seconds.
+lease arrives.
 
 Two things have to be true before that answer can be stratum 1, and they arrive
 in that order.
 
 The crystal's rate is not known until sixty anchors have been fitted. Until it
 is, the counter is unsteered: 30 ppm off on this board. A stratum-1 answer would
-be that far out. The fit finishes at 67.7 s here.
+be that far out.
 
-The counter is stepped onto the edge a second later, because the phase the
-unsteered minute walked has to come off. For one more edge, the reading on
-record is the one taken before the step. The claim comes at 70.7 s.
+The counter is then stepped onto the edge, because the phase the unsteered
+minute walked has to come off. For one more edge, the reading on record is the
+one taken before the step.
 
 No stratum-1 second in the first three minutes after it had the counter more
 than 330 ns from its edge. A client polling early gets LI 3 and stratum 16, and
@@ -1395,13 +1395,15 @@ second slot. `POST /firmware` then answers `500` and updating needs the cable.
 Three scripts hold the prose in this repo to the rules in `docs/style.md`.
 `tools/doc_check.py` reads the docs. `tools/ui_check.py` reads the strings the
 pages show, at tighter limits, because a cell is a label and a note is one line.
-`tools/comment_check.py` reads the comments in the source. All three take
+`tools/comment_check.py` reads the comments in the source. `tools/glyph_check.py`
+fails on the em dash in any tracked file. All four take
 `--strict` and exit 1 when anything is over a limit.
 
 ```console
 $ ./tools/doc_check.py --strict
 $ ./tools/ui_check.py --strict
 $ ./tools/comment_check.py --strict
+$ ./tools/glyph_check.py --strict
 $ git config core.hooksPath .githooks   # run all three on every commit
 ```
 

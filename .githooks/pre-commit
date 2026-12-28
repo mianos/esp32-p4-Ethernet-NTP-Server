@@ -19,3 +19,8 @@ PY="${PYTHON:-python3}"
     "$PY" tools/comment_check.py
     exit 1
 }
+"$PY" tools/glyph_check.py --strict >/dev/null || {
+    echo "glyph_check: an em dash is in the tree, see docs/style.md" >&2
+    "$PY" tools/glyph_check.py
+    exit 1
+}

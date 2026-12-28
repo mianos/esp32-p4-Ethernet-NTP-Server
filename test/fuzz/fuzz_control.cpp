@@ -126,7 +126,8 @@ int main()
             for (size_t i = kControlReplyBytes; i < out.size(); ++i) {
                 if (out[i] != 0x55) { std::printf("WRITE PAST CAP frag\n"); return 5; }
             }
-            offset = static_cast<uint16_t>(offset + (468 < (size_t)(total - offset) ? 468 : (total - offset)));
+            offset = static_cast<uint16_t>(offset
+                   + (kControlChunk < (size_t)(total - offset) ? kControlChunk : (total - offset)));
             if (offset >= total) break;
         }
         ++cases;

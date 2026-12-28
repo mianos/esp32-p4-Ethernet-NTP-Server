@@ -65,7 +65,6 @@ int main()
         std::memcpy(b.data(), own, 6);
         if (!v6) {
             b[12] = 0x08; b[13] = 0x00;
-            b[14] = static_cast<uint8_t>((rndn(4) == 0 ? rndn(16) : 5) << 4 | (rndn(16)));
             b[14] = static_cast<uint8_t>((rndn(16) << 4) | (rndn(16)));
             if ((iter % 3) == 0) b[14] = 0x45;
             b[23] = (rndn(5) == 0) ? static_cast<uint8_t>(rndn(256)) : 17;

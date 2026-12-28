@@ -2,12 +2,16 @@
 """Ask the receiver directly, through the bridge, which polls it answers.
 
 The bridge synthesises a MON-COMMS reply when the module stays silent, so a
-0a/36 with a 12-byte payload is ours; the module's own would be 8 + 26 * nPorts.
-This separates the two and also checks that ordinary polls (MON-VER, CFG-PRT)
-are answered at all -- if they are, the receiver is fine and only MON-COMMS is
-being ignored.
+0a/36 carrying the bridge's own payload length is ours, and any other length is
+the module's. This separates the two and also checks that ordinary polls
+(MON-VER, CFG-PRT) are answered at all. If they are, the receiver is fine and
+only MON-COMMS is being ignored.
 """
 import socket
+
+# The bridge's MON-COMMS reply: 8 header bytes plus a 34 byte body, per
+# kLen in main/gps/gps_bridge.cpp.
+kBridgePayloadLen = 8 + 34
 import sys
 import time
 
@@ -54,7 +58,8 @@ for name, req in POLLS:
     note = ""
     for f in got:
         if (f.cls, f.id) == (req[2], req[3]) and (f.cls, f.id) == (0x0A, 0x36):
-            note = "  <- payload len %d (%s)" % (f.len, "bridge fake" if f.len == 12 else "MODULE")
+            note = "  <- payload len %d (%s)" % (f.len,
+                                                 "bridge fake" if f.len == kBridgePayloadLen else "MODULE")
     print("%-13s answers %s%s" % (name, answers or "none", note))
     if others:
         print("                also saw %s" % ", ".join("%02x/%02x" % o for o in others))

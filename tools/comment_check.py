@@ -19,7 +19,7 @@ import sys
 from pathlib import Path
 
 MAX_SENTENCE = 40   # words, as in a documentation sentence
-MAX_SENTENCES = 5   # per block. More than four is an essay.
+MAX_SENTENCES = 5   # per block. More than five is an essay.
 MAX_WORDS = 80      # per block. A long one is two blocks or one too many.
 
 BANNED = [

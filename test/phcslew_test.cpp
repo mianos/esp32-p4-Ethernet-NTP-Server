@@ -197,7 +197,7 @@ void testWorstCaseSlew()
     EXPECT("1 ms never crosses the edge", true, after >= 0);
 }
 
-/* --- the phase filter ------------------------------------------------------ */
+/* The phase filter. */
 
 /* The filter seeds rather than walking in from zero, converges on a steady
  * reading to within its own truncation, and forgets everything on reset. */
