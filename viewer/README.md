@@ -10,17 +10,25 @@ The top of the page against a live box:
 
 ![the top of the page: sky plot, satellites and stability](preview-top.png)
 
-Long-term offset, rate and phase charts (24 h):
+Long-term offset, lag and servo rate, with span buttons from 5 min to 30 d:
 
-![long-term charts over 24 hours](long-term.png)
+![long-term charts](long-term.png)
 
-Health, signal and antenna, and the NTP responder:
+Health: fix, clock, PPS age, uptime, heap and the counter summary:
 
-![health, signal and antenna, and the NTP responder](health.png)
+![the health panel](health.png)
 
 Receiver, servo and sparkline detail:
 
 ![receiver and servo detail](receiver.png)
+
+The `/clients` page tracks usage over time, per bucket and per client:
+
+![the clients page: summary, charts, top clients, networks, bad actors and the hot table](clients.png)
+
+The top of the clients page:
+
+![the top of the clients page: summary strip, queries per bucket, distinct clients](clients-top.png)
 
 It lives here rather than in its own repository because it reads this firmware's
 JSON: a field renamed in `web_server.cpp` breaks it.

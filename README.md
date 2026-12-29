@@ -1404,7 +1404,7 @@ $ ./tools/doc_check.py --strict
 $ ./tools/ui_check.py --strict
 $ ./tools/comment_check.py --strict
 $ ./tools/glyph_check.py --strict
-$ git config core.hooksPath .githooks   # run all three on every commit
+$ git config core.hooksPath .githooks   # run all four on every commit
 ```
 
 ## Viewer
@@ -1449,17 +1449,21 @@ it was fixed for.
 
 ![the live sky view: sky plot, satellites, stability and long-term charts](viewer/preview-top.png)
 
-Long-term offset, rate and phase charts (24 h):
+Long-term offset, lag and servo rate, with span buttons from 5 min to 30 d:
 
-![long-term charts over 24 hours](viewer/long-term.png)
+![long-term charts](viewer/long-term.png)
 
-Health, signal and antenna, and the NTP responder:
+Health: fix, clock, PPS age, uptime, heap and the counter summary:
 
-![health, signal and antenna, and the NTP responder](viewer/health.png)
+![the health panel](viewer/health.png)
 
 The full page also carries hardware stamps, the Ethernet link and the receiver/servo detail:
 
 ![the full viewer page](viewer/preview.png)
+
+The `/clients` page tracks usage over time, per bucket and per client:
+
+![the clients page: summary, charts, top clients, networks, bad actors and the hot table](viewer/clients.png)
 
 ## Troubleshooting
 
