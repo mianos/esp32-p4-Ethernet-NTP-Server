@@ -49,19 +49,18 @@ inline IRAM_ATTR bool hardware()
 }
 
 /* The counter in ns, read from the registers so it is safe with the cache off.
- * Seconds and nanoseconds are not latched together, so the nanoseconds are read
- * either side of the seconds and the read is repeated across a rollover. */
+ * Seconds and nanoseconds are not latched together. Read the seconds around
+ * the nanoseconds and retry only if the second changed: at a rollover the
+ * first attempt straddles the boundary, the next reads the new second cleanly. */
 inline IRAM_ATTR int64_t nowNs()
 {
-    uint32_t ns;
-    uint32_t sec;
-    uint32_t nsAfter;
-    do {
-        ns      = EMAC_PTP.sys_nanosec.ts_sub_seconds;
-        sec     = EMAC_PTP.sys_seconds.ts_second;
-        nsAfter = EMAC_PTP.sys_nanosec.ts_sub_seconds;
-    } while (nsAfter < ns);
-    return static_cast<int64_t>(sec) * 1000000000LL + ns;
+    for (;;) {
+        const uint32_t sec = EMAC_PTP.sys_seconds.ts_second;
+        const uint32_t ns  = EMAC_PTP.sys_nanosec.ts_sub_seconds;
+        if (EMAC_PTP.sys_seconds.ts_second == sec) {
+            return static_cast<int64_t>(sec) * 1000000000LL + ns;
+        }
+    }
 }
 
 /* One frame out, with the hardware transmit stamp if the PHC is running.
