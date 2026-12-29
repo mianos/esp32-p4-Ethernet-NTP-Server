@@ -10,6 +10,12 @@
 #include "freertos/FreeRTOS.h"
 #include "soc/emac_ptp_struct.h"
 
+/* The counter read below runs with the flash cache off, so its helpers land in
+ * IRAM. phc_read.h defaults the macro to nothing for the host test. */
+#define PHC_IRAM IRAM_ATTR
+
+#include "ptp/phc_read.h"
+
 /* The EMAC 1588 counter (PHC), the receive hook that stamps UDP/123 and
  * diverts PTP frames, raw UDP and PTP transmit, and the PTP master/slave.
  *
@@ -49,18 +55,11 @@ inline IRAM_ATTR bool hardware()
 }
 
 /* The counter in ns, read from the registers so it is safe with the cache off.
- * Seconds and nanoseconds are not latched together. Read the seconds around
- * the nanoseconds and retry only if the second changed: at a rollover the
- * first attempt straddles the boundary, the next reads the new second cleanly. */
+ * The read rule lives in phc_read.h, where a host test can drive it. */
 inline IRAM_ATTR int64_t nowNs()
 {
-    for (;;) {
-        const uint32_t sec = EMAC_PTP.sys_seconds.ts_second;
-        const uint32_t ns  = EMAC_PTP.sys_nanosec.ts_sub_seconds;
-        if (EMAC_PTP.sys_seconds.ts_second == sec) {
-            return static_cast<int64_t>(sec) * 1000000000LL + ns;
-        }
-    }
+    return phc::readWithRetry([] { return EMAC_PTP.sys_seconds.ts_second; },
+                              [] { return EMAC_PTP.sys_nanosec.ts_sub_seconds; });
 }
 
 /* One frame out, with the hardware transmit stamp if the PHC is running.
