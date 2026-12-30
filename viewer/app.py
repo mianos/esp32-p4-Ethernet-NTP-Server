@@ -111,6 +111,11 @@ CLIENT_TOP = int(os.environ.get("CLIENT_TOP", "40"))
 # usage endpoint sends by default, taken from the top of the same ranking the
 # page sorts by. Pass top=0 to ask for the whole table.
 CLIENT_LIVE_TOP = int(os.environ.get("CLIENT_LIVE_TOP", "200"))
+# Pages of board changes the viewer keeps for delta updates. A page is at most
+# 64 events, so 64 pages is about two minutes of change at a 2 s poll, which is
+# longer than a tab is likely to sit without asking. A browser further behind
+# than the ring is sent the whole table instead of a wrong delta.
+CLIENT_EVENT_RING = int(os.environ.get("CLIENT_EVENT_RING", "64"))
 # Client usage history: one summary sample and per-client delta rollup every
 # CLIENT_RECORD_S, with per-client rows kept in 5-minute bins. Full addresses
 # stay in the board's RAM only; the viewer's history is its own copy.
@@ -664,6 +669,17 @@ class Poller:
     mirror_restored: bool = False
     mirror_reset: bool = False
     client_cursor: int = 0
+    # The pages of board changes we applied most recently, in order. A browser
+    # that reports the sequence it last saw is answered from here instead of
+    # being sent the whole table again. The ring is cleared on a resync, so a
+    # cursor that fell off the end gets a full table rather than a wrong delta.
+    client_events: deque[dict[str, Any]] = field(
+        default_factory=lambda: deque(maxlen=CLIENT_EVENT_RING))
+    # Where the change history starts. A resync replaces the whole table, so
+    # nothing before that point can be described as a delta. Held separately
+    # from the ring because the ring is empty for the first few polls after
+    # one, and an empty ring still has to answer a cursor at the floor.
+    client_floor: dict[str, Any] = field(default_factory=dict)
     last_mirror_save: float = 0.0
     enricher: Enricher = field(default_factory=build_enricher)
 
@@ -741,8 +757,19 @@ class Poller:
         self.mirror_restored = True
         self.mirror_reset = False
         self.client_cursor = integer(doc.get("seq")) or 0
+        self.mark_resync(text(doc.get("epoch")), self.client_cursor)
         self.enricher.schedule([row.get("ip") for row in doc.get("clients", [])
                                 if isinstance(row, dict) and row.get("ip")])
+
+    def mark_resync(self, epoch: str | None, seq: int) -> None:
+        """Say the change history starts over here, so nothing is delta'd across.
+
+        A resync replaces the whole table and drops the pages held before it.
+        A browser whose cursor is older than this point has to be sent the
+        whole table, and this is what tells it so.
+        """
+        self.client_events.clear()
+        self.client_floor = {"epoch": epoch, "from": seq}
 
     def apply_mirror(self, doc: dict[str, Any], observed_at: float,
                      force_reset: bool = False) -> bool:
@@ -764,6 +791,7 @@ class Poller:
         self.mirror_reset = force_reset or previous is None or previous_epoch != epoch
         self.client_cursor = integer(doc.get("seq")) or 0
         self.clients = doc
+        self.mark_resync(epoch, self.client_cursor)
         self.clients_last_ok = observed_at
         self.clients_error = None
         self.mirror_restored = False
@@ -785,6 +813,7 @@ class Poller:
         previous = self.clients if isinstance(self.clients, dict) else None
         if previous is None:
             return False
+        prev_seq = integer(previous.get("seq")) or 0
         epoch = text(response.get("epoch"))
         if epoch is None or text(previous.get("epoch")) != epoch:
             return False
@@ -798,18 +827,22 @@ class Poller:
                     rows[ip] = row
         events = response.get("events") or []
         updates = 0
+        moved: dict[str, dict[str, Any]] = {}
+        evicted: list[str] = []
         for event in events:
             if not isinstance(event, dict):
                 continue
             updates += max(1, integer(event.get("updates")) or 1)
-            evicted = text(event.get("evicted"))
-            if evicted:
-                rows.pop(evicted, None)
+            evicted_ip = text(event.get("evicted"))
+            if evicted_ip:
+                rows.pop(evicted_ip, None)
+                evicted.append(evicted_ip)
             client = event.get("client")
             if isinstance(client, dict):
                 ip = text(client.get("ip"))
                 if ip:
                     rows[ip] = client
+                    moved[ip] = client
         next_seq = integer(response.get("next_seq"))
         if next_seq is None:
             next_seq = self.client_cursor
@@ -827,6 +860,10 @@ class Poller:
         doc["last_updates"] = updates
         self.clients = doc
         self.client_cursor = next_seq
+        self.client_events.append({
+            "epoch": epoch, "from": prev_seq, "to": next_seq,
+            "upserts": moved, "evicted": evicted,
+        })
         self.clients_last_ok = observed_at
         self.clients_error = None
         self.mirror_restored = False
@@ -1301,20 +1338,22 @@ def client_flags(row: dict[str, Any]) -> list[str]:
     return flags
 
 
-def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
+def client_rows(poller: Poller) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]],
+                                        dict[str, Any]]:
+    """Every mirror row, decorated, sorted into display order, and indexed.
+
+    The index is keyed by the real address, so a delta can find the decorated
+    row for an address that just moved without walking the list. The caller has
+    to check the mirror exists first.
+    """
     raw = poller.clients
     now = time.time()
-    if raw is None:
-        return {
-            "available": False,
-            "error": poller.clients_error,
-            "age_s": None if not poller.clients_last_ok else round(now - poller.clients_last_ok, 1),
-            "stale": True,
-        }
-
     uptime = integer(raw.get("uptime_s")) or 0
     qpm_by_ip, malformed_by_ip, faults_by_ip = rolling_rates(now)
     rows: list[dict[str, Any]] = []
+    # Keyed by the real address, not the masked one the page shows, so a delta
+    # can match the addresses the board reported against the rows it built.
+    by_ip: dict[str, dict[str, Any]] = {}
     for row in raw.get("clients") or []:
         if not isinstance(row, dict):
             continue
@@ -1385,14 +1424,12 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         }
         entry["flags"] = client_flags(entry)
         rows.append(entry)
+        by_ip[ip] = entry
     rows.sort(key=lambda r: (1 if r["idle"] else 0, -r["per_minute"], -r["queries"],
                             r["last_seen_age_s"] if r["last_seen_age_s"] is not None else 1e9))
-    fetched = len(rows)
-    if limit is not None and limit > 0:
-        rows = rows[:limit]
     age = None if not poller.clients_last_ok else round(now - poller.clients_last_ok, 1)
     stale = poller.clients_last_ok == 0 or (now - poller.clients_last_ok) > max(10.0, POLL_S * 4)
-    return {
+    return rows, by_ip, {
         "available": True,
         "error": poller.clients_error,
         "age_s": age,
@@ -1409,22 +1446,112 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
         "distinct": integer(raw.get("distinct")) or 0,
         "evictions": integer(raw.get("evictions")) or 0,
         "totals": raw.get("totals") if isinstance(raw.get("totals"), dict) else {},
-        "fetched": fetched,
-        "top": len(rows),
-        "mirror": {
-            "epoch": text(raw.get("epoch")),
-            "seq": integer(raw.get("seq")),
-            "observed_at": poller.clients_last_ok or None,
-            "age_s": age,
-            "stale": stale,
-            "rows": fetched,
-            "restored": poller.mirror_restored,
-            "reset": poller.mirror_reset,
-            "coalesced": integer(raw.get("coalesced")) or 0,
-            "last_events": integer(raw.get("last_events")) or 0,
-            "last_updates": integer(raw.get("last_updates")) or 0,
-        },
-        "clients": rows,
+    }
+
+
+def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
+    """The whole table, or a slice of it, in the shape the pages expect."""
+    raw = poller.clients
+    now = time.time()
+    if raw is None:
+        return {
+            "available": False,
+            "error": poller.clients_error,
+            "age_s": None if not poller.clients_last_ok else round(now - poller.clients_last_ok, 1),
+            "stale": True,
+        }
+    rows, _by_ip, payload = client_rows(poller)
+    fetched = len(rows)
+    if limit is not None and limit > 0:
+        rows = rows[:limit]
+    payload["fetched"] = fetched
+    payload["top"] = len(rows)
+    payload["mirror"] = {
+        "epoch": text(raw.get("epoch")),
+        "seq": integer(raw.get("seq")),
+        "observed_at": poller.clients_last_ok or None,
+        "age_s": payload["age_s"],
+        "stale": payload["stale"],
+        "rows": fetched,
+        "restored": poller.mirror_restored,
+        "reset": poller.mirror_reset,
+        "coalesced": integer(raw.get("coalesced")) or 0,
+        "last_events": integer(raw.get("last_events")) or 0,
+        "last_updates": integer(raw.get("last_updates")) or 0,
+    }
+    payload["clients"] = rows
+    return payload
+
+
+def clients_delta(poller: Poller, since: int, limit: int | None) -> dict[str, Any] | None:
+    """What moved since `since`, or None when a delta cannot answer it.
+
+    The caller reports the sequence it last saw. Everything the viewer applied
+    after that is folded here into one change set: the rows that moved, the
+    addresses that left the table, and the display order of the page. A busy
+    table then costs the addresses that moved plus a list of order keys,
+    instead of the whole table again.
+
+    Three things mean the answer has to be a whole table instead: the cursor is
+    ahead of the mirror, the epoch changed, or the cursor fell off the end of
+    the ring. Each returns None and the caller sends the table.
+    """
+    raw = poller.clients
+    if raw is None:
+        return None
+    epoch = text(raw.get("epoch"))
+    seq = integer(raw.get("seq"))
+    if seq is None or since > seq:
+        return None
+    ring = poller.client_events
+    floor = poller.client_floor
+    if text(floor.get("epoch")) != epoch:
+        return None
+    if ring:
+        if text(ring[0].get("epoch")) != epoch:
+            return None
+        # Older than the oldest page we still hold. Answering from the rest
+        # would show a table that is quietly wrong, so it answers whole.
+        if since < (integer(ring[0].get("from")) or 0):
+            return None
+        # The newest page has to reach the present. A gap here means changes
+        # were applied without being recorded, and the delta would be short.
+        if (integer(ring[-1].get("to")) or 0) < seq:
+            return None
+    elif since < (integer(floor.get("from")) or 0):
+        return None
+    moved: dict[str, dict[str, Any]] = {}
+    gone: dict[str, None] = {}
+    for page in ring:
+        if text(page.get("epoch")) != epoch:
+            continue
+        if (integer(page.get("to")) or 0) <= since:
+            continue
+        for address, row in (page.get("upserts") or {}).items():
+            moved[address] = row
+        for address in page.get("evicted") or []:
+            gone[address] = None
+    rows, by_ip, payload = client_rows(poller)
+    page_rows = rows[:limit] if limit is not None and limit > 0 else rows
+    changed = [by_ip[address] for address in moved if address in by_ip]
+    masked = CLIENT_IPS == "masked"
+    return {
+        "reset": False,
+        "box": BOX_HOST,
+        "generated": time.time(),
+        "epoch": epoch,
+        "seq": seq,
+        "since": since,
+        "fetched": len(rows),
+        "top": len(page_rows),
+        "changed": len(changed),
+        "rows": changed,
+        # Removals are applied before the rows, so an address that left and
+        # came back inside the same change set ends up present, which is the
+        # state the board reported.
+        "removed": [(text(ip) and (_mask_ip(ip) if masked else ip)) for ip in gone],
+        "order": [row["ip"] for row in page_rows],
+        "meta": payload,
     }
 
 
@@ -1489,13 +1616,15 @@ def _usage_delta(row: tuple[Any, ...], prev: tuple[Any, ...] | None) -> list[int
     return counters
 
 
-def build_client_usage(span: int, top: int = 0) -> dict[str, Any]:
+def build_client_history(span: int) -> dict[str, Any]:
     """Bucketed client usage from the viewer's own samples and usage bins.
 
     The board's hot table is authoritative for live state. This function reads
     the viewer's history: summary samples every CLIENT_RECORD_S for the overall charts,
     and 5-minute per-source deltas for the top-clients and top-ASN tables. It
-    never touches the board.
+    never touches the board, and it never touches the live table either. That
+    split is the point: two grouped aggregations over a week of bins are not
+    work a 10-second live refresh should be paying for.
     """
     if span not in CLIENT_USAGE_SPANS:
         span = min(CLIENT_USAGE_SPANS, key=lambda candidate: abs(candidate - span))
@@ -1610,7 +1739,6 @@ def build_client_usage(span: int, top: int = 0) -> dict[str, Any]:
             group["country"] = client["country"]
     top_asns = sorted(groups.values(), key=lambda item: -item["queries"])[:20]
 
-    live = build_clients(poller, top)
     totals = {
         name: sum(bucket[name] for bucket in buckets)
         for name in ("queries", "answered", "kod", "limited", "malformed", "failed", "control")
@@ -1630,8 +1758,6 @@ def build_client_usage(span: int, top: int = 0) -> dict[str, Any]:
         "avg_per_min": round(totals["queries"] / (observed_s / 60.0), 2) if observed_s else 0.0,
         "observed_s": observed_s,
         "top_asn": top_asns[0]["asn"] if top_asns else None,
-        "active_now": live.get("active"),
-        "tracked_now": live.get("tracked"),
         "samples": len(samples),
     }
     return {
@@ -1644,8 +1770,22 @@ def build_client_usage(span: int, top: int = 0) -> dict[str, Any]:
         "buckets": buckets,
         "top_clients": clients[:20],
         "top_asns": top_asns,
-        "live": live,
     }
+
+
+def build_client_usage(span: int, top: int = 0) -> dict[str, Any]:
+    """History and the live table in one payload, for a caller that wants both.
+
+    The clients page does not use this any more. It asks for the halves
+    separately, so the live table can be refreshed by delta on a short timer
+    while the history waits on a longer one.
+    """
+    payload = build_client_history(span)
+    live = build_clients(poller, top)
+    payload["live"] = live
+    payload["summary"]["active_now"] = live.get("active")
+    payload["summary"]["tracked_now"] = live.get("tracked")
+    return payload
 
 
 # Names for the firmware's rate-reset reasons, so the page can say "gap" instead
@@ -2305,23 +2445,65 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
             "rows": row_count, "boots": boots, "runs": len(parts)}
 
 
+async def clients_reply(request: Request, top: int, since: int | None) -> Response:
+    """/api/clients and /api/hot-table: the whole table once, changes after.
+
+    A caller that sends the sequence it last saw is answered from the change
+    ring with the rows that moved, the addresses that left and the display
+    order. A caller with no cursor, one ahead of the mirror, or one behind the
+    ring gets the whole table with `reset` set, which is what tells it to throw
+    its copy away and start again.
+    """
+    limit = top if top > 0 else None
+    if since is not None:
+        delta = await asyncio.to_thread(clients_delta, poller, since, limit)
+        if delta is not None:
+            etag = f'"c{delta["epoch"]}-{delta["seq"]}-{since}-{top}"'
+            if not_modified(request, etag):
+                return Response(status_code=304,
+                                headers={"etag": etag, "cache-control": "no-cache"})
+            return JSONResponse(delta, headers={
+                "etag": etag,
+                # no-cache, never no-store. The browser has to ask every time,
+                # but it may keep its copy and hear that it is still the right
+                # one. The identity is the mirror version rather than the body,
+                # so the ages inside are the caller's to age locally.
+                "cache-control": "no-cache"})
+    body = await asyncio.to_thread(build_clients, poller, limit)
+    body["reset"] = True
+    return JSONResponse(body, headers={"cache-control": "no-store"})
+
+
 @app.get("/api/clients")
-async def clients_view(top: int = 0) -> JSONResponse:
-    return JSONResponse(build_clients(poller, top if top > 0 else None),
-                        headers={"cache-control": "no-store"})
+async def clients_view(request: Request, top: int = 0, since: int | None = None) -> Response:
+    return await clients_reply(request, top, since)
 
 
 @app.get("/api/hot-table")
-async def hot_table(top: int = 0) -> JSONResponse:
-    """The manager's full hot-table mirror, with epoch, seq and age metadata."""
-    return JSONResponse(build_clients(poller, top if top > 0 else None),
-                        headers={"cache-control": "no-store"})
+async def hot_table(request: Request, top: int = 0, since: int | None = None) -> Response:
+    """The same table and the same cursor. Kept as the older name."""
+    return await clients_reply(request, top, since)
+
+
+@app.get("/api/client-history")
+async def client_history(span: int = 86400) -> JSONResponse:
+    """The slow half of the clients page: the viewer's own SQLite history.
+
+    Buckets, the summary and the two top tables. None of it comes from the
+    board, so it is served on its own and on its own slower timer.
+    """
+    payload = await asyncio.to_thread(build_client_history, span)
+    return JSONResponse(payload, headers={"cache-control": "no-store"})
 
 
 @app.get("/api/client-usage")
 async def client_usage(span: int = 86400, top: int | None = None) -> JSONResponse:
-    """`top` caps the live table. Omitted means the default, and zero asks for
-    every row the board publishes."""
+    """History and the live table in one payload.
+
+    `top` caps the live table. Omitted means the default, and zero asks for
+    every row the board publishes. The clients page asks for the halves
+    separately now, so this is the combined form for anything else.
+    """
     limit = CLIENT_LIVE_TOP if top is None else top
     payload = await asyncio.to_thread(build_client_usage, span, limit)
     return JSONResponse(payload, headers={"cache-control": "no-store"})

@@ -234,10 +234,19 @@
 const $ = (id) => document.getElementById(id);
 let SPAN = 86400;
 let LIVE_TOP = 200;
-let loading = false;
-/* The last live table drawn, so an unchanged one is not rebuilt and re-sorted
- * every ten seconds. Keyed on the board's own epoch and sequence. */
-let lastLive = '';
+let liveLoading = false;
+let historyLoading = false;
+/* The live table this page holds.
+
+   The first call at a page size asks for the whole table. After that the page
+   sends the sequence it last saw and the viewer answers from its change ring
+   with only the rows that moved, the addresses that left, and the display
+   order. A reset, an epoch change or a cursor the ring has dropped replaces
+   everything held here. `rows` is keyed by the address the page shows. */
+let LIVE = { epoch: null, seq: null, rows: new Map(), order: [], meta: {}, stamped: 0 };
+let liveEtag = null;
+/* The history half, kept so the footer can name it after a live-only refresh. */
+let HISTORY = { summary: null, buckets: [] };
 
 function fmt(value, digits = 0) {
   if (value == null || Number.isNaN(Number(value))) return '-';
@@ -423,9 +432,8 @@ function renderClients(payload) {
   host.replaceChildren(svg);
 }
 
-function renderSummary(payload) {
+function renderSummary(payload, live) {
   const s = payload.summary || {};
-  const live = payload.live || {};
   fill('summary', [
     cell('Queries', fmt(s.queries)),
     cell('Clients seen', fmt(s.clients)),
@@ -609,20 +617,53 @@ function malformedCell(row) {
   return cell;
 }
 
-function renderLive(payload) {
+/* Ages belong to the page. A 304 carries no body, so the row is the same row.
+   The seconds since it was last seen are added here rather than waiting for
+   the next whole table. A row that has gone quiet is faded here too. */
+function aged(row, offset) {
+  if (!offset || row.last_seen_age_s == null) return row;
+  const age = row.last_seen_age_s + offset;
+  return Object.assign({}, row, { last_seen_age_s: age, idle: age > (LIVE.meta.idle_s || 300) });
+}
+
+function applyLive(payload) {
+  const reset = payload.reset !== false;
+  const head = payload.meta || payload;
+  if (reset || payload.epoch !== LIVE.epoch ||
+      (payload.seq != null && LIVE.seq != null && payload.seq < LIVE.seq)) {
+    const whole = payload.clients || [];
+    LIVE.rows = new Map(whole.map((row) => [row.ip, row]));
+    LIVE.order = whole.map((row) => row.ip);
+    LIVE.fetched = payload.fetched ?? whole.length;
+  } else {
+    for (const ip of payload.removed || []) LIVE.rows.delete(ip);
+    for (const row of payload.rows || []) LIVE.rows.set(row.ip, row);
+    LIVE.order = payload.order || [];
+    LIVE.fetched = payload.fetched ?? LIVE.fetched;
+  }
+  LIVE.meta = head;
+  LIVE.epoch = payload.epoch;
+  LIVE.seq = payload.seq;
+  LIVE.stamped = Date.now();
+}
+
+function renderLiveTable(offset) {
   const tbody = $('liveclients');
-  const live = payload.live || {};
-  const stamp = `${live.epoch}|${live.seq}|${LIVE_TOP}`;
-  if (stamp === lastLive) return;
-  lastLive = stamp;
+  const live = LIVE.meta || {};
+  const rows = [];
+  for (const ip of LIVE.order) {
+    const row = LIVE.rows.get(ip);
+    if (row) rows.push(aged(row, offset));
+  }
   tbody.replaceChildren();
-  const rows = live.clients || [];
   const idleRows = rows.filter((row) => row.idle).length;
   const shown = fmt(rows.length);
-  const total = fmt(live.fetched ?? rows.length);
+  const total = fmt(LIVE.fetched ?? rows.length);
   $('livenote').textContent = live.available === false
     ? `unavailable${live.error ? ' (' + live.error + ')' : ''}`
-    : `${shown} of ${total} rows · ${fmt(live.active)} active${idleRows ? ` · ${fmt(idleRows)} idle faded` : ''}${live.stale ? ' · stale' : ''}`;
+    : `${shown} of ${total} rows · ${fmt(live.active)} active`
+      + `${idleRows ? ` · ${fmt(idleRows)} idle faded` : ''}${live.stale ? ' · stale' : ''}`
+      + `${LIVE.seq != null ? ` · seq ${fmt(LIVE.seq)}` : ''}`;
   if (!live.available) {
     const tr = document.createElement('tr');
     const tdEl = td('No /clients table from the board.');
@@ -894,53 +935,122 @@ for (const button of document.querySelectorAll('#badranges [data-badspan]')) {
 }
 $('badrefresh').addEventListener('click', () => { loadBad(); loadCounters(); });
 
-async function load() {
-  if (loading) return;
-  loading = true;
+/* The seconds the held table has aged since it arrived. Everything drawn from
+   it adds this, so a quiet stretch still counts up instead of freezing. */
+function liveAge() {
+  const base = (LIVE.meta || {}).age_s;
+  if (base == null || !LIVE.stamped) return base;
+  return base + (Date.now() - LIVE.stamped) / 1000;
+}
+
+function foot() {
+  const live = LIVE.meta || {};
+  const parts = [];
+  const age = liveAge();
+  if (age != null) parts.push(`live table ${ago(age)}`);
+  if (LIVE.seq != null) parts.push(`seq ${fmt(LIVE.seq)}`);
+  if (live.stale) parts.push('stale');
+  if (HISTORY.masked) parts.push('addresses masked');
+  if (HISTORY.summary) {
+    parts.push(`history: ${fmt(HISTORY.summary.samples)} samples, `
+      + `${HISTORY.buckets.length} buckets`);
+  }
+  $('foot').textContent = parts.join(' · ');
+}
+
+/* The live half. Whole table on the first call at a page size, then a cursor
+   and only what moved. A 304 means the held copy is still the right one, so
+   nothing is downloaded and the rows are redrawn from what is already here. */
+async function loadLive() {
+  if (liveLoading) return;
+  liveLoading = true;
   try {
-    const response = await fetch(`/api/client-usage?span=${SPAN}&top=${LIVE_TOP}`, { cache: 'no-store' });
+    const cursor = LIVE.epoch && LIVE.seq != null ? `&since=${LIVE.seq}` : '';
+    const headers = liveEtag ? { 'if-none-match': liveEtag } : {};
+    const response = await fetch(`/api/clients?top=${LIVE_TOP}${cursor}`,
+      { cache: 'no-store', headers });
+    if (response.status === 304) {
+      renderLiveTable((Date.now() - LIVE.stamped) / 1000);
+      foot();
+      return;
+    }
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const payload = await response.json();
-    $('boxname').textContent = payload.box || '';
+    applyLive(await response.json());
+    liveEtag = response.headers.get('etag');
+    /* Deltas carry rows that moved wherever they sit in the ranking, so the
+       held map grows past the page. Well past it, the honest answer is a new
+       baseline rather than a map nobody can reason about. */
+    if (LIVE.rows.size > LIVE_TOP * 4 + 200) {
+      LIVE = { epoch: null, seq: null, rows: new Map(), order: [], meta: {}, stamped: 0 };
+      liveEtag = null;
+    }
+    renderLiveTable(0);
+    foot();
+  } catch (err) {
+    $('livenote').textContent = `live table failed: ${err.message || err}`;
+  } finally {
+    liveLoading = false;
+  }
+}
+
+/* The history half. Two grouped aggregations over the viewer's own bins, so it
+   runs on a minute and when a range button is clicked, not on the live timer. */
+async function loadHistory() {
+  if (historyLoading) return;
+  historyLoading = true;
+  try {
+    const response = await fetch(`/api/client-history?span=${SPAN}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    HISTORY = await response.json();
+    $('boxname').textContent = HISTORY.box || '';
     $('verdict').className = 'pill good';
     $('verdict').textContent = 'live';
-    renderSummary(payload);
-    renderQueries(payload);
-    renderClients(payload);
-    renderTopClients(payload);
-    renderAsns(payload);
-    renderLive(payload);
-    const live = payload.live || {};
-    const parts = [];
-    if (live.age_s != null) parts.push(`live table ${ago(live.age_s)}`);
-    if (live.stale) parts.push('stale');
-    if (payload.masked) parts.push('addresses masked');
-    parts.push(`history: ${payload.summary.samples} samples, ${payload.buckets.length} buckets`);
-    $('foot').textContent = parts.join(' · ');
+    renderSummary(HISTORY, LIVE.meta || {});
+    renderQueries(HISTORY);
+    renderClients(HISTORY);
+    renderTopClients(HISTORY);
+    renderAsns(HISTORY);
+    foot();
   } catch (err) {
     $('verdict').className = 'pill bad';
     $('verdict').textContent = 'error';
-    $('foot').textContent = `could not load client usage: ${err.message || err}`;
+    $('foot').textContent = `could not load client history: ${err.message || err}`;
   } finally {
-    loading = false;
+    historyLoading = false;
   }
+}
+
+function load() {
+  loadLive();
+  loadHistory();
 }
 
 for (const button of document.querySelectorAll('#ranges [data-span]')) {
   button.addEventListener('click', () => {
     SPAN = Number(button.dataset.span) || 86400;
     for (const other of document.querySelectorAll('#ranges [data-span]')) other.classList.toggle('on', other === button);
-    load();
+    loadHistory();
   });
 }
 
+/* A page size the page has never seen is one download, and every click after
+   it is free. Asking for fewer rows than are held is a slice of what is here
+   already, so only a larger ask has to throw the held table away. */
 for (const button of document.querySelectorAll('#liveranges [data-top]')) {
   button.addEventListener('click', () => {
-    LIVE_TOP = Number(button.dataset.top);
+    const want = Number(button.dataset.top);
+    /* Zero asks for every row, which the held slice is not, so it always
+       refetches. Anything larger than the held order does too. */
+    const grew = want === 0 || (want > 0 && want > LIVE.order.length);
     for (const other of document.querySelectorAll('#liveranges [data-top]')) {
       other.classList.toggle('on', other === button);
     }
-    load();
+    LIVE_TOP = want;
+    if (grew || !LIVE.order.length) {
+      LIVE = { epoch: null, seq: null, rows: new Map(), order: [], meta: {}, stamped: 0 };
+      liveEtag = null;
+    }
+    loadLive();
   });
 }
 
@@ -949,7 +1059,8 @@ for (const id of ('topclients topasns liveclients badactors').split(' ')) initSo
 load();
 loadBad();
 loadCounters();
-setInterval(load, 10000);
+setInterval(loadLive, 10000);
+setInterval(loadHistory, 60000);
 setInterval(loadBad, 60000);
 setInterval(loadCounters, 60000);
 </script>

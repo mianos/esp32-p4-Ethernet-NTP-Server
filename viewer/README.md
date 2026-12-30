@@ -115,12 +115,22 @@ that, the response reports a gap and the viewer resynchronises with
 `/clients?top=0`. The same full-table path is used for a box running older
 firmware that only has the old event endpoint.
 
-The main page shows the top `CLIENT_TOP` rows. The full mirror is available
-at `/api/clients` and `/api/hot-table`. The `Hot table mirror` section on
-the `/clients` page asks `/api/client-usage` for `CLIENT_LIVE_TOP` rows, 200
-by default. The board's table runs to several thousand and most are long-
-idle scanners. The rows are the busiest ones, from the top of the ranking
-the page sorts by. The buttons switch between 50, 200, 1000 and every row.
+The main page shows the top `CLIENT_TOP` rows. The mirror is served at
+`/api/clients` and `/api/hot-table`. The `Hot table mirror` section on the
+`/clients` page asks for `CLIENT_LIVE_TOP` rows, 200 by default. The board's
+table runs to several thousand and most are long-idle scanners. The rows are
+the busiest ones, from the top of the ranking the page sorts by.
+
+`/api/clients` answers with a whole table, or with a delta. A caller sends the
+`seq` it last saw as `since`. The viewer replies with the rows that moved, the
+addresses that left and the display order of the page. A caller with no
+cursor, one ahead of the mirror, or one behind the change ring gets the whole
+table with `reset` set. A delta that has not moved since the last one is
+answered with a 304 against its `ETag`.
+
+The page keeps the rows it has been sent and draws its own page from them.
+A size it has not fetched costs one download, and a click back to a size it
+has is free.
 
 `/api/clients?top=40` returns a slice. The mirror metadata carries `epoch`,
 `seq` (the applied cursor), `observed_at`, `age_s`, `stale`, `rows`,
@@ -143,8 +153,14 @@ clients and top ASNs in the window, and the live table. The range buttons cover
 1 hour, 6 hours, 24 hours and 7 days. The main page's Clients panel has a link
 to it.
 
-The page reads `/api/client-usage`, which is built from the viewer's own
-history. Every `CLIENT_RECORD_S` seconds the viewer writes a cumulative
+The page reads two endpoints. `/api/client-history` returns the buckets, the
+summary and the two top tables, and all of it comes from the viewer's own
+history. `/api/clients` returns the live table. The two run on separate
+timers, because the history is two grouped aggregations over the bins and does
+not belong on a 10-second refresh. `/api/client-usage` still returns both in
+one payload, for anything that wants them together.
+
+Every `CLIENT_RECORD_S` seconds the viewer writes a cumulative
 summary row to `client_samples` and compares each live source with
 `client_state`. Only the increase is added to the current 5-minute
 `client_usage` bin. A new source's counts are spread across the bins its
@@ -371,6 +387,7 @@ poll dims a label instead of blanking the page.
 | `CLIENT_IPS` | `full` | set to `masked` on a public page |
 | `CLIENT_TOP` | `40` | client rows sent to the main page |
 | `CLIENT_LIVE_TOP` | `200` | live rows the `/clients` page asks for by default |
+| `CLIENT_EVENT_RING` | `64` | pages of board changes kept for delta updates, at 64 events a page |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |
 | `CLIENT_RETENTION_D` | `30` | days of client summary and usage history |
 | `CLIENT_QPM_WINDOW_S` | `900` | rolling window for rate and recent malformed, aligned to 5-minute bins (15–20 min) |

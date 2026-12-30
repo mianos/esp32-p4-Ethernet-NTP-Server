@@ -1085,7 +1085,8 @@ The dedicated `/clients` page shows client usage over time. It has queries per
 bucket, active and distinct clients, top clients and top ASNs, and the full
 hot-table mirror. The viewer mirrors all 8,000 table rows, not only the 40 shown on
 the main page, and persists the mirror in its SQLite file. `/api/clients` and
-`/api/hot-table` return the full mirror with `epoch`, `seq` and its age.
+`/api/hot-table` serve the mirror with `epoch`, `seq` and its age. A `since`
+cursor gets only the rows that moved.
 
 The live client table on both pages shows the poll exponent range, a rolling
 15-minute queries-per-minute rate and behaviour flags. Flags mark KoD, rate
