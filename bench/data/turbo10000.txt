@@ -1,0 +1,3 @@
+               |          responses            |        response time (ns)
+rate   clients |  lost invalid   basic  xleave |    min    mean     max stddev
+10000     1000   0.03%   0.00%  99.97%   0.00%   +29000  +45308 +2623080  69041

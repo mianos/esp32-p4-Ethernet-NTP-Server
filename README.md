@@ -1090,70 +1090,36 @@ builds the raw reply and sends it through the 1588 path. Mode 6, HTTP, ARP
 and all other frames still go to lwIP. IPv6 client requests use the same
 fast path.
 
-The offered rate is the test load. The answered rate is lower when the ring
-or the rate limiter drops requests. With `ntpTurbo=on` the limiter and the
-client telemetry step aside, which is what a load test needs. With
-`ntpTurbo=off` the token-bucket limiter answers a flood with KoD and
-silence, so a flood test needs turbo on.
-
-Measured 30 Dec 2026 on 081dc65 with `ntpTurbo=on`, ntpperf from a
-neighbour host on the 1588 segment, basic mode, 15-22 s per step:
-
-| Offered | Clients | Lost | Mean reply | Result |
-|---|---:|---:|---:|---|
-| 5,000/s | 500 | 0.00% | 45.6 us | clean |
-| 10,000/s | 1,000 | 0.03% | 45.3 us | clean |
-| 20,000/s | 2,000 | 0.11% | 46.0 us | clean |
-| 30,000/s | 3,000 | 0.18% | 44.3 us | clean |
-| 35,000/s | 3,500 | 0.21% | 49.5 us | clean ceiling |
-| 40,000/s | 4,000 | 0.26% | 82.8 us | knee: latency climbs |
-| 45,000/s | 4,500 | 0.29% | 11.3 ms | saturated: queueing |
-| 50,000/s | 5,000 | 9.94% | 22.7 ms | ring full, drops begin |
-
-**The clean sustained ceiling is about 35,000/s and the knee is about
-40,000/s.** The ring peaked at depth 12 during a clean 10,000/s run and
-dropped nothing. Past saturation the 1024 entries absorb about 20 ms of
-burst before drops start. The GPS/PPS loop stayed locked through every
-step, with no dropped PPS spacings and no silent-task reports.
-
-The earlier table, from the pre-turbo firmware, topped out near 24,700/s
-and is kept here only as history. At 10,000/s offered it answered 9,961/s
-with 16 dropped, and at 30,000/s it saturated near 24.7k with 24,480
-dropped.
+With `ntpTurbo=on` the limiter and the client telemetry step aside, which
+is what a load test needs. With `ntpTurbo=off` the token-bucket limiter
+answers a flood with KoD and silence.
 
 The fast path pins the responder to core 1 with the PPS interrupt. HTTP and
-lwIP stay on core 0. The responder runs at priority 17, like the EMAC
-receive task's peers on core 0 and `pps_bind` above it. With `ntpFastPath=off`
-it uses the socket path, also at 17.
+lwIP stay on core 0. The responder runs at priority 17, with `pps_bind`
+above it. With `ntpFastPath=off` it uses the socket path, also at 17.
+
+The EMAC receive task runs at 18 on core 0, so a flood cannot fill its
+20-entry RX ring. Receive overflow once left the MAC wedged until a full
+re-init, which `eth hardreset` performs. `netstat` prints the DMA state,
+the fast ring and the frame counts.
+
+The PPS edge moves the PHC anchor while requests stamped just before it are
+still queued. A small negative offset from the new anchor is accepted, so
+those replies stay on the raw path.
 
 `netstat` and `/healthz` report the responder's per-reply timings: average
 total, receive-stamp reference, reply build and send time, plus the two
 maxima. They are cumulative since boot and stay frozen under `ntpTurbo=on`,
-which skips the profiling. The 45 us means above come from ntpperf's own
-timestamps.
-
-The PPS edge moves the PHC anchor while requests stamped just before it are
-still queued. A small negative offset from the new anchor is now accepted, so
-those replies stay on the raw path. Before that, about 11,000 replies in a
-30 s run fell back to `sendto()`.
-
-Before the fast path, an 8,000/s flood filled the 20-entry RX ring. The EMAC
-receive task runs at 18 on core 0 and the responder on core 1, so the ring
-drains. Receive overflow had left the MAC with overflow and
-receive-buffer-unavailable set.
-No frame arrived until a full MAC re-initialisation. `eth hardreset` does
-that reset. `netstat` prints the DMA state, the fast ring and the frame
-counts.
+which skips the profiling.
 
 The build uses `CONFIG_COMPILER_OPTIMIZATION_PERF`, which compiles the main
 code at `-O2`.
 
-The figures come from `tools/ntp_load.py`. It uses one socket per source
-address. Those addresses must be assigned to the interface first. `--ipv6`
-runs the same test over IPv6.
+The GPS task runs at 18. A flood once starved the UART at a lower priority
+and lost the lock.
 
-The GPS task runs at 18. At 7 an 8,000/s burst starved the UART for two
-seconds and lost the lock.
+Benchmark method, tools and results live in `bench/`. The current table is
+`bench/results/2026-12-30-turbo.md`: a clean 35,000/s and a 40,000/s knee.
 
 ### Clients and query origins
 
