@@ -736,7 +736,7 @@ and `ntpbox_ntp_dscp` on `/metrics` hold the configured value.
 - **Log**: one line at start-up and one for the first request. The per-minute
 counts are at debug level.
 
-Not included: NTS, and broadcast or multicast.
+The box does not support NTS, broadcast or multicast.
 
 ### Interleaved mode (RFC 9769)
 
@@ -901,10 +901,15 @@ The Announce follows the reference: clockClass 6 while locked, 7 while locked
 but over the dispersion gate, 52 otherwise, with accuracy and `timeSource` to
 match. A box with no fix still announces, as free-running.
 
-Four limits. There is no BMCA beyond a fixed master. One master on the LAN and
-no takeover, no unicast negotiation, no authentication. Delay_Resp is sent to
-the requester's MAC rather than multicast. A slave reports and does not steer
-`CLOCK_REALTIME`. The receiver still owns the clock.
+Four limits:
+
+- There is no BMCA. The master is fixed.
+- Only one master is supported on the LAN. There is no takeover, no unicast
+  negotiation, and no authentication.
+- Delay_Resp is sent to the requester's MAC rather than multicast.
+- A slave reports the offset but does not steer `CLOCK_REALTIME`.
+
+The receiver still owns the clock.
 
 The PHC starts from the system clock and is rate-steered by the servo. Its phase
 is walked onto the PPS edge with a rate bias (`phc_phase_ns`,
@@ -965,14 +970,14 @@ measuring, visible at `/gps/info`.
 Three limits:
 
 - **Nothing to fall back to.** No `ntpServer` and no option 42 means the client
-has nothing to poll. The board serves the receiver until the holdover expires
-and stratum 16 after that.
+has nothing to poll. The board serves the receiver until the holdover
+expires. It serves stratum 16 after that.
 - **A server pointing at this board.** An offset against ourselves is always
 zero. The dotted quad is compared against the leased address and skipped. A name
 that resolves back here is not caught.
 - **It does not make the clock good.** A WAN path is milliseconds where the
 receiver is microseconds. `gps_fallback`, `time_owner` and `fallback_age_s` at
-`/healthz` are how a client tells.
+`/healthz` are how a client can tell.
 
 ## IPv6
 
@@ -995,11 +1000,16 @@ $ ping6 -c 3 -I en0 fe80::200:5eff:fe00:5301
 `curl` needs `-g`, because brackets are glob characters, and the zone spelled
 `%25`. The link-local works only from its own segment.
 
-Two things are deliberately not included. DHCPv6, because SLAAC covers a board
-that wants one routable address. An IPv6 upstream for the clock, because lwIP's
-SNTP client resolves A records only, and option 42 is an IPv4 list. `dhcp` and
-`static` stay on IPv4. `ntpServer` stores an IPv6 literal but logs that it
-cannot sync from it. The responder has no such limit and answers IPv6 clients.
+Two things are deliberately not included:
+
+- There is no DHCPv6. SLAAC already covers a board that wants one routable
+  address.
+- There is no IPv6 upstream for the clock. lwIP's SNTP client resolves
+  A records only, and option 42 is an IPv4 list.
+
+`dhcp` and `static` stay on IPv4. `ntpServer` stores an IPv6 literal but logs
+that it cannot sync from it. The responder has no such limit and answers IPv6
+clients.
 
 IPv6 costs about 30 KB of the 1.7 MB slot, all of it lwIP.
 
