@@ -6,12 +6,12 @@ ppm on this board, wandering with temperature. Negative means the counter runs
 slow. The fit is the size of the correction that follows, not an error left
 behind, so `ntpbox_clock_rate_ppb` is the measurement the servo cancels.
 
-What it leaves is the fit's residual, which shows up as the phase holding still
+The fit leaves a residual, and that shows up as the phase holding still
 (tens of ns, not tens of ppm). A rate left uncorrected would walk the phase 30
 µs a second. The mono counter is a dedicated GPTimer at 40 MHz (25 ns),
 aligned to `esp_timer` at boot. It has no snapshot register shared with either
 the system timer or the RTOS tick.
-Same epoch, same crystal, a step finer.
+It runs on the same epoch and the same crystal, and it is a step finer.
 
 The rate is pushed into the 1588 counter (`esp_eth_mac_adj_ptp_time()`). The
 counter that served time and PTP stamps come from runs at GPS rate. A holdover
@@ -22,7 +22,7 @@ The counter's phase against the PPS edge is walked out with a rate bias, not a
 step. The bias is up to 20 ppm on top of the fitted rate (`phc_slew_ppb`,
 `phc_phase_ns`). The second boundary moves onto the edge smoothly.
 
-Stepping was worse. A step of up to 10 µs every hour or two showed up as a
+Stepping the counter was worse. A step of up to 10 µs every hour or two showed up as a
 discontinuity in served time and in every PTP stamp. It also left the
 ~20 µs read-to-set gap behind as a landing error to be learned.
 
@@ -38,11 +38,11 @@ is holding.
 So the bias comes from a one-quarter-weight low-pass (`phc_phase_filt_ns`), and
 the loop's own slew is subtracted from the signal before the reading is
 averaged. The filter damps the read's scatter without trailing the walk-out it
-is itself causing. That lets the deadband be 50 ns rather than 200.
+is itself causing. The filter lets the deadband be 50 ns rather than 200.
 
 Against a plant built to the same wander and scatter this box shows, the
-filtered loop halves the phase's rms and its worst case. It also halves the rate
-it moves to do it.
+filtered loop halves the phase's rms and its worst case. It also halves the
+rate the loop moves to achieve that.
 
 Whichever way the bias is decided, it reaches the counter's rate register on the
 edge it is decided. The fitted rate is pushed only when it moves by 500 ppb, or
@@ -72,9 +72,9 @@ to 20 µs for the narrower fields. `tie_max_ns` is the worst residual of that
 same fit. Reading them as three independent measurements, or comparing a live
 value against an older sample, is how they come to look as if they disagree.
 
-It is a window figure, not a per-edge one, and it moves with temperature. Across
-five minutes, a few ppb of the crystal's own wander is a few hundred ns of sag.
-That counts as much as the stamping does. Over an hour on this board it read 25
+`tie_rms_ns` is a window figure, not a per-edge one, and it moves with
+temperature. Across five minutes, a few ppb of the crystal's own wander is a
+few hundred ns of sag. That wander counts as much as the stamping does. Over an hour on this board it read 25
 ns with the receiver quiet and 890 ns while the receiver was re-settling after a
 reboot. The copies in the ring are snapshots of the fit as it stood when each
 sample was pushed. They trace that figure's history, not the spread of

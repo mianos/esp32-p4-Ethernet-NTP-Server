@@ -65,8 +65,9 @@ range.
   - 1 µs of wander for a one-second-old edge.
   - The fit jitter.
 
-It grows 1 µs per second of holdover. The 400 µs demotion lands about six
-minutes in. `/healthz` reports it before 16.16 rounding.
+Root dispersion grows 1 µs per second of holdover. The 400 µs demotion lands
+about six minutes in. `/healthz` reports it before the 16.16 rounding.
 
-It is a bound, not an accuracy. `docs/metrology-plan.md` says what would have to
-be measured before it could be called a budget.
+That dispersion figure is a bound on the error, not a measured accuracy. The
+metrology plan in `docs/metrology-plan.md` lists what would have to be measured
+before that figure could be called a proper uncertainty budget.

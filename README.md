@@ -29,10 +29,11 @@ every DMA buffer stay in internal SRAM.
 - a u-blox LEA-M8T timing module on a carrier that brings out UART, PPS and the
 antenna connector. The firmware was written against a WD22UGRC.
 - **a supply on the carrier's `V_ANT` pin (pin 1).** The board switches antenna
-power through a transistor pair. It does not generate it. Pin 2 is the module's
-own Vcc, which is separate. With nothing on pin 1 the preamp is a 10–20 dB
-attenuator, worse than a passive antenna.
-- an active GNSS antenna. A passive one works and sees less.
+power through a transistor pair, but it does not generate the voltage. Pin 2 is
+the module's own Vcc, which is separate. With nothing on pin 1, the preamp stage
+acts as a 10–20 dB attenuator, which is worse than a passive antenna.
+- an active GNSS antenna. A passive antenna also works, but it has less
+sensitivity.
 - a USB-C cable, for the first flash and for the console
 
 No RTC, no display, no button. `timeSource=dhcp` or `static` runs without a
@@ -163,17 +164,17 @@ lease arrives.
 Two things have to be true before that answer can be stratum 1, and they arrive
 in that order.
 
-The crystal's rate is not known until sixty anchors have been fitted. Until it
-is, the counter is unsteered: 30 ppm off on this board. A stratum-1 answer would
-be that far out.
+The crystal's rate is not known until sixty anchors have been fitted. Until
+then the counter runs unsteered, and on this board it is 30 ppm off. A
+stratum-1 answer at that point would be 30 ppm wrong.
 
-The counter is then stepped onto the edge, because the phase the unsteered
-minute walked has to come off. For one more edge, the reading on record is the
-one taken before the step.
+The counter is then stepped onto the edge, because the phase error that the
+unsteered minute accumulated has to come off. For one more edge after the step,
+the reading on record is still the one taken before the step.
 
-No stratum-1 second in the first three minutes after it had the counter more
-than 330 ns from its edge. A client polling early gets LI 3 and stratum 16, and
-discards the answer. The gate exists for that.
+There is no stratum-1 second in the first three minutes after boot. During that
+window the counter is more than 330 ns from its edge. A client that polls early
+gets LI 3 and stratum 16, and it discards the answer. The gate exists for that.
 
 The address the lease prints is the one to use. `curl http://<box>/healthz` and
 `ping` should both answer, and `<box>` is that address in every example below. A
@@ -370,8 +371,9 @@ section says why.
 
 It also reports the clock source, the responder's live claim, the receiver's fix
 and the servo. The hardware stamp path has its own group: `phc` (the 1588
-counter is running), `hw_rx_stamps`, `hw_tx_stamps` and `hw_tx_missing`. A zero
-that is not moving is the answer. The fast ring is reported as `ntp_fast_*`.
+counter is running), `hw_rx_stamps`, `hw_tx_stamps` and `hw_tx_missing`. A
+counter that stays at zero is telling you that path is not producing stamps.
+The fast ring is reported as `ntp_fast_*`.
 The responder's per-reply profile is reported as `ntp_serve_prof_*`.
 
 The client table adds `ntp_clients_tracked`, `ntp_clients_distinct` and
@@ -546,7 +548,7 @@ IMES 4, QZSS 5, GLONASS 6). A refused mask leaves the old set in place and
 reports `gnss_cfg` as `rejected`.
 
 A new constellation takes minutes to appear. Galileo took about seven minutes,
-and ten to fill out.
+and about ten minutes to fill out.
 
 ### Surveying the position
 
@@ -564,8 +566,8 @@ The defaults are 24 hours and a 30 m limit. The receiver ends a survey only when
 both the minimum duration and the mean variance limit are met. The limit is
 compared with the site's scatter. A limit below it never finishes.
 
-Pick the limit from `gps_svin_acc_mm` while the survey runs. 30 m works here. 3
-m never did.
+Pick the limit from `gps_svin_acc_mm` while the survey runs. A 30 m limit works
+at this site. A 3 m limit never worked here.
 
 A finished survey is logged with its accuracy, not held automatically. Changing
 the mode mid-survey does not restart it. `stop` then `start` does.
@@ -579,8 +581,8 @@ converted on the way in and rewritten in mm.
 `stop` leaves the record alone. The position outlives a move back to a moving
 position, and `fix` can restore it.
 
-With neither, `fix` asks for mode 0. The receiver keeps solving a moving
-position and nothing is recorded as held. `hold_wanted` in `/gps/info` stays
+With neither available, `fix` asks for mode 0. The receiver keeps solving a
+moving position and nothing is recorded as held. `hold_wanted` in `/gps/info` stays
 off, and the log says the time mode was cleared rather than claiming a lock at 0
 0 0.
 
@@ -592,8 +594,8 @@ edge. A refusal after that backs off from 5 s to 5 min.
 
 The M8T has an antenna supervisor, and `CFG-ANT` bit 2 (open-circuit detection)
 is the one this firmware rejects. `0x0F` is NAKed. `0x0B` with the pins named is
-accepted. A NAK is about the whole message. Any one unsupported bit hides an
-otherwise complete feature.
+accepted. The NAK rejects the whole message, not one bit. Any one unsupported
+bit hides an otherwise complete feature.
 
 With the bias on, `agc` falls from about 5300 to the low hundreds and `cn0_max`
 goes from 0 to 42–44. Compare antennas by C/N0, not satellite count.
@@ -675,11 +677,12 @@ The fit, the low-pass and the register writes are documented in
 
 ### Accuracy, and the parts that are not
 
-The edge is stamped in hardware, in the interrupt handler, with the variable
-part of the interrupt latency measured and removed. Reading the counter a step
-finer took the fit residual from about 293 ns rms to 48-72 ns rms. Served time
-runs on the same 1588 counter the stamps come from. Root dispersion is about
-22 µs at the edge and grows 1 µs per second of holdover. It is a bound, not an
+The edge is stamped in hardware, inside the interrupt handler, with the
+variable part of the interrupt latency measured and removed. Reading the
+counter one step finer cut the fit residual from about 293 ns rms to 48-72 ns
+rms. Served time runs on the same 1588 counter that the stamps come from. Root
+dispersion is about 22 µs at the edge, and it grows 1 µs per second of
+holdover. That dispersion figure is a bound on the error, not a measured
 accuracy.
 
 The stamping path, the floors and the dispersion budget are documented in
@@ -739,7 +742,8 @@ Not included: NTS, and broadcast or multicast.
 
 An interleaved request puts the previous reply's receive timestamp in its
 origin, and the reply puts that exchange's transmit timestamp there, measured by
-the MAC. Use it. A basic reply's transmit field is written before the frame
+the MAC. Clients should use interleaved mode where they can. A basic reply's
+transmit field is written before the frame
 leaves. On a test client that showed as an 85 µs bias, which `xleave` removed.
 
 Replies that fall back to `sendto()` have no hardware transmit stamp. Their
@@ -930,7 +934,7 @@ records the DMA status and descriptor pointer for diagnosis.
 
 `dhcp` takes an NTP server from DHCP option 42. `static` polls `ntpServer`. Both
 use `NtpTime`, lwIP's SNTP client, which steps the clock, polling once a minute.
-A sync is served for 15 minutes.
+The responder serves an upstream sync for 15 minutes after it lands.
 
 `gps` is the reference. `off` leaves the clock alone.
 
@@ -1196,9 +1200,10 @@ unreachable, before it was confirmed. The console says why.
 - **Every write answers `401`.** A token is set. `GET /auth` says how long it
   is, and you send it as `X-Auth-Token`. If it is lost, `token clear` on the
   console is the only way in.
-- **The box rebooted by itself and the log that would say why is gone.** It is
-not. `GET /coredump`, or `idf.py coredump-info` with the matching ELF, reads the
-reason out of flash, and `GET /logs` has the lines before the panic.
+- **The box rebooted by itself and the log that would say why is gone.** The
+log is not really gone. `GET /coredump`, or `idf.py coredump-info` with the
+matching ELF, reads the reason out of flash, and `GET /logs` has the lines
+before the panic.
 - **The first build fails fetching `cjson`.** The registry is unreachable. Build
 once with network.
 
@@ -1280,7 +1285,7 @@ the chain with no value of its own.
 either the servo's own residual or an NTP client's offset. The uncertainties are
 bounds rather than a budget. `docs/metrology-plan.md` is the plan for a second
 receiver into a time-interval counter and a published TDEV curve.
-- LI has only ever been 0 here. The next leap second is the test.
+- LI has only ever been 0 here. The next leap second will test the LI path.
 
 `docs/metrology-plan.md` has the acceptance plan and the ladder each claim has
 to clear. It also says what an uncertainty budget would need to contain before

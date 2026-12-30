@@ -11,7 +11,7 @@ state once the position is held.
 - a rate fitted since boot
 - the served counter inside the 100 µs band
 
-They decide at once.
+The hard gates decide at once, without waiting for a vote.
 
 Its soft gates ask whether this edge's reading can be believed:
 
@@ -20,7 +20,7 @@ Its soft gates ask whether this edge's reading can be believed:
 - the system clock's lag past what its rate error explains
 - a residual outside the 20 µs band
 
-They are voted over three edges.
+The soft gates are voted across three edges.
 
 The hard gates read NAV-PVT facts held for two seconds rather than as each epoch
 arrives. One epoch of bad facts cost the lock for 1.08 s. Two seconds at the
@@ -31,31 +31,33 @@ fix type.
 The rate gate is a latch set where the first fit commits, not the live sample
 count. A gap or a reference step restarts the fit window, and the counter keeps
 the trim the servo last gave it. Reading the live count would cost the lock for
-a minute after every three-second gap. The latch costs the boot once.
+a minute after every three-second gap. The latch costs the lock only once, at
+boot.
 
 The counter gate is hard for a different reason. A voted gate only demotes. A
 box that has never been in lock would claim after two bad votes. The boot has
-exactly those two edges between the fit and the step. It is also a measurement
-of the clock the replies carry rather than a judgement about one edge.
+exactly those two edges between the fit and the step. The counter gate is also
+a measurement of the clock the replies carry, rather than a judgement about one
+edge.
 
-It reads `m_phcPhaseNs`, and only while that reading is current: a counter read
-inside the lock window, with PTP steering the counter. Before PTP steers, served
+The counter gate reads `m_phcPhaseNs`, and only while that reading is current:
+a counter read inside the lock window, with PTP steering the counter. Before PTP steers, served
 time is `esp_timer` and the phase says nothing about a reply.
 
 The offset gate reads the system clock, not the counter. That clock has no rate
 control: `adjtime()` moves `CLOCK_REALTIME` and leaves its rate alone. Between
 corrections it falls behind by the rate error that built up in the interval.
 
-On this board that is 30 µs, measured as +30.19 µs of lag against a fitted
-−30.176 ppm. The gate allows exactly that much (`slew_lag_ns` in `/gps/info`,
-counted from the last correction) and votes on the rest.
+On this board the lag is 30 µs, measured as +30.19 µs against a fitted
+−30.176 ppm. The gate allows exactly that much, the `slew_lag_ns` field in
+`/gps/info` counted from the last correction, and it votes on any extra lag.
 
-The rest is a clock no longer being corrected. Still handed a slew every second,
-it keeps falling behind at the same 30 µs. A band of 500 µs above the expected
-lag catches it in under twenty seconds.
+The extra lag is a clock that is no longer being corrected. Still handed a slew
+every second, it keeps falling behind by the same 30 µs. A band of 500 µs above
+the expected lag catches that in under twenty seconds.
 
-It did not, once. A boot lost the lock for 1.04 s to a 100 µs band that allowed
-for none of the sawtooth. The log named the offset gate. The counter's own gate
+The band did not catch it once. A boot lost the lock for 1.04 s to a 100 µs
+band that allowed for none of the sawtooth. The log named the offset gate. The counter's own gate
 is hard and would have been named first. The counter was inside its 100 µs band
 throughout.
 

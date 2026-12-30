@@ -117,6 +117,12 @@ indented list inside a comment is data, not prose.
 6. **Tables over prose** for anything with more than three items or exact
    syntax. A colon followed by four clauses is a list that has not been written
    as one.
+7. **Finish the sentence.** A pronoun needs its noun in the same sentence, or
+   the reader has to hunt for it. "It is a bound, not an accuracy" leaves the
+   *it* unnamed. Say "That dispersion figure is a bound, not a measured
+   accuracy." Finish the comparison too. "A passive one works and sees less"
+   leaves *sees less* hanging. Say "a passive antenna also works, with less
+   sensitivity." The 25-word cap is not a licence to drop the subject.
 
 ## Page template
 
