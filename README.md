@@ -1092,22 +1092,34 @@ fast path.
 
 The offered rate is the test load. The answered rate is lower when the ring
 or the rate limiter drops requests. With `ntpTurbo=on` the limiter and the
-client telemetry step aside, which is what a 10k/s load test needs.
+client telemetry step aside, which is what a load test needs. With
+`ntpTurbo=off` the token-bucket limiter answers a flood with KoD and
+silence, so a flood test needs turbo on.
 
-| Offered | Duration | Answered | HTTP polls | Result |
-|---|---:|---:|---|---|
-| 10,000/s | 60 s | 597,660/597,684 = 9,961/s | 235/235, worst 11 ms | 16 dropped, 0.003% |
-| 20,000/s | 30 s | 593,724/593,849 = 19,791/s | 118/118, worst 31 ms | 85 dropped; offset SD 40 us, worst 213 us |
-| 25,000/s | 5 s | 123,309/123,413 = 24,662/s | 22/22 | 94 dropped |
-| 30,000/s | 5 s | 123,588/148,132 = 24,718/s | 22/22 | 24,480 dropped; saturates near 24.7k |
+Measured 30 Dec 2026 on 081dc65 with `ntpTurbo=on`, ntpperf from a
+neighbour host on the 1588 segment, basic mode, 15-22 s per step:
 
-**The workable sustained rate is 20,000/s.** The 10,000/s row is the lighter
-60 s tail check. The short-burst ceiling is about 24,700/s. At 30,000/s offered
-the ring drops the excess.
+| Offered | Clients | Lost | Mean reply | Result |
+|---|---:|---:|---:|---|
+| 5,000/s | 500 | 0.00% | 45.6 us | clean |
+| 10,000/s | 1,000 | 0.03% | 45.3 us | clean |
+| 20,000/s | 2,000 | 0.11% | 46.0 us | clean |
+| 30,000/s | 3,000 | 0.18% | 44.3 us | clean |
+| 35,000/s | 3,500 | 0.21% | 49.5 us | clean ceiling |
+| 40,000/s | 4,000 | 0.26% | 82.8 us | knee: latency climbs |
+| 45,000/s | 4,500 | 0.29% | 11.3 ms | saturated: queueing |
+| 50,000/s | 5,000 | 9.94% | 22.7 ms | ring full, drops begin |
 
-At 20,000/s the GPS/PPS loop stayed locked. PPS latency peaked at 9.1 us
-with no dropped samples, and the servo rate stayed near -30.62 ppm. At
-10,000/s for 60 s the client offset p99 was 204 us and the maximum 226 us.
+**The clean sustained ceiling is about 35,000/s and the knee is about
+40,000/s.** The ring peaked at depth 12 during a clean 10,000/s run and
+dropped nothing. Past saturation the 1024 entries absorb about 20 ms of
+burst before drops start. The GPS/PPS loop stayed locked through every
+step, with no dropped PPS spacings and no silent-task reports.
+
+The earlier table, from the pre-turbo firmware, topped out near 24,700/s
+and is kept here only as history. At 10,000/s offered it answered 9,961/s
+with 16 dropped, and at 30,000/s it saturated near 24.7k with 24,480
+dropped.
 
 The fast path pins the responder to core 1 with the PPS interrupt. HTTP and
 lwIP stay on core 0. The responder runs at priority 17, like the EMAC
@@ -1116,8 +1128,9 @@ it uses the socket path, also at 17.
 
 `netstat` and `/healthz` report the responder's per-reply timings: average
 total, receive-stamp reference, reply build and send time, plus the two
-maxima. They are cumulative since boot. At 10,000/s, with the responder on
-core 1, the average total was 39 us.
+maxima. They are cumulative since boot and stay frozen under `ntpTurbo=on`,
+which skips the profiling. The 45 us means above come from ntpperf's own
+timestamps.
 
 The PPS edge moves the PHC anchor while requests stamped just before it are
 still queued. A small negative offset from the new anchor is now accepted, so
