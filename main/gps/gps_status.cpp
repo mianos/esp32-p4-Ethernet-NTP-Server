@@ -597,6 +597,13 @@ void GpsTime::logLockChange()
                 m_lockResetDone = true;
                 pps_latency::resetDropped();
                 mono::resetStats();
+                /* Acquisition frames and the boot reset are not faults of the
+                 * locked receiver; start the published anchor counts here. */
+                m_anchorNoPulse.store(0, std::memory_order_relaxed);
+                m_anchorStale.store(0, std::memory_order_relaxed);
+                m_anchorGapRefused.store(0, std::memory_order_relaxed);
+                m_rateResets.store(0, std::memory_order_relaxed);
+                m_rateResetReason.store(0, std::memory_order_relaxed);
             }
             ESP_LOGI(TAG, "locked: stratum 1 from here on (PPS edges so far: %u, rate %+ld ppb)",
                      static_cast<unsigned>(st.ppsCount), static_cast<long>(st.ratePpb));
