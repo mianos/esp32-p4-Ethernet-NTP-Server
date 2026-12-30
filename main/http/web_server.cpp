@@ -663,6 +663,7 @@ void NtpWebServer::populate_healthz_fields(WebContext *, JsonWrapper &json)
         json.AddItem("ntp_fast_popped", static_cast<double>(fast.popped));
         json.AddItem("ntp_fast_max_depth", static_cast<double>(fast.maxDepth));
         json.AddItem("ntp_fast_on", server.fastPathActive() ? 1 : 0);
+        json.AddItem("ntp_turbo", Settings::instance().ntpTurbo() ? 1 : 0);
         const NtpServer::Profile prof = server.profile();
         json.AddItem("ntp_serve_prof_count", static_cast<double>(prof.count));
         json.AddItem("ntp_serve_prof_total_avg_us", static_cast<double>(prof.totalAvgUs));

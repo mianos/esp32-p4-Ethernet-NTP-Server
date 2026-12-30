@@ -61,11 +61,12 @@ constexpr uint32_t kServicePollMs = 20;
 /* Mode 6 copies a GpsTime::Status by value and uses request and reply buffers
  * of about 0.5 and 1.3 KB; 4096 overflowed. */
 constexpr int kTaskStack = 12288;
-/* The socket path sits just under lwIP (18), as before. The fast path is the
- * CPU-heavy task at 10k/s; below httpd (5) keeps /healthz and management
- * responsive while lwIP, the EMAC task and GPS stay above it. */
+/* The socket path sits just under lwIP (18), as before. The fast path runs
+ * at the same 17 now. It is pinned to core 1, while the EMAC receive task,
+ * lwIP and the GPS task (all 18) run on core 0. pps_bind (18) still wins
+ * core 1 when a pulse arrives. */
 constexpr UBaseType_t kSocketTaskPriority = 17;
-constexpr UBaseType_t kFastTaskPriority   = 4;
+constexpr UBaseType_t kFastTaskPriority   = 17;
 
 constexpr size_t kStampBytes     = 8;
 constexpr size_t kOriginOffset   = 24;
@@ -1125,11 +1126,16 @@ void NtpServer::serveLoop()
                                  socklen_t fromLen, const uint8_t *peer, size_t peerLen,
                                  uint16_t peerPort, const ptp::Rx &hwRx, bool hardware,
                                  const struct timespec &received, uint32_t nowMs,
-                                 uint32_t rxRefUs) {
-        const int64_t        profStart = esp_timer_get_time();
+                                 uint32_t rxRefUs, const TimeReference *preRef) {
+        /* Turbo is the load-test mode: answer every well-formed request, with
+         * no limiter, no client telemetry and no profiling. It trades the
+         * management views for throughput. */
+        const bool turbo = Settings::instance().ntpTurbo();
+        const int64_t        profStart = turbo ? 0 : esp_timer_get_time();
         int64_t              profRef   = static_cast<int64_t>(rxRefUs);
         Request              req;
-        const client_table::Address caddr     = clientAddress(from);
+        const client_table::Address caddr =
+            turbo ? client_table::Address{} : clientAddress(from);
         const bool                   haveClient = caddr.family != 0;
         const uint32_t               clientNowS = nowMs / 1000;
         const ParseResult parsed = parseRequest(packet, len, req);
@@ -1158,7 +1164,7 @@ void NtpServer::serveLoop()
         if (req.version == 4) {
             m_v4.fetch_add(1, std::memory_order_relaxed);
         }
-        const Action action = limiter.check(from, nowMs);
+        const Action action = turbo ? Action::Answer : limiter.check(from, nowMs);
         if (action == Action::Drop) {
             ++dropped;
             ++winDropped;
@@ -1175,15 +1181,19 @@ void NtpServer::serveLoop()
 
         /* For ServePath: the client's send time is the request's transmit
          * field. */
-        if (!kod) {
+        if (!kod && !turbo) {
             recordServePath(from, received, req.transmit);
         }
 
-        const int64_t       refStart    = esp_timer_get_time();
-        const TimeReference ref         = m_ref->reference();
+        const int64_t       refStart    = turbo ? 0 : esp_timer_get_time();
+        /* The fast drain loop hands in one reference for the whole pass; the
+         * claim fields barely move between requests. */
+        const TimeReference ref         = preRef != nullptr ? *preRef : m_ref->reference();
         struct timespec     transmitted = {};
         m_ref->now(transmitted);
-        profRef += esp_timer_get_time() - refStart;
+        if (!turbo) {
+            profRef += esp_timer_get_time() - refStart;
+        }
         /* On the sendto() path, move the transmit stamp later by the
          * measured send delay. Not on the raw path, which is much faster than
          * sendto(). */
@@ -1205,7 +1215,7 @@ void NtpServer::serveLoop()
         bool    interleavedMode            = false;
         /* A zero origin, or receive equal to transmit, is a basic request. */
         const bool mayInterleave =
-            !kod && !isZeroStamp(req.origin) &&
+            !kod && !turbo && !isZeroStamp(req.origin) &&
             std::memcmp(req.receive, req.transmit, kStampBytes) != 0;
         if (mayInterleave) {
             m_ilTry.fetch_add(1, std::memory_order_relaxed);
@@ -1231,7 +1241,7 @@ void NtpServer::serveLoop()
          * next request. */
         int64_t       measuredTx                 = 0;
         uint8_t       measuredStamp[kStampBytes] = {};
-        const int64_t replySent                  = esp_timer_get_time();
+        const int64_t replySent                  = turbo ? 0 : esp_timer_get_time();
         int           replyRc                    = -1;
         int64_t       profSend                   = 0;
         if (kRawSend && hardware &&
@@ -1243,7 +1253,7 @@ void NtpServer::serveLoop()
             replyRc = sendto(sock, reply, sizeof(reply), 0,
                              reinterpret_cast<const sockaddr *>(&from), fromLen);
         }
-        const int64_t replyDone = esp_timer_get_time();
+        const int64_t replyDone = turbo ? 0 : esp_timer_get_time();
         const int64_t replyCost = (replyDone - replySent) * 1000;
         profSend                = replyDone - replySent;
         if (replyRc < 0) {
@@ -1275,8 +1285,10 @@ void NtpServer::serveLoop()
                 }
                 profRef += esp_timer_get_time() - refMeasured;
             }
-            pairs.save(from, receiveStamp, haveMeasured ? measuredStamp : liveStamp, nowMs);
-            TxLag::instance().recordReply(replyCost);
+            if (!turbo) {
+                pairs.save(from, receiveStamp, haveMeasured ? measuredStamp : liveStamp, nowMs);
+                TxLag::instance().recordReply(replyCost);
+            }
             ++answered;
             ++winAnswered;
             m_answered.store(answered, std::memory_order_relaxed);
@@ -1291,14 +1303,16 @@ void NtpServer::serveLoop()
                 m_txCorrected.fetch_add(1, std::memory_order_relaxed);
             }
             m_lastServedUs.store(esp_timer_get_time(), std::memory_order_relaxed);
-            recordSource(from);
+            if (!turbo) {
+                recordSource(from);
+            }
             if (!firstSeen) {
                 firstSeen = true;
                 ESP_LOGI(TAG, "first request from %s: stratum %u%s", sourceText(from).c_str(),
                          ref.stratum, ref.locked ? "" : " (not locked)");
             }
         }
-        if (replyRc >= 0) {
+        if (replyRc >= 0 && !turbo) {
             const int64_t total = esp_timer_get_time() - profStart +
                                   static_cast<int64_t>(rxRefUs);
             int64_t build = total - profRef - profSend;
@@ -1330,10 +1344,16 @@ void NtpServer::serveLoop()
 
         /* Drain the fast ring. The receive hook copies only client-mode
          * requests into it and frees the EMAC buffer. */
+        bool        haveBatchRef = false;
+        TimeReference batchRef   = {};
         for (;;) {
             ntp_fastpath::Request fr;
             if (!ntp_fastpath::pop(fr)) {
                 break;
+            }
+            if (!haveBatchRef) {
+                batchRef   = m_ref->reference();
+                haveBatchRef = true;
             }
 
             sockaddr_storage from    = {};
@@ -1382,7 +1402,8 @@ void NtpServer::serveLoop()
 
             const uint32_t nowMs = pdTICKS_TO_MS(xTaskGetTickCount());
             serveClient(fr.packet, static_cast<int>(ntp_fastpath::kRequestBytes), from, fromLen,
-                        peer, peerLen, peerPort, hwRx, hardware, received, nowMs, rxRefUs);
+                        peer, peerLen, peerPort, hwRx, hardware, received, nowMs, rxRefUs,
+                        &batchRef);
             work = true;
             if (!m_running.load(std::memory_order_relaxed)) {
                 break;
@@ -1537,7 +1558,7 @@ void NtpServer::serveLoop()
                 }
             } else {
                 serveClient(packet, len, from, fromLen, peer, peerLen, peerPort, hwRx, hardware,
-                            received, nowMs, rxRefUs);
+                            received, nowMs, rxRefUs, nullptr);
             }
             work = true;
             if (!m_running.load(std::memory_order_relaxed)) {

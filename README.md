@@ -345,6 +345,7 @@ firmware work: it sends what it knows and gets back what the box has.
 | `ptpPriority1` | `128` | priority1 in the Announce, 0..255. |
 | `serveNtp` | `on` | `off` stops the responder within a second, `on` restarts it, no reboot. Serving an unlocked clock is safe: it answers stratum 16 with LI 3. |
 | `ntpFastPath` | `on` | `on` answers client-mode NTP from the EMAC receive hook. `off` sends it through lwIP as before. Mode 6 always stays on lwIP. |
+| `ntpTurbo` | `off` | Load-test mode. `on` answers every well-formed request: no rate limit, no client telemetry, no per-reply profiling. Turn it off for normal service. |
 | `dscp` | `0` | DSCP value for NTP replies, 0..63. Applied to IPv4 and IPv6. |
 | `ipMode` | `dhcp` | `static` programs the three keys below instead of taking a lease. |
 | `ipAddress` | *(empty)* | `a.b.c.d/len`, len 1..30. Programmed only in `static` mode. |
@@ -1084,13 +1085,14 @@ With `timeSource=off`, `sntp` should say `Server not synchronized` while
 ### Overload
 
 With `ntpFastPath=on`, the EMAC receive hook copies client-mode v3/v4
-requests into a 256-entry ring and frees the frame. The responder task
+requests into a 1024-entry ring and frees the frame. The responder task
 builds the raw reply and sends it through the 1588 path. Mode 6, HTTP, ARP
 and all other frames still go to lwIP. IPv6 client requests use the same
 fast path.
 
 The offered rate is the test load. The answered rate is lower when the ring
-or the rate limiter drops requests.
+or the rate limiter drops requests. With `ntpTurbo=on` the limiter and the
+client telemetry step aside, which is what a 10k/s load test needs.
 
 | Offered | Duration | Answered | HTTP polls | Result |
 |---|---:|---:|---|---|
@@ -1108,8 +1110,9 @@ with no dropped samples, and the servo rate stayed near -30.62 ppm. At
 10,000/s for 60 s the client offset p99 was 204 us and the maximum 226 us.
 
 The fast path pins the responder to core 1 with the PPS interrupt. HTTP and
-lwIP stay on core 0. The responder runs at priority 4. With `ntpFastPath=off`
-it uses the socket path at 17.
+lwIP stay on core 0. The responder runs at priority 17, like the EMAC
+receive task's peers on core 0 and `pps_bind` above it. With `ntpFastPath=off`
+it uses the socket path, also at 17.
 
 `netstat` and `/healthz` report the responder's per-reply timings: average
 total, receive-stamp reference, reply build and send time, plus the two

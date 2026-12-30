@@ -18,11 +18,11 @@ constexpr const char *kNvsKey       = "config";
 
 /* Keys POST /config accepts; others are ignored. */
 constexpr const char *kKeys[] = {"hostname",    "tz",          "timeSource", "ntpServer",
-                                 "serveNtp",    "ntpFastPath", "gpsFixedPos", "logHost",
-                                 "logPort",     "ipMode",      "ipAddress",   "ipGateway",
-                                 "ipDns",       "gpsTimeMode", "gpsSurvey",   "antDelayNs",
-                                 "gpsUserDelayNs", "gpsBaud",  "ptpMode",     "ptpDomain",
-                                 "ptpPriority1", "dscp"};
+                                 "serveNtp",    "ntpFastPath", "ntpTurbo",   "gpsFixedPos",
+                                 "logHost",     "logPort",     "ipMode",      "ipAddress",
+                                 "ipGateway",   "ipDns",       "gpsTimeMode", "gpsSurvey",
+                                 "antDelayNs",  "gpsUserDelayNs", "gpsBaud",  "ptpMode",
+                                 "ptpDomain",   "ptpPriority1", "dscp"};
 
 }  // namespace
 
@@ -41,6 +41,7 @@ Settings::Settings(NvsStorageManager &nvs) : SettingsBase(nvs, kNvsKey)
     field("ntpServer", m_ntpServer);
     field("serveNtp", m_serveNtp);
     field("ntpFastPath", m_ntpFastPath);
+    field("ntpTurbo", m_ntpTurbo);
     field("ptpMode", m_ptpMode);
     field("ptpDomain", m_ptpDomain);
     field("ptpPriority1", m_ptpPriority1);
@@ -68,6 +69,8 @@ Settings::Settings(NvsStorageManager &nvs) : SettingsBase(nvs, kNvsKey)
     });
     onChange("serveNtp",
              [this] { m_serveNtpOn.store(m_serveNtp == "on", std::memory_order_relaxed); });
+    onChange("ntpTurbo",
+             [this] { m_ntpTurboOn.store(m_ntpTurbo == "on", std::memory_order_relaxed); });
 }
 
 void Settings::begin()
@@ -79,6 +82,7 @@ void Settings::begin()
     /* onChange only fires on a change, so seed the atomics from stored values. */
     m_timeSourceEnum.store(parseTimeSource(m_timeSource), std::memory_order_relaxed);
     m_serveNtpOn.store(m_serveNtp == "on", std::memory_order_relaxed);
+    m_ntpTurboOn.store(m_ntpTurbo == "on", std::memory_order_relaxed);
     applyTimezone();  // before the first timestamped log line
     log();            // "hostname=... tz=... timeSource=... ntpServer=..."
 }
@@ -86,8 +90,9 @@ void Settings::begin()
 void Settings::resetToDefaultsKeepingCalibration()
 {
     LockGuard lock(m_lock);
-    /* None of these seven has an onChange callback (tz, timeSource and serveNtp
-     * are the only ones), so restoring them cannot fire anything twice. */
+    /* None of these seven has an onChange callback (tz, timeSource, serveNtp
+     * and ntpTurbo are the ones), so restoring them cannot fire anything
+     * twice. */
     const std::string timeMode  = m_gpsTimeMode;
     const std::string fixedPos  = m_gpsFixedPos;
     const std::string survey    = m_gpsSurvey;

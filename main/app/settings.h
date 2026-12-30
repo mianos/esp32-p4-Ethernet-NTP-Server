@@ -116,6 +116,11 @@ public:
         return m_ntpFastPath == "on";
     }
 
+    /* Test mode: answer every well-formed request with no rate limit and no
+     * client telemetry. Kept parsed in an atomic for the responder's
+     * per-reply read. */
+    bool ntpTurbo() const { return m_ntpTurboOn.load(std::memory_order_relaxed); }
+
     /* PTP mode (off, master, slave), domain and priority1. */
     std::string ptpMode() const
     {
@@ -351,6 +356,7 @@ private:
     std::string m_ntpServer;
     std::string m_serveNtp     = "on";
     std::string m_ntpFastPath  = "on";
+    std::string m_ntpTurbo     = "off";
     std::string m_ptpMode      = "off";
     std::string m_ptpDomain    = "0";
     std::string m_ptpPriority1 = "128";
@@ -377,4 +383,7 @@ private:
 
     /* serveNtp() is read from other tasks, so it is kept parsed here. */
     std::atomic<bool> m_serveNtpOn{true};
+
+    /* ntpTurbo() likewise, read per reply by the responder. */
+    std::atomic<bool> m_ntpTurboOn{false};
 };

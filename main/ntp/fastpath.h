@@ -16,7 +16,9 @@
 namespace ntp_fastpath {
 
 constexpr size_t kRequestBytes = 48;
-constexpr size_t kQueueDepth   = 256;
+/* Deep enough to ride out a 10k/s flood while the responder catches up.
+ * 1024 entries at 88 bytes is about 88 KiB of internal SRAM. */
+constexpr size_t kQueueDepth   = 1024;
 
 struct Request {
     uint8_t  packet[kRequestBytes] = {};
