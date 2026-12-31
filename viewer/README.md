@@ -123,10 +123,15 @@ the busiest ones, from the top of the ranking the page sorts by.
 
 `/api/clients` answers with a whole table, or with a delta. A caller sends the
 `seq` it last saw as `since`. The viewer replies with the rows that moved, the
-addresses that left and the display order of the page. A caller with no
+addresses that left and the display order of the page. It also carries the
+rates and flags that move with the clock.
+
+A caller with no
 cursor, one ahead of the mirror, or one behind the change ring gets the whole
 table with `reset` set. A delta that has not moved since the last one is
-answered with a 304 against its `ETag`.
+answered with a 304 against its `ETag`. The rate column drifts with the rolling
+window, so a drifting rate breaks the 304. It then arrives as a list per
+address rather than as the whole table.
 
 The page keeps the rows it has been sent and draws its own page from them.
 A size it has not fetched costs one download, and a click back to a size it

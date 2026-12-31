@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import ipaddress
 import json
 import math
@@ -1535,6 +1536,14 @@ def clients_delta(poller: Poller, since: int, limit: int | None) -> dict[str, An
     page_rows = rows[:limit] if limit is not None and limit > 0 else rows
     changed = [by_ip[address] for address in moved if address in by_ip]
     masked = CLIENT_IPS == "masked"
+    # The rolling rate, the zeroed per-minute counter and the flags all move
+    # with the clock rather than with the board, so a row can change on the
+    # page without the mirror moving. They travel as one compact list per
+    # address, and the caller has the row already for everything else.
+    rates = {row["ip"]: [
+        row["qpm_15m"], row["per_minute"], row["malformed_15m"], row["kod_15m"],
+        row["limited_15m"], row["failed_15m"], row["flags"],
+    ] for row in page_rows}
     return {
         "reset": False,
         "box": BOX_HOST,
@@ -1551,6 +1560,7 @@ def clients_delta(poller: Poller, since: int, limit: int | None) -> dict[str, An
         # state the board reported.
         "removed": [(text(ip) and (_mask_ip(ip) if masked else ip)) for ip in gone],
         "order": [row["ip"] for row in page_rows],
+        "rates": rates,
         "meta": payload,
     }
 
@@ -2458,7 +2468,13 @@ async def clients_reply(request: Request, top: int, since: int | None) -> Respon
     if since is not None:
         delta = await asyncio.to_thread(clients_delta, poller, since, limit)
         if delta is not None:
-            etag = f'"c{delta["epoch"]}-{delta["seq"]}-{since}-{top}"'
+            # The rate and flag columns move with the clock, so the identity of
+            # a delta is the mirror version plus the rates it carries. A quiet
+            # board with a steady rate is a 304. A board whose rate is drifting
+            # is not, and it gets the rates instead of the whole table.
+            rates = json.dumps(delta["rates"], sort_keys=True).encode()
+            digest = hashlib.sha1(rates).hexdigest()[:10]
+            etag = f'"c{delta["epoch"]}-{delta["seq"]}-{since}-{top}-{digest}"'
             if not_modified(request, etag):
                 return Response(status_code=304,
                                 headers={"etag": etag, "cache-control": "no-cache"})

@@ -638,6 +638,20 @@ function applyLive(payload) {
   } else {
     for (const ip of payload.removed || []) LIVE.rows.delete(ip);
     for (const row of payload.rows || []) LIVE.rows.set(row.ip, row);
+    /* The rolling rate, the zeroed per-minute counter and the flags move with
+       the clock rather than with the board, so they arrive as one list per
+       address and are written onto the row the page already holds. */
+    for (const [ip, values] of Object.entries(payload.rates || {})) {
+      const row = LIVE.rows.get(ip);
+      if (!row) continue;
+      row.qpm_15m = values[0];
+      row.per_minute = values[1];
+      row.malformed_15m = values[2];
+      row.kod_15m = values[3];
+      row.limited_15m = values[4];
+      row.failed_15m = values[5];
+      row.flags = values[6] || [];
+    }
     LIVE.order = payload.order || [];
     LIVE.fetched = payload.fetched ?? LIVE.fetched;
   }
