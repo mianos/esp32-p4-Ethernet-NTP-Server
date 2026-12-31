@@ -267,6 +267,35 @@ let timer = null;
  * and wrong -- so the plot can be coloured by either. */
 let colourMode = 'cno';
 
+/* The satellite rows come from /api/sats, not from the snapshot. Geometry
+ * moves over minutes, so they do not need the snapshot's twice-a-second rate. */
+let SATS = [];
+
+/* Both chart windows are logs, so both are held and only the new points are
+ * fetched. SPARK and LONG remember the newest point they have and send it back
+ * as `since`, which re-sends that one point and nothing older. */
+let SPARK = { span: null, boot: null, points: [], newest: null, since: null };
+let LONG = { span: null, boot: null, points: [], newest: null, since: null };
+let satsLoading = false;
+
+/* Fold a fetched page of points into the held window. The cursor is the newest
+ * point held, so the server re-sends that one and nothing older. Points that
+ * have left the window are dropped, which is also what heals a gap. A caller
+ * that was away asks for everything since it last looked. */
+function foldWindow(held, payload, key, span, boot) {
+  if (held.span !== span || held.boot !== boot) {
+    held = { span, boot, points: [], newest: null, since: null };
+  }
+  const floor = payload.since == null ? -Infinity : payload.since;
+  const merged = new Map(held.points.map((p) => [p.t, p]));
+  for (const point of payload[key] || []) merged.set(point.t, point);
+  const points = [...merged.values()].filter((p) => p.t >= floor).sort((a, b) => a.t - b.t);
+  held.points = points;
+  held.newest = points.length ? points[points.length - 1].t : null;
+  held.since = held.newest;
+  return held;
+}
+
 /* The client rows come from /api/clients on their own cursor. The snapshot
  * carries the headline only, so the same table is not sent twice. */
 const CLIENT_TOP = 40;
@@ -386,6 +415,16 @@ function duration(seconds) {
   return `${sec}s`;
 }
 
+async function loadSats() {
+  try {
+    const response = await fetch('/api/sats', { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    SATS = (await response.json()).sats || [];
+  } catch (error) {
+    $('foot').textContent = `satellite table failed: ${error.message || error}`;
+  }
+}
+
 function renderSky(body) {
   const layer = $('sats');
   layer.replaceChildren();
@@ -405,8 +444,11 @@ function renderSky(body) {
   }
   overlay.classList.remove('show');
 
-  for (const sat of body.sats) {
-    if (!sat.has_geometry) continue;
+  for (const sat of SATS) {
+    /* A trimmed row carries no has_geometry flag. A satellite with no real
+     * geometry arrives with no sky position at all, so the null test says the
+     * same thing the flag did. */
+    if (sat.elev == null || sat.azim == null) continue;
     const { x, y } = project(sat.azim, sat.elev);
     const r = 4 + Math.min(7, (sat.cno || 0) / 8);
     const colour = satColour(sat);
@@ -886,7 +928,7 @@ function render(body) {
 
   const tbody = $('sattable');
   tbody.replaceChildren();
-  for (const sat of body.sats) {
+  for (const sat of SATS) {
     const tr = document.createElement('tr');
     if (sat.used) tr.className = 'used';
     const first = document.createElement('td');
@@ -928,7 +970,8 @@ function render(body) {
     }
     tbody.appendChild(tr);
   }
-  $('satcount').textContent = `${body.sats.length} tracked · ${body.signal.cn0_used ?? 0} in use`;
+  $('satcount').textContent = `${body.sat_count ?? SATS.length} tracked`
+    + ` · ${body.signal.cn0_used ?? 0} in use`;
 
   const survey = body.survey;
   $('svinstate').textContent = survey.valid ? 'valid' : survey.running ? 'running' : 'idle';
@@ -1178,10 +1221,15 @@ function buildBoots(payload) {
 async function renderLong() {
   let payload;
   try {
+    const cursor = LONG.since == null ? '' : `&since=${LONG.since}`;
     const response = await fetch(`/api/long?span=${longSpan}`
-      + (longBoot == null ? '' : `&boot=${longBoot}`));
+      + (longBoot == null ? '' : `&boot=${longBoot}`) + cursor);
+    if (!response.ok) return;
     payload = await response.json();
   } catch { return; }
+
+  LONG = foldWindow(LONG, payload, 'series', longSpan, longBoot);
+  const series = LONG.points;
   const label = { 300: '5 min', 3600: '1 h', 21600: '6 h', 86400: '24 h',
     604800: '7 d', 2592000: '30 d' }[longSpan] || `${longSpan} s`;
   const boots = (payload.boots || []).filter((b) => b.boot != null && b.rows > 0);
@@ -1190,15 +1238,15 @@ async function renderLong() {
     ? ` · ${boots.length} boots, deviation split at each` : '';
   $('longnote').textContent = `last ${label}${which}, ${payload.rows ?? 0} samples${split}`;
   buildBoots(payload);
-  longChart($('longoff'), payload.series || [], 'off', 'us', 'offset');
+  longChart($('longoff'), series, 'off', 'us', 'offset');
   /* The offset above is GPS minus CLOCK_REALTIME taken just before a once-per
    * second correction, so it carries a full second of rate error and sits flat
    * at about +31 us on a healthy box. Subtracting the lag the servo reports
    * leaves the clock's own error. Empty until the box has been polled with
    * slew_lag_ns being logged, which is honest: the older rows do not have it. */
-  longChart($('longres'), payload.series || [], 'res', 'us', 'offset less slew lag');
-  longChart($('longrate'), payload.series || [], 'rate', 'ppm', 'servo rate');
-  longChart($('longphase'), payload.series || [], 'phase', 'ns', 'PHC phase');
+  longChart($('longres'), series, 'res', 'us', 'offset less slew lag');
+  longChart($('longrate'), series, 'rate', 'ppm', 'servo rate');
+  longChart($('longphase'), series, 'phase', 'ns', 'PHC phase');
   longAdev($('longadev'), payload.adev || []);
 }
 
@@ -1242,12 +1290,15 @@ function buildSparkSpans() {
 async function renderSparks() {
   let payload;
   try {
-    const response = await fetch(`/api/history?span=${sparkSpan}`);
-    if (response.status === 304) return;
+    const cursor = SPARK.since == null ? '' : `&since=${SPARK.since}`;
+    const response = await fetch(`/api/history?span=${sparkSpan}${cursor}`,
+      { cache: 'no-store' });
+    if (!response.ok) return;
     payload = await response.json();
   } catch { return; }
 
-  const samples = payload.samples || [];
+  SPARK = foldWindow(SPARK, payload, 'samples', sparkSpan, null);
+  const samples = SPARK.points;
   const host = $('sparks');
   host.replaceChildren();
 
@@ -1317,6 +1368,7 @@ for (const mode of ['cno', 'res']) {
 drawFurniture();
 tick();
 loadClients();
+loadSats();
 buildSparkSpans();
 renderSparks();
 buildSpans();
@@ -1324,6 +1376,7 @@ renderLong();
 setInterval(() => { if (live) renderSparks(); }, 5000);
 setInterval(() => { if (live) renderLong(); }, 30000);
 setInterval(() => { if (live) loadClients(); }, 10000);
+setInterval(() => { if (live && !satsLoading) loadSats(); }, 5000);
 </script>
 </body>
 </html>

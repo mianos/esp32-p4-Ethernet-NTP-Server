@@ -191,6 +191,12 @@ LONG_BUCKETS = 600
 SPARK_BUCKETS = 300
 LONG_CACHE_S = 30.0
 LONG_SPANS = (300, 3600, 21600, 86400, 604800)
+# The satellite fields the sky plot and the table draw. clean_sat resolves a
+# few more, and they rode out on every snapshot poll for nothing.
+SAT_FIELDS = ("constellation", "sv", "cno", "elev", "azim", "prres_cm", "used", "healthy")
+# Bad-actor columns the query returns and no view reads. The SQL is meant to be
+# runnable by hand, so the projection happens here rather than in the file.
+BAD_ACTOR_DROP = frozenset({"malformed_pct", "poll_last", "span_h"})
 
 # gnssId as the receiver numbers it. 255 is the receiver's "no slot" value,
 # which shows up on the GLONASS rows here.
@@ -1124,6 +1130,31 @@ def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+def bucket_grid(span: int, buckets: int, now: float | None = None) -> tuple[int, int]:
+    """Where one span's bucket boundaries sit, in absolute seconds.
+
+    They sit on multiples of the width rather than on the moment of the query,
+    so a bucket label means the same seconds to every caller and on every poll.
+    A label measured from the query time drifts by the poll interval, and a
+    cursor comparing labels then matches nothing.
+    """
+    width = max(1, int(span) // max(1, buckets))
+    clock = int(now if now is not None else time.time())
+    return ((clock - int(span)) // width) * width, width
+
+
+def sat_table(poller: "Poller") -> list[dict[str, Any]]:
+    """Every satellite row, cleaned, strongest signal first.
+
+    The full row shape, because the CSV export names fields no view draws. The
+    JSON endpoint projects it down to SAT_FIELDS on the way out.
+    """
+    raw = (poller.doc.get("sats") or {}).get("sats") or []
+    rows = [row for row in (clean_sat(s) for s in raw) if row is not None]
+    rows.sort(key=lambda s: (-(s["cno"] or 0), s["constellation"], s["sv"]))
+    return rows
+
+
 def clean_sat(raw: Any) -> dict[str, Any] | None:
     """One satellite row, with the receiver's sentinels resolved.
 
@@ -1993,10 +2024,7 @@ def build(poller: Poller) -> dict[str, Any]:
     health = poller.doc["health"]
     info = poller.doc["info"]
     sats_doc = poller.doc["sats"]
-
-    raw_sats = sats_doc.get("sats")
-    sats = [row for row in (clean_sat(s) for s in raw_sats or []) if row is not None]
-    sats.sort(key=lambda s: (-(s["cno"] or 0), s["constellation"], s["sv"]))
+    sats = sat_table(poller)
 
     healthy = poller.error is None
     recent = poller.recent_activity()
@@ -2297,7 +2325,7 @@ def build(poller: Poller) -> dict[str, Any]:
             "limit_mm": limit_mm,
             "variance_mm2": num(info.get("svin_var_mm2")),
         },
-        "sats": sats,
+        "sat_count": len(sats),
         "geometry_ready": any(sat["has_geometry"] for sat in sats),
         "residual_ready": any(sat["prres_cm"] is not None for sat in sats),
         "constellations": by_constellation,
@@ -2436,7 +2464,7 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
     history than the log keeps.
     """
     span = max(1, min(int(span), RETENTION_D * 86400))
-    since = int(time.time() - span)
+    since, width = bucket_grid(span, LONG_BUCKETS)
     db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     # Over the whole span, not the filter: this is what the boot picker lists.
     boots = [
@@ -2451,9 +2479,9 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
     # row shape and leaves the chart empty rather than raising.
     columns = {row[1] for row in db.execute("PRAGMA table_info(samples)")}
     select = [name if name in columns else "NULL"
-              for name in ("phc_phase_ns", "tie_rms_ns", "slew_lag_ns")]
-    sql = ("SELECT epoch, boot, offset_ns, rate_ppm, dispersion_ns,"
-           f" {select[0]}, {select[1]}, {select[2]} FROM samples"
+              for name in ("phc_phase_ns", "slew_lag_ns")]
+    sql = ("SELECT epoch, boot, offset_ns, rate_ppm,"
+           f" {select[0]}, {select[1]} FROM samples"
            " WHERE kind = 0 AND epoch >= ?")
     args: list[Any] = [since]
     if boot is not None:
@@ -2462,11 +2490,10 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
     # Stream the cursor: at retention scale this is most of the log, and the
     # buckets only need each row once.
     query = db.execute(sql + " ORDER BY epoch", args)
-    width = max(1, span // LONG_BUCKETS)
     buckets: dict[int, list[tuple[Any, ...]]] = {}
     kept: list[tuple[Any, ...]] = []
     row_count = 0
-    for epoch, row_boot, offset, rate, disp, phase, tie, lag in query:
+    for epoch, row_boot, offset, rate, phase, lag in query:
         row_count += 1
         if rate is not None:
             kept.append((epoch, row_boot, rate))
@@ -2474,8 +2501,8 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
         # the bound has to hold where the average is taken, not only where the
         # row was written.
         buckets.setdefault((epoch - since) // width, []).append(
-            (epoch, offset / 1000.0, rate, disp,
-             plausible_ns(phase), plausible_ns(tie),
+            (epoch, offset / 1000.0, rate,
+             plausible_ns(phase),
              # Microseconds, like the offset it is subtracted from: the column
              # is nanoseconds and the chart is not.
              None if plausible_ns(lag) is None else plausible_ns(lag) / 1000.0))
@@ -2484,7 +2511,7 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
     for key in sorted(buckets):
         group = buckets[key]
         point: dict[str, Any] = {"t": since + (key + 0.5) * width}
-        for name, index in (("off", 1), ("rate", 2), ("phase", 4), ("tie", 5), ("lag", 6)):
+        for name, index in (("off", 1), ("rate", 2), ("phase", 3)):
             values = [g[index] for g in group if g[index] is not None]
             if values:
                 point[name] = round(sum(values) / len(values), 3)
@@ -2494,14 +2521,11 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
         # once-per-second correction, so it carries a full second of rate error
         # and reads as a flat +31 us on a healthy box. The lag is that figure,
         # measured. Subtracting it leaves the clock's own error, which is what a
-        # reader of this chart wants and what the lock gate already allows for.
-        if point.get("off") is not None and point.get("lag") is not None:
-            point["res"] = round(point["off"] - point["lag"], 3)
-        # The bound over the bucket, as the worst it reached: this is a ceiling,
-        # so the mean would understate what the seconds in it were promised.
-        bounds = [g[3] for g in group if g[3] is not None]
-        if bounds:
-            point["disp"] = max(bounds)
+        # reader of this chart wants. Only the difference travels, because the
+        # lag on its own is drawn nowhere.
+        lags = [g[4] for g in group if g[4] is not None]
+        if point.get("off") is not None and lags:
+            point["res"] = round(point["off"] - sum(lags) / len(lags), 3)
         series.append(point)
 
     # One tau per octave, out to an eighth of the span: past that there are too
@@ -2525,8 +2549,8 @@ def build_long(span: int, boot: int | None = None) -> dict[str, Any]:
             m *= 2
 
     db.close()
-    return {"span": span, "boot": boot, "series": series, "adev": deviation,
-            "rows": row_count, "boots": boots, "runs": len(parts)}
+    return {"span": span, "boot": boot, "since": since, "series": series,
+            "adev": deviation, "rows": row_count, "boots": boots, "runs": len(parts)}
 
 
 async def clients_reply(request: Request, top: int, since: int | None) -> Response:
@@ -2709,13 +2733,21 @@ async def bad_actors(span: int = 86400, limit: int = 200) -> JSONResponse:
             db.close()
         if limit > 0:
             rows = rows[:limit]
-        return {"available": True, "span_s": window_s, "count": len(rows), "clients": rows}
+        clients = [{k: v for k, v in row.items() if k not in BAD_ACTOR_DROP} for row in rows]
+        return {"available": True, "span_s": window_s, "count": len(clients), "clients": clients}
 
     return JSONResponse(await asyncio.to_thread(run), headers={"cache-control": "no-store"})
 
 
 @app.get("/api/long")
-async def long_window(span: int = 3600, boot: int | None = None) -> JSONResponse:
+async def long_window(span: int = 3600, boot: int | None = None,
+                      since: float | None = None) -> JSONResponse:
+    """The long window, or the part of it a cursor has not seen.
+
+    `since` is the newest point the caller holds. The point at that second is
+    sent again, because its mean may have moved. The cache still holds the whole
+    window, so a cursor is a filter on the way out and not a second query.
+    """
     # The floor is the shortest span the page offers, and LONG_SPANS holds it.
     span = max(min(LONG_SPANS), min(span, RETENTION_D * 86400))
     # A boot is part of the key: the same span over one clock and over several
@@ -2723,14 +2755,18 @@ async def long_window(span: int = 3600, boot: int | None = None) -> JSONResponse
     key = (span, boot)
     cached = LONG_CACHE.get(key)
     now = time.time()
-    if cached is not None and now - cached[0] < LONG_CACHE_S:
-        return JSONResponse(cached[1], headers={"cache-control": "max-age=10"})
-    payload = await asyncio.to_thread(build_long, span, boot)
-    LONG_CACHE[key] = (now, payload)
-    return JSONResponse(payload, headers={"cache-control": "max-age=10"})
+    if cached is None or now - cached[0] >= LONG_CACHE_S:
+        payload = await asyncio.to_thread(build_long, span, boot)
+        LONG_CACHE[key] = (now, payload)
+    else:
+        payload = cached[1]
+    if since is not None:
+        payload = dict(payload,
+                       series=[p for p in payload["series"] if p["t"] >= since])
+    return JSONResponse(payload, headers={"cache-control": "no-store"})
 
 
-def build_history(span: int) -> list[dict[str, Any]]:
+def build_history(span: int) -> dict[str, Any]:
     """Sparkline series over the span, averaged into at most SPARK_BUCKETS.
 
     Means rather than the min-max bands the big charts use: these strips are a
@@ -2739,8 +2775,12 @@ def build_history(span: int) -> list[dict[str, Any]]:
     Two sources, because they are two kinds of thing: the receiver statistics
     are our own observation at poll time, the offset and rate are the box's
     epochs. Both land in the same buckets so the strips line up.
+
+    `since` is the floor of the window. A caller holding a copy compares the
+    newest point it has against it, and the route answers with the points from
+    there, so a poll carries the new seconds rather than the whole strip.
     """
-    since = int(time.time() - span)
+    since, width = bucket_grid(span, SPARK_BUCKETS)
     db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
     observed = db.execute(
         "SELECT CAST(t AS INTEGER), noise_dbm, agc, cn0_mean FROM rx WHERE t >= ?", (since,)
@@ -2750,9 +2790,8 @@ def build_history(span: int) -> list[dict[str, Any]]:
     ).fetchall()
     db.close()
     if not observed and not measured:
-        return []
+        return {"since": since, "samples": []}
 
-    width = max(1, span // SPARK_BUCKETS)
     buckets: dict[int, dict[str, list[float]]] = {}
     for t, noise, agc, cn0 in observed:
         b = buckets.setdefault((t - since) // width, {})
@@ -2773,14 +2812,22 @@ def build_history(span: int) -> list[dict[str, Any]]:
         for name, values in buckets[key].items():
             point[name] = round(sum(values) / len(values), 1)
         out.append(point)
-    return out
+    return {"since": since, "samples": out}
 
 
 @app.get("/api/history")
-async def history(span: int = 300) -> JSONResponse:
+async def history(span: int = 300, since: float | None = None) -> JSONResponse:
+    """The sparkline window, or the part of it a cursor has not seen.
+
+    `since` is the newest point the caller holds. The point at that exact
+    second is sent again, because it was the last one and its mean may have
+    moved. Anything older stays with the caller.
+    """
     span = max(120, min(span, RETENTION_D * 86400))
-    samples = await asyncio.to_thread(build_history, span)
-    return JSONResponse({"box": BOX_HOST, "span": span, "samples": samples},
+    payload = await asyncio.to_thread(build_history, span)
+    if since is not None:
+        payload = dict(payload, samples=[p for p in payload["samples"] if p["t"] >= since])
+    return JSONResponse({"box": BOX_HOST, "span": span, **payload},
                         headers={"cache-control": "no-store"})
 
 
@@ -2799,9 +2846,23 @@ async def healthz() -> JSONResponse:
     return JSONResponse(body, status_code=200 if body["ok"] else 503)
 
 
+@app.get("/api/sats")
+async def sats_view() -> JSONResponse:
+    """The satellite rows on their own, and only the fields the page draws.
+
+    They rode in the snapshot, which is polled twice a second, while the sky
+    plot and the table move over minutes. The snapshot lost its largest block
+    and the table costs a fraction of what it did.
+    """
+    rows = sat_table(poller) if poller.doc else []
+    return JSONResponse({"count": len(rows), "sats": [{k: row[k] for k in SAT_FIELDS}
+                                                     for row in rows]},
+                        headers={"cache-control": "no-store"})
+
+
 @app.get("/api/sats.csv")
 async def sats_csv() -> JSONResponse:
-    rows = build(poller).get("sats", []) if poller.doc else []
+    rows = sat_table(poller) if poller.doc else []
     lines = ["gnss,sv,cno,elev,azim,used,healthy,ephemeris"]
     for sat in rows:
         lines.append(

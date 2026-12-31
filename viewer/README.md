@@ -125,6 +125,16 @@ The sky view reads `/api/snapshot`. It carries the client headline only, not
 the rows. Those come from `/api/clients` on the same cursor. Embedding the rows
 in the snapshot made it 68 percent larger.
 
+The satellite rows live at `/api/sats`, and not in the snapshot. They rode in
+it at the two second poll rate, and they were its largest block. The sky plot
+and the table below it move over minutes, so they read a slower endpoint. The
+rows carry the eight fields the page draws.
+
+Both chart windows answer a `since` cursor as well. `/api/history` and
+`/api/long` return the points from the newest one the caller holds. The point
+at that second comes back again, because its mean may still be moving. A range
+button starts a new window, so the page drops what it held.
+
 `/api/clients` answers with a whole table, or with a delta. A caller sends the
 `seq` it last saw as `since`. The viewer replies with the rows that moved, the
 addresses that left and the display order of the page. It also carries the
@@ -209,6 +219,9 @@ runs the same file, so the endpoint and the command line cannot drift apart:
 
     sqlite3 samples.db < viewer/bad_actors.sql
     curl 'http://127.0.0.1:8765/api/bad-actors?span=604800'
+
+The endpoint drops three columns the query returns and no view reads. The JSON
+is therefore smaller than the command line output.
 
 The `/clients` page carries a Bad actors panel over the same endpoint. It has
 its own 24 h / 7 d / 30 d buttons and refreshes every 60 s. A query over
@@ -343,7 +356,9 @@ into the bins that life covers.
 
 The Long term panel reads `/api/long?span=N`. A span runs from 5 minutes to
 `RETENTION_D` days, and the buttons reach 30 days. The deviation comes from the raw
-rows, not from the buckets the chart draws.
+rows, not from the buckets the chart draws. The series carries the offset, the
+rate and the PHC phase, each with its bucket minimum and maximum. `res` is the
+offset less the slew lag, and the lag on its own is not sent.
 
 Every row in `samples` carries the board's boot counter. The deviation
 breaks its runs at each boot change, so no window spans two clocks. A reboot
