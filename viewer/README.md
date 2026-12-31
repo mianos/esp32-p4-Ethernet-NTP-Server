@@ -125,10 +125,16 @@ The sky view reads `/api/snapshot`. It carries the client headline only, not
 the rows. Those come from `/api/clients` on the same cursor. Embedding the rows
 in the snapshot made it 68 percent larger.
 
-The satellite rows live at `/api/sats`, and not in the snapshot. They rode in
-it at the two second poll rate, and they were its largest block. The sky plot
-and the table below it move over minutes, so they read a slower endpoint. The
-rows carry the eight fields the page draws.
+The snapshot answers a `since` cursor. A caller sends the `polled_at` it holds
+and gets the paths that moved since then. The paths are dotted, so the caller
+splits one string rather than walking a tree. The viewer keeps `SNAPSHOT_KEEP`
+snapshots to diff against. A stamp outside that ring comes back whole.
+
+The satellite rows are in the snapshot, trimmed to the eight fields the page
+draws. They travel as rows keyed on the constellation and the SV. Every
+constellation numbers from one, so the SV alone would pair rows across systems.
+Elevation and azimuth hold still for minutes. A row that moved usually carries
+a pseudorange residual and nothing else.
 
 Both chart windows answer a `since` cursor as well. `/api/history` and
 `/api/long` return the points from the newest one the caller holds. The point

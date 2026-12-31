@@ -194,6 +194,11 @@ LONG_SPANS = (300, 3600, 21600, 86400, 604800)
 # The satellite fields the sky plot and the table draw. clean_sat resolves a
 # few more, and they rode out on every snapshot poll for nothing.
 SAT_FIELDS = ("constellation", "sv", "cno", "elev", "azim", "prres_cm", "used", "healthy")
+# How many snapshots the viewer keeps, each held against the poll stamp it was
+# built from. That ring is what lets a caller be answered with the leaves that
+# moved since the stamp it names. At the poll rate it is a few minutes of grace
+# for a tab the browser has throttled.
+SNAPSHOT_KEEP = 120
 # Bad-actor columns the query returns and no view reads. The SQL is meant to be
 # runnable by hand, so the projection happens here rather than in the file.
 BAD_ACTOR_DROP = frozenset({"malformed_pct", "poll_last", "span_h"})
@@ -683,6 +688,8 @@ class Poller:
     body: bytes = b'{}'
     etag: str = '"0"'
     built: int = 0
+    versions: deque[tuple[float, dict[str, Any]]] = field(
+        default_factory=lambda: deque(maxlen=SNAPSHOT_KEEP))
     failures: int = 0
     consecutive_failures: int = 0
     task: asyncio.Task[None] | None = None
@@ -1026,10 +1033,31 @@ class Poller:
         payload = build(self)
         self.body = json.dumps(payload, separators=(",", ":")).encode()
         self.built += 1
+        self.versions.append((payload.get("polled_at") or 0.0, payload))
         # The poll identity, not a hash of the bytes: two polls with identical
         # content (a quiet box) still represent different observations, and a
         # client should get its age updated.
         self.etag = f'"{payload.get("polled_at") or 0}-{self.built}"'
+
+    def snapshot_since(self, since: float) -> dict[str, Any] | None:
+        """The leaves that moved since one snapshot, or None.
+
+        The stamp has to match a snapshot the viewer still holds exactly. A
+        caller that fell off the end of the ring, or one that names a stamp
+        between two polls, gets None and is answered with the whole payload.
+        """
+        held = list(self.versions)
+        if not held:
+            return None
+        chosen = next((payload for stamp, payload in reversed(held) if stamp == since), None)
+        if chosen is None:
+            return None
+        current = held[-1][1]
+        changed = snapshot_delta(chosen, current)
+        if changed is None:
+            return None
+        return {"reset": False, "since": since, "polled_at": current.get("polled_at"),
+                "changed": changed}
 
     def recent_activity(self) -> dict[str, Any]:
         """How much the cumulative fault counters have moved lately.
@@ -1141,6 +1169,74 @@ def bucket_grid(span: int, buckets: int, now: float | None = None) -> tuple[int,
     width = max(1, int(span) // max(1, buckets))
     clock = int(now if now is not None else time.time())
     return ((clock - int(span)) // width) * width, width
+
+
+def sat_key(row: dict[str, Any]) -> tuple[str, Any]:
+    """What makes one satellite row the same satellite as another.
+
+    The SV alone is not enough. GPS, GLONASS, Galileo and QZSS all number from
+    one, so keying on it pairs a GLONASS row with a GPS row and every satellite
+    looks like it moved.
+    """
+    return (row["constellation"], row["sv"])
+
+
+def sat_rows_delta(old: list[dict[str, Any]], new: list[dict[str, Any]]) -> tuple[list, list]:
+    """Satellite rows that moved, and satellites that left, keyed on both.
+
+    A row that moved travels as only the fields that moved. Elevation and
+    azimuth hold still for minutes, so the usual row carries a pseudorange
+    residual and nothing else. A satellite that appears travels whole, because
+    the caller has never seen it, and so does one that leaves.
+    """
+    keys_new = {sat_key(row) for row in new}
+    held = {sat_key(row): row for row in old}
+    moved = []
+    for row in new:
+        before = held.get(sat_key(row))
+        if before is None:
+            moved.append(row)
+            continue
+        diff = {key: value for key, value in row.items() if before.get(key) != value}
+        if diff:
+            moved.append(dict(diff, constellation=row["constellation"], sv=row["sv"]))
+    gone = [row for row in old if sat_key(row) not in keys_new]
+    return moved, gone
+
+
+def snapshot_delta(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any] | None:
+    """The leaves that moved between two snapshots, or None if they differ in shape.
+
+    Paths are dotted, so the caller splits one string rather than walking a
+    tree it does not hold. The satellite rows are the one list in the payload,
+    so they travel as rows keyed on the satellite instead of as a path.
+    """
+    changed: dict[str, Any] = {}
+
+    def walk(prefix: str, left: Any, right: Any) -> bool:
+        if isinstance(left, dict) and isinstance(right, dict):
+            if set(left) != set(right):
+                return False
+            for key in left:
+                if not walk(prefix + key + ".", left[key], right[key]):
+                    return False
+            return True
+        if left != right:
+            changed[prefix[:-1]] = right
+        return True
+
+    rows_old = old.get("sats")
+    rows_new = new.get("sats")
+    if rows_old is None or rows_new is None:
+        return None
+    scalars_old = {k: v for k, v in old.items() if k != "sats"}
+    scalars_new = {k: v for k, v in new.items() if k != "sats"}
+    if not walk("", scalars_old, scalars_new):
+        return None
+    moved, gone = sat_rows_delta(rows_old, rows_new)
+    if moved or gone:
+        changed["sats"] = {"rows": moved, "removed": gone}
+    return changed
 
 
 def sat_table(poller: "Poller") -> list[dict[str, Any]]:
@@ -2325,7 +2421,7 @@ def build(poller: Poller) -> dict[str, Any]:
             "limit_mm": limit_mm,
             "variance_mm2": num(info.get("svin_var_mm2")),
         },
-        "sat_count": len(sats),
+        "sats": [{key: sat[key] for key in SAT_FIELDS} for sat in sats],
         "geometry_ready": any(sat["has_geometry"] for sat in sats),
         "residual_ready": any(sat["prres_cm"] is not None for sat in sats),
         "constellations": by_constellation,
@@ -2438,14 +2534,28 @@ async def clients_page(request: Request) -> Response:
 
 
 @app.get("/api/snapshot")
-async def snapshot(request: Request) -> Response:
-    """The cached snapshot, serialised once per poll and served to every client.
+async def snapshot(request: Request, since: float | None = None) -> Response:
+    """The cached snapshot, whole or as the leaves that moved.
 
-    The etag carries the poll identity, so it moves on every poll. A client
-    polling at the poll rate always gets the body. A 304 only happens between
-    two clients that poll inside one poll cycle. Cache-Control is no-cache,
-    never no-store, or a client could not revalidate at all.
+    A caller sends the `polled_at` it holds and is answered with the paths that
+    moved since then. The viewer keeps SNAPSHOT_KEEP snapshots to diff against,
+    so the answer is a few percent of the payload on a quiet box.
+
+    Without a cursor, or with one the ring no longer holds, the whole payload
+    comes back. That is the reset, and the caller throws its copy away.
+
+    The etag carries the poll identity, so a whole-payload client polling at the
+    poll rate always gets the body. Cache-Control is no-cache, never no-store,
+    or a client could not revalidate at all.
     """
+    if since is not None:
+        delta = poller.snapshot_since(since)
+        if delta is not None:
+            etag = f'"d{delta["polled_at"]}-{delta["since"]}"'
+            if not_modified(request, etag):
+                return Response(status_code=304,
+                                headers={"etag": etag, "cache-control": "no-cache"})
+            return JSONResponse(delta, headers={"etag": etag, "cache-control": "no-cache"})
     if not_modified(request, poller.etag):
         return Response(status_code=304, headers={"etag": poller.etag, "cache-control": "no-cache"})
     return Response(poller.body, media_type="application/json",
@@ -2844,20 +2954,6 @@ async def healthz() -> JSONResponse:
         "failures": poller.failures,
     }
     return JSONResponse(body, status_code=200 if body["ok"] else 503)
-
-
-@app.get("/api/sats")
-async def sats_view() -> JSONResponse:
-    """The satellite rows on their own, and only the fields the page draws.
-
-    They rode in the snapshot, which is polled twice a second, while the sky
-    plot and the table move over minutes. The snapshot lost its largest block
-    and the table costs a fraction of what it did.
-    """
-    rows = sat_table(poller) if poller.doc else []
-    return JSONResponse({"count": len(rows), "sats": [{k: row[k] for k in SAT_FIELDS}
-                                                     for row in rows]},
-                        headers={"cache-control": "no-store"})
 
 
 @app.get("/api/sats.csv")

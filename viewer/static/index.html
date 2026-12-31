@@ -267,16 +267,16 @@ let timer = null;
  * and wrong -- so the plot can be coloured by either. */
 let colourMode = 'cno';
 
-/* The satellite rows come from /api/sats, not from the snapshot. Geometry
- * moves over minutes, so they do not need the snapshot's twice-a-second rate. */
-let SATS = [];
+/* The held snapshot. A poll answers with the paths that moved since the stamp
+ * we hold, so the copy here is merged rather than replaced. */
+let SNAP = null;
+let snapStamp = null;
 
 /* Both chart windows are logs, so both are held and only the new points are
  * fetched. SPARK and LONG remember the newest point they have and send it back
  * as `since`, which re-sends that one point and nothing older. */
 let SPARK = { span: null, boot: null, points: [], newest: null, since: null };
 let LONG = { span: null, boot: null, points: [], newest: null, since: null };
-let satsLoading = false;
 
 /* Fold a fetched page of points into the held window. The cursor is the newest
  * point held, so the server re-sends that one and nothing older. Points that
@@ -415,14 +415,58 @@ function duration(seconds) {
   return `${sec}s`;
 }
 
-async function loadSats() {
-  try {
-    const response = await fetch('/api/sats', { cache: 'no-store' });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    SATS = (await response.json()).sats || [];
-  } catch (error) {
-    $('foot').textContent = `satellite table failed: ${error.message || error}`;
+/* Put one changed value where its dotted path points. A path that no longer
+ * exists in the held copy means the shapes have drifted, so the caller resets. */
+function setPath(target, path, value) {
+  const parts = path.split('.');
+  let node = target;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    if (node[parts[i]] == null || typeof node[parts[i]] !== 'object') return false;
+    node = node[parts[i]];
   }
+  node[parts[parts.length - 1]] = value;
+  return true;
+}
+
+/* The SV alone collides: every constellation numbers from one. */
+function satKey(row) {
+  return `${row.constellation}/${row.sv}`;
+}
+
+/* The same order the server sorts in, strongest signal first. The constellation
+ * compares by code point, not by locale, because GLONASS and Galileo differ in
+ * case and a locale would put Galileo first. */
+function satOrder(rows) {
+  return rows.sort((a, b) => ((b.cno || 0) - (a.cno || 0))
+    || (a.constellation < b.constellation ? -1 : a.constellation > b.constellation ? 1 : 0)
+    || a.sv - b.sv);
+}
+
+/* Fold one snapshot answer into the held copy. A whole payload replaces it, a
+ * delta moves only what moved. The satellite rows are keyed on the SV, the
+ * same shape the client table uses. */
+function applySnapshot(payload) {
+  const behind = payload.polled_at != null && snapStamp != null
+    && payload.polled_at < snapStamp;
+  if (payload.reset !== false || SNAP == null || behind || !SNAP.sats) {
+    SNAP = payload;
+  } else {
+    for (const [path, value] of Object.entries(payload.changed || {})) {
+      if (path === 'sats') continue;
+      if (!setPath(SNAP, path, value)) SNAP = payload;
+    }
+    const moved = (payload.changed || {}).sats;
+    if (moved && SNAP.sats) {
+      const held = new Map(SNAP.sats.map((row) => [satKey(row), row]));
+      for (const row of moved.removed || []) held.delete(satKey(row));
+      for (const row of moved.rows || []) {
+        held.set(satKey(row), Object.assign(held.get(satKey(row)) || {}, row));
+      }
+      SNAP.sats = satOrder([...held.values()]);
+    }
+  }
+  snapStamp = SNAP.polled_at;
+  return SNAP;
 }
 
 function renderSky(body) {
@@ -444,7 +488,7 @@ function renderSky(body) {
   }
   overlay.classList.remove('show');
 
-  for (const sat of SATS) {
+  for (const sat of body.sats || []) {
     /* A trimmed row carries no has_geometry flag. A satellite with no real
      * geometry arrives with no sky position at all, so the null test says the
      * same thing the flag did. */
@@ -928,7 +972,7 @@ function render(body) {
 
   const tbody = $('sattable');
   tbody.replaceChildren();
-  for (const sat of SATS) {
+  for (const sat of body.sats || []) {
     const tr = document.createElement('tr');
     if (sat.used) tr.className = 'used';
     const first = document.createElement('td');
@@ -970,7 +1014,7 @@ function render(body) {
     }
     tbody.appendChild(tr);
   }
-  $('satcount').textContent = `${body.sat_count ?? SATS.length} tracked`
+  $('satcount').textContent = `${(body.sats || []).length} tracked`
     + ` · ${body.signal.cn0_used ?? 0} in use`;
 
   const survey = body.survey;
@@ -1334,14 +1378,14 @@ async function renderSparks() {
 async function tick() {
   if (live) {
     try {
-      /* 304 means unchanged: keep what is on screen and skip the re-render. The
-       * browser revalidates against the ETag, so several tabs cost the server a
-       * comparison rather than a serialisation each. No early return -- the
+      /* The cursor is the stamp of the copy we hold, so a poll carries the
+       * paths that moved rather than the whole payload. A stamp the viewer no
+       * longer holds comes back whole and replaces ours. No early return: the
        * timer below still has to be re-armed. */
-      const response = await fetch('/api/snapshot');
-      if (response.status !== 304) {
-        render(await response.json());
-      }
+      const cursor = snapStamp == null ? '' : `&since=${snapStamp}`;
+      const response = await fetch(`/api/snapshot${cursor}`, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      render(applySnapshot(await response.json()));
     } catch (error) {
       $('foot').textContent = `viewer error: ${error}`;
     }
@@ -1368,7 +1412,6 @@ for (const mode of ['cno', 'res']) {
 drawFurniture();
 tick();
 loadClients();
-loadSats();
 buildSparkSpans();
 renderSparks();
 buildSpans();
@@ -1376,7 +1419,6 @@ renderLong();
 setInterval(() => { if (live) renderSparks(); }, 5000);
 setInterval(() => { if (live) renderLong(); }, 30000);
 setInterval(() => { if (live) loadClients(); }, 10000);
-setInterval(() => { if (live && !satsLoading) loadSats(); }, 5000);
 </script>
 </body>
 </html>
