@@ -170,7 +170,14 @@ summary row to `client_samples` and compares each live source with
 `client_state`. Only the increase is added to the current 5-minute
 `client_usage` bin. A new source's counts are spread across the bins its
 first and last seen uptime cover. That keeps a short burst in the history
-and stops a long-lived source becoming a fake burst. The same bins supply
+and stops a long-lived source becoming a fake burst.
+
+A sample that arrives much later than the last one carries a delta covering
+the whole gap. That delta is spread across the bins the gap covers rather than
+charged to the one bin it lands in. Past `CLIENT_GAP_DROP_S` the traffic
+cannot be placed at all, so it is not written.
+
+The same bins supply
 the recent malformed count used to separate active malformed traffic from a
 lifetime count.
 
@@ -394,6 +401,7 @@ poll dims a label instead of blanking the page.
 | `CLIENT_LIVE_TOP` | `200` | live rows the `/clients` page asks for by default |
 | `CLIENT_EVENT_RING` | `64` | pages of board changes kept for delta updates, at 64 events a page |
 | `CLIENT_RECORD_S` | `30` | seconds between client history samples |
+| `CLIENT_GAP_DROP_S` | `21600` | a sampling gap longer than this is not written, because it cannot be placed |
 | `CLIENT_RETENTION_D` | `30` | days of client summary and usage history |
 | `CLIENT_QPM_WINDOW_S` | `900` | rolling window for rate and recent malformed, aligned to 5-minute bins (15–20 min) |
 | `CLIENT_IDLE_S` | `300` | seconds unseen before a hot-table row is faded and sorted as idle |

@@ -121,6 +121,14 @@ CLIENT_EVENT_RING = int(os.environ.get("CLIENT_EVENT_RING", "64"))
 # CLIENT_RECORD_S, with per-client rows kept in 5-minute bins. Full addresses
 # stay in the board's RAM only; the viewer's history is its own copy.
 CLIENT_RECORD_S = float(os.environ.get("CLIENT_RECORD_S", "30"))
+# A sample this many CLIENT_RECORD_S after the last one is a gap, not a step.
+# The delta it carries covers the whole gap. Charge that delta to the bin the
+# sample lands in and a restart makes every quiet source look like it burst.
+# So spread it over the bins the gap spans. Past the drop bound the traffic
+# cannot be placed, so it is not written, because a wrong bin is worse than a
+# missing one.
+CLIENT_GAP_SPREAD = 4
+CLIENT_GAP_DROP_S = float(os.environ.get("CLIENT_GAP_DROP_S", "21600"))
 CLIENT_RETENTION_D = int(os.environ.get("CLIENT_RETENTION_D", "30"))
 # A full hot-table snapshot is large, so the persisted mirror is refreshed at
 # most this often; the in-memory mirror is replaced on every poll.
@@ -514,11 +522,21 @@ class Recorder:
                     wall_first = wall_last = now
                 prev = self.db.execute(
                     "SELECT epoch, queries, answered, kod, limited, malformed, failed, control,"
-                    " v3, v4 FROM client_state WHERE ip = ?", (ip,)
+                    " v3, v4, last_t FROM client_state WHERE ip = ?", (ip,)
                 ).fetchone()
                 if prev is not None and prev[0] == epoch and counts[0] >= prev[1]:
                     delta = tuple(max(0, count - old) for count, old in zip(counts, prev[1:]))
-                    writes = [(bin_t, delta, now, now)] if any(delta) else []
+                    last_t = num(prev[10])
+                    gap_s = 0.0 if last_t is None else max(0.0, now - last_t)
+                    if gap_s > CLIENT_GAP_DROP_S:
+                        # The traffic happened somewhere in a stretch this long
+                        # and there is no honest bin to put it in. Writing it
+                        # into one bin would call a quiet source a burster.
+                        writes = []
+                    elif gap_s > CLIENT_RECORD_S * CLIENT_GAP_SPREAD:
+                        writes = _gap_rows(delta, now - gap_s, now)
+                    else:
+                        writes = [(bin_t, delta, now, now)] if any(delta) else []
                 else:
                     # First sight, a new board epoch or an entry that was
                     # evicted and returned. The counts cover the entry's whole
@@ -1565,6 +1583,23 @@ def clients_delta(poller: Poller, since: int, limit: int | None) -> dict[str, An
     }
 
 
+def _spread_bins(counts: tuple[int, ...], bins: list[int], wall_first: float,
+                 span: float, bin_s: int = CLIENT_USAGE_BIN_S
+                 ) -> list[tuple[int, tuple[int, ...], float, float]]:
+    """Cut a set of counts across the named bins, in proportion to the time
+    each bin covers. A bin that gets nothing is not written."""
+    rows: list[tuple[int, tuple[int, ...], float, float]] = []
+    for b in bins:
+        lo = max(0.0, b - wall_first)
+        hi = min(span, b + bin_s - wall_first)
+        if hi <= lo:
+            continue
+        delta = tuple(int(c * hi / span) - int(c * lo / span) for c in counts)
+        if any(delta):
+            rows.append((b, delta, wall_first + lo, wall_first + hi))
+    return rows
+
+
 def _first_sight_rows(
     counts: tuple[int, ...], wall_first: float, wall_last: float, now: float
 ) -> list[tuple[int, tuple[int, ...], float, float]]:
@@ -1591,18 +1626,28 @@ def _first_sight_rows(
             bins = [b for b in bins if b >= window_start]
         else:
             bins = bins[-CLIENT_FIRST_SPREAD_BINS:]
-    rows: list[tuple[int, tuple[int, ...], float, float]] = []
-    for b in bins:
-        lo = max(0.0, b - wall_first)
-        hi = min(span, b + bin_s - wall_first)
-        if hi <= lo:
-            continue
-        delta = tuple(int(c * hi / span) - int(c * lo / span) for c in counts)
-        if any(delta):
-            rows.append((b, delta, wall_first + lo, wall_first + hi))
+    rows = _spread_bins(counts, bins, wall_first, span)
     if not rows and not capped:
         rows.append((last_bin, tuple(counts), wall_first, wall_last))
     return rows
+
+
+def _gap_rows(counts: tuple[int, ...], gap_first: float,
+              gap_last: float) -> list[tuple[int, tuple[int, ...], float, float]]:
+    """Place a delta over the bins the gap it covers spans, with no cap.
+
+    The counts really did arrive across the gap, so they go across the gap.
+    The cap in the first-sight path does not apply here: it exists to stop an
+    old entry writing a long history, and a gap is a known stretch of time
+    rather than a lifetime.
+    """
+    bin_s = CLIENT_USAGE_BIN_S
+    span = gap_last - gap_first
+    if span < 1.0:
+        return [(int(gap_last // bin_s * bin_s), tuple(counts), gap_first, gap_last)]
+    bins = list(range(int(gap_first // bin_s * bin_s),
+                      int(gap_last // bin_s * bin_s) + bin_s, bin_s))
+    return _spread_bins(counts, bins, gap_first, span)
 
 
 def fast_qpm_limit(row: dict[str, Any]) -> float:
@@ -1669,17 +1714,34 @@ def build_client_history(span: int) -> dict[str, Any]:
         usage = []
 
     grouped: dict[int, dict[str, Any]] = {}
+    prev_t: float | None = None
     for row in samples:
         deltas = _usage_delta(row, previous)
+        # A gap in sampling charges the whole jump to the bucket the next
+        # sample lands in, which puts a spike on the chart wherever the viewer
+        # was restarted. The traffic arrived across the gap, so it is spread
+        # across the buckets that gap covers. The bucket list is already one
+        # entry per bucket across the span, so this does not change its size.
+        gap_s = 0.0 if prev_t is None else max(0.0, float(row[0]) - prev_t)
+        prev_t = float(row[0])
         previous = row
-        key = int(row[0] // bucket_s * bucket_s)
-        bucket = grouped.setdefault(key, {
-            "t": key, "queries": 0, "answered": 0, "kod": 0, "limited": 0,
-            "malformed": 0, "failed": 0, "control": 0,
-            "distinct": None, "active": None, "tracked": None,
-        })
-        for name, value in zip(("queries", "answered", "kod", "limited", "malformed", "failed", "control"), deltas):
-            bucket[name] += value
+        if gap_s > bucket_s:
+            first = float(row[0]) - gap_s
+            parts = _spread_bins(deltas, list(range(int(first // bucket_s * bucket_s),
+                                                    int(float(row[0]) // bucket_s * bucket_s)
+                                                    + bucket_s, bucket_s)),
+                                 first, gap_s, bucket_s)
+            pairs = [(key, part) for key, part, _first, _last in parts]
+        else:
+            pairs = [(int(float(row[0]) // bucket_s * bucket_s), deltas)]
+        for key, part in pairs:
+            bucket = grouped.setdefault(key, {
+                "t": key, "queries": 0, "answered": 0, "kod": 0, "limited": 0,
+                "malformed": 0, "failed": 0, "control": 0,
+                "distinct": None, "active": None, "tracked": None,
+            })
+            for name, value in zip(("queries", "answered", "kod", "limited", "malformed", "failed", "control"), part):
+                bucket[name] += value
         for name, index in (("distinct", 2), ("tracked", 3), ("active", 4)):
             value = integer(row[index])
             if value is not None:
