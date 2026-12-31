@@ -121,6 +121,10 @@ The main page shows the top `CLIENT_TOP` rows. The mirror is served at
 table runs to several thousand and most are long-idle scanners. The rows are
 the busiest ones, from the top of the ranking the page sorts by.
 
+The sky view reads `/api/snapshot`. It carries the client headline only, not
+the rows. Those come from `/api/clients` on the same cursor. Embedding the rows
+in the snapshot made it 68 percent larger.
+
 `/api/clients` answers with a whole table, or with a delta. A caller sends the
 `seq` it last saw as `since`. The viewer replies with the rows that moved, the
 addresses that left and the display order of the page. It also carries the

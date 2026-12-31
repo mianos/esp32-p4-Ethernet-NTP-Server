@@ -267,6 +267,13 @@ let timer = null;
  * and wrong -- so the plot can be coloured by either. */
 let colourMode = 'cno';
 
+/* The client rows come from /api/clients on their own cursor. The snapshot
+ * carries the headline only, so the same table is not sent twice. */
+const CLIENT_TOP = 40;
+let clientsLoading = false;
+let CLIENT_ROWS = { epoch: null, seq: null, rows: new Map(), order: [], etag: null, stamped: 0 };
+let lastSnapshot = null;
+
 const $ = (id) => document.getElementById(id);
 
 /* C/N0 to colour. The cutoffs are 20, 28, 36 and 43: grey below 20, red to
@@ -462,6 +469,74 @@ function malformedRecent(row) {
   return row.malformed_15m == null || Number(row.malformed_15m) > 0;
 }
 
+function clientRowList() {
+  const list = [];
+  for (const ip of CLIENT_ROWS.order) {
+    const row = CLIENT_ROWS.rows.get(ip);
+    if (row) list.push(row);
+  }
+  return list;
+}
+
+function applyClients(payload) {
+  const reset = payload.reset !== false || payload.epoch !== CLIENT_ROWS.epoch ||
+    (payload.seq != null && CLIENT_ROWS.seq != null && payload.seq < CLIENT_ROWS.seq);
+  if (reset) {
+    const whole = payload.clients || [];
+    CLIENT_ROWS.rows = new Map(whole.map((row) => [row.ip, row]));
+    CLIENT_ROWS.order = whole.map((row) => row.ip);
+  } else {
+    for (const ip of payload.removed || []) CLIENT_ROWS.rows.delete(ip);
+    for (const row of payload.rows || []) CLIENT_ROWS.rows.set(row.ip, row);
+    /* The rolling rate and the flags move with the clock, not with the board,
+       so they arrive as one list per address. */
+    for (const [ip, values] of Object.entries(payload.rates || {})) {
+      const row = CLIENT_ROWS.rows.get(ip);
+      if (!row) continue;
+      row.qpm_15m = values[0];
+      row.per_minute = values[1];
+      row.malformed_15m = values[2];
+      row.kod_15m = values[3];
+      row.limited_15m = values[4];
+      row.failed_15m = values[5];
+      row.flags = values[6] || [];
+    }
+    CLIENT_ROWS.order = payload.order || [];
+  }
+  CLIENT_ROWS.epoch = payload.epoch;
+  CLIENT_ROWS.seq = payload.seq;
+  CLIENT_ROWS.stamped = Date.now();
+}
+
+async function loadClients() {
+  if (clientsLoading) return;
+  clientsLoading = true;
+  try {
+    const cursor = CLIENT_ROWS.epoch && CLIENT_ROWS.seq != null
+      ? `&since=${CLIENT_ROWS.seq}` : '';
+    const headers = CLIENT_ROWS.etag ? { 'if-none-match': CLIENT_ROWS.etag } : {};
+    const response = await fetch(`/api/clients?top=${CLIENT_TOP}${cursor}`,
+      { cache: 'no-store', headers });
+    if (response.status === 304) {
+      CLIENT_ROWS.stamped = Date.now();
+      return;
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    applyClients(await response.json());
+    CLIENT_ROWS.etag = response.headers.get('etag');
+    /* Deltas carry rows that moved wherever they rank, so the held map grows
+       past the page. Well past it, a new baseline is the honest answer. */
+    if (CLIENT_ROWS.rows.size > CLIENT_TOP * 4 + 200) {
+      CLIENT_ROWS = { epoch: null, seq: null, rows: new Map(), order: [], etag: null, stamped: 0 };
+    }
+    if (lastSnapshot) renderClients(lastSnapshot);
+  } catch (error) {
+    $('clientfoot').textContent = `client table failed: ${error.message || error}`;
+  } finally {
+    clientsLoading = false;
+  }
+}
+
 function renderClients(body) {
   const c = body.clients || {};
   const tbody = $('clienttable');
@@ -491,7 +566,17 @@ function renderClients(body) {
   ]);
   note.textContent = `${duration(c.window_s || 300)} · seq ${c.seq ?? '-'} · epoch ${c.epoch || '-'}`;
 
-  for (const row of (c.clients || [])) {
+  /* Ages belong to the page. A 304 carries no body, so the seconds since a
+     row was last seen are added here rather than waiting for the next fetch. */
+  const offset = CLIENT_ROWS.stamped ? (Date.now() - CLIENT_ROWS.stamped) / 1000 : 0;
+  const idleS = c.idle_s || 300;
+  const rows = clientRowList().map((held) => {
+    if (!offset || held.last_seen_age_s == null) return held;
+    const age = held.last_seen_age_s + offset;
+    return Object.assign({}, held, { last_seen_age_s: age, idle: age > idleS });
+  });
+
+  for (const row of rows) {
     const tr = document.createElement('tr');
     if (row.idle) tr.className = 'idle';
     const source = document.createElement('td');
@@ -557,7 +642,7 @@ function renderClients(body) {
   if (c.age_s != null) bits.push(`updated ${ago(c.age_s)}`);
   if (c.evictions) bits.push(`${c.evictions} evictions; distinct is approximate`);
   if (c.fetched > (c.top || 0)) bits.push(`showing top ${c.top} of ${c.fetched}; full mirror on /clients`);
-  const idleRows = (c.clients || []).filter((row) => row.idle).length;
+  const idleRows = rows.filter((row) => row.idle).length;
   if (idleRows) bits.push(`${idleRows} idle faded (>${duration(c.idle_s || 300)})`);
   if (c.stale) bits.push('stale');
   if (c.error) bits.push(c.error);
@@ -565,6 +650,7 @@ function renderClients(body) {
 }
 
 function render(body) {
+  lastSnapshot = body;
   /* The verdict is the server's, including "Box unreachable" -- one place
    * decides the words so the pill and the notes cannot disagree. */
   const pill = $('verdict');
@@ -1230,12 +1316,14 @@ for (const mode of ['cno', 'res']) {
 
 drawFurniture();
 tick();
+loadClients();
 buildSparkSpans();
 renderSparks();
 buildSpans();
 renderLong();
 setInterval(() => { if (live) renderSparks(); }, 5000);
 setInterval(() => { if (live) renderLong(); }, 30000);
+setInterval(() => { if (live) loadClients(); }, 10000);
 </script>
 </body>
 </html>

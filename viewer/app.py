@@ -1502,6 +1502,18 @@ def build_clients(poller: Poller, limit: int | None = None) -> dict[str, Any]:
     return payload
 
 
+def client_summary(poller: Poller, limit: int = CLIENT_TOP) -> dict[str, Any]:
+    """The client headline for the sky view, with no row list.
+
+    The rows belong to /api/clients, which answers a `since` cursor. Embedding
+    them in the snapshot made that payload 68 percent larger and handed the
+    browser the same table twice, once as a delta and once whole.
+    """
+    out = build_clients(poller, limit)
+    out.pop("clients", None)
+    return out
+
+
 def clients_delta(poller: Poller, since: int, limit: int | None) -> dict[str, Any] | None:
     """What moved since `since`, or None when a delta cannot answer it.
 
@@ -1975,7 +1987,7 @@ def build(poller: Poller) -> dict[str, Any]:
             "failures": poller.failures,
             "consecutive_failures": poller.consecutive_failures,
             "verdict": {"state": "bad", "headline": "Box unreachable", "notes": [poller.error or "no response"]},
-            "clients": build_clients(poller, CLIENT_TOP),
+            "clients": client_summary(poller),
         }
 
     health = poller.doc["health"]
@@ -2319,7 +2331,7 @@ def build(poller: Poller) -> dict[str, Any]:
         # from software timestamps; `tx_corrected` counts the replies that took
         # the software transmit lag instead of a hardware stamp, so it stays 0
         # on a clean path.
-        "clients": build_clients(poller, CLIENT_TOP),
+        "clients": client_summary(poller),
         "stamps": {
             "hardware": health.get("phc"),
             "mode": text(health.get("ptp_mode")),
@@ -2399,12 +2411,12 @@ async def clients_page(request: Request) -> Response:
 
 @app.get("/api/snapshot")
 async def snapshot(request: Request) -> Response:
-    """The cached snapshot, serialised once per poll.
+    """The cached snapshot, serialised once per poll and served to every client.
 
-    Revalidation is the point: with several clients each polling at the 2 s default, the
-    build and the bytes are paid once per poll and every other request is a
-    cheap 304. Cache-Control is no-cache (revalidate), never no-store, or the
-    clients would re-download unchanged bodies.
+    The etag carries the poll identity, so it moves on every poll. A client
+    polling at the poll rate always gets the body. A 304 only happens between
+    two clients that poll inside one poll cycle. Cache-Control is no-cache,
+    never no-store, or a client could not revalidate at all.
     """
     if not_modified(request, poller.etag):
         return Response(status_code=304, headers={"etag": poller.etag, "cache-control": "no-cache"})
