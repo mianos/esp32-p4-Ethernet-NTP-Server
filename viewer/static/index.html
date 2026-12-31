@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230c1014'/%3E%3Ccircle cx='8' cy='8' r='4' fill='%233ddc84'/%3E%3C/svg%3E">
 <title>esp32p4-ntp · sky view</title>
 <style>
   :root {
@@ -1382,7 +1383,7 @@ async function tick() {
        * paths that moved rather than the whole payload. A stamp the viewer no
        * longer holds comes back whole and replaces ours. No early return: the
        * timer below still has to be re-armed. */
-      const cursor = snapStamp == null ? '' : `&since=${snapStamp}`;
+      const cursor = snapStamp == null ? '' : `?since=${snapStamp}`;
       const response = await fetch(`/api/snapshot${cursor}`, { cache: 'no-store' });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       render(applySnapshot(await response.json()));
