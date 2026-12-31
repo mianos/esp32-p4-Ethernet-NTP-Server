@@ -787,6 +787,10 @@ $ chronyd -Q 'server <box> iburst'    # as root
 `xleave`, leaves `prefer` off so a bad answer can be outvoted, and keeps
 internet sources below it.
 
+The config opens a management socket, so `chronyc ntpdata` works. Its directory
+must be readable by root alone, or chrony creates no socket. MacPorts makes it
+world readable, so `chmod 700` it before the first start.
+
 `tools/ntp_test.py <ip> [ipv6]` reports what is actually on the wire. It also
 sends packets a real client never sends: mode 4, mode 1, vn 2 and truncated
 requests that must get silence. It checks the origin echo, IPv6, and a burst

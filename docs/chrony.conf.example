@@ -26,3 +26,18 @@ makestep 1.0 3
 maxdistance 16.0
 
 driftfile /var/lib/chrony/chrony.drift
+
+# --- management socket ---------------------------------------------------
+# No `bindcmdaddress` line is needed. Chrony already defaults to
+# /run/chrony/chronyd.sock, or /opt/local/var/run/chrony/chronyd.sock under
+# MacPorts. `chronyc ntpdata`, `clients` and `serverstats` need the socket,
+# because over UDP those commands are refused with 501 even from localhost.
+#
+# The socket directory must be readable by root alone. Chrony creates no
+# socket anywhere else. MacPorts makes the directory world readable at
+# install time, so fix it before the first start:
+#
+#     sudo chmod 700 /opt/local/var/run/chrony
+#
+# While the directory is wrong, chronyc falls back to UDP, the clock keeps
+# working, and `ntpdata` answers 501. That is the whole symptom.
