@@ -111,10 +111,13 @@ def dynamic_half(viewer: Viewer) -> list[str]:
         require(f"{path} cursor repeats its own point",
                 any(p["t"] == mid for p in tail), "the cursor point was not resent")
 
-        # A longer span with no cursor is a different answer, not a subset.
+        # A longer span with no cursor reaches further back. Both answers hold
+        # about the same number of points, because both are bucketed down to a
+        # fixed count, so the width is what has to grow, not the count.
         long = viewer.get(f"{path}?span={spans[1]}")
-        require(f"{path} longer span is wider",
-                len(long[key]) > len(points), f"{len(long[key])} vs {len(points)}")
+        wide = long[key][-1]["t"] - long[key][0]["t"] if len(long[key]) > 1 else 0
+        narrow = points[-1]["t"] - points[0]["t"] if len(points) > 1 else 0
+        require(f"{path} longer span is wider", wide > narrow, f"{wide:.0f}s vs {narrow:.0f}s")
 
         # The trap. A cursor taken from the short window answers the long span
         # with the tail of the short one, which is why the page has to drop the
@@ -138,11 +141,14 @@ def dynamic_half(viewer: Viewer) -> list[str]:
 def main() -> int:
     targets = [a for a in sys.argv[1:] if not a.startswith("-")]
     failures = static_half()
+    static_count = len(failures)
     for line in failures:
         print(f"FAIL {line}")
     if targets:
         viewer = Viewer(targets[0])
-        for line in dynamic_half(viewer):
+        # Counted in the total, so a failing dynamic half cannot pass the gate.
+        failures.extend(dynamic_half(viewer))
+        for line in failures[static_count:]:
             print(f"FAIL {line}")
         print(f"dynamic half against {viewer.base}")
     else:

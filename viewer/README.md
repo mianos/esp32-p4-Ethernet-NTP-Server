@@ -451,6 +451,12 @@ between its two markers and drives it with no browser. The block holds the URL
 builder, the window fold and the snapshot fold. It touches no DOM, so the test
 runs anywhere node runs. A machine without node says so and moves on.
 
+`viewer/tests/ranges_test.js` needs a live viewer. It clicks every range button
+on both pages, asks the real server, folds the answer, and prints what the page
+would draw. It checks the click carries no cursor, the poll does, and a wider
+range reaches further back than a narrower one. It also walks the client
+history spans, the live table page sizes and the bad actor spans.
+
 `tools/cursor_check.py` is the gate that runs without node. Its static half
 reads the pages and refuses a fetch that could build a bad URL. It failed on the
 day that shipped `&since` with no `?`, which is why it exists. Its dynamic half
