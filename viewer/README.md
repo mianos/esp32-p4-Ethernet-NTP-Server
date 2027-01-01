@@ -45,6 +45,8 @@ entries, cumulative outcomes and evictions. Each row adds the announcing
 ASN, country and prefix, plus reverse DNS, beside the address and its NTP
 outcome counts.
 
+### The row
+
 The row shows the poll exponent range and the last exponent. It shows a
 rolling 15-minute queries-per-minute rate and behaviour flags for faults and
 fast or bursty polling. The fast flag compares the rate with what the
@@ -57,6 +59,8 @@ leading bytes.
 The reasons are NTPv1 non-client, another bad version, a wrong mode, and a
 frame that is too short. The block is rebuilt on every poll with the row, so
 it is recycled whenever the viewer pulls the mirror.
+
+### Recent counts and flags
 
 The board's per-source counters are lifetime. The viewer computes recent
 counts from its 5-minute usage bins over the rolling window:
@@ -71,11 +75,15 @@ If the history cannot be read, the lifetime count is used rather than hiding
 the fault. The detail reason split and sample remain the board's lifetime
 evidence.
 
+### Enrichment
+
 Enrichment is optional and cached per address. It uses Team Cymru's DNS origin
 service and a reverse lookup. Without `dnspython` or without network access the
 counts and addresses still render and the network columns stay empty. A slow
 lookup never delays the snapshot. No client address is sent anywhere except
 those DNS lookups.
+
+### Source and masking
 
 The board endpoint is read-only and reports `epoch`, `seq` and its age. If the
 box still runs firmware without `/clients`, the page keeps the other panels and
@@ -85,6 +93,8 @@ bootstrap and resync and `/clients/events` for normal incremental updates.
 The full address is shown by default. When the page is public, set
 `CLIENT_IPS=masked` to show the IPv4 `/24` or IPv6 `/64` prefix in the panel.
 The full address stays in memory for enrichment and in `/clients`.
+
+### Running
 
     ./setup.sh          # once
     ./run.sh            # http://127.0.0.1:8765/

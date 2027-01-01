@@ -1,6 +1,11 @@
 # Accuracy
 
-What the board measures, and what it only bounds:
+What the board measures, and what it only bounds. The first group is the
+stamp path: how the edge is read and how the fixed part of it is learned.
+The rest is what the board serves, and what root dispersion claims.
+
+## The edge stamp
+
 
 - The edge is stamped in the interrupt handler, with the variable part of the
 interrupt latency measured and removed (below). The stamp is the dedicated
@@ -19,6 +24,9 @@ microsecond predicts.
 The PHC read is corrected against the capture-to-PHC wait. An edge whose PHC
 read itself stalls is dropped (`pps_latency_dropped`). The PHC read has its own
 `pps_phc_read_hist` and min/max fields in `/gps/info`.
+
+## The floors
+
 - The floors measure the fixed part of the path. The firmware saves them to
 NVS (namespace `pps`), and the next boot starts from them instead of relearning.
 The counters are `pps_floor_seeded`, `pps_floor_writes`, and three groups:
@@ -36,6 +44,9 @@ that it may be stale, rather than adjusting silently.
 the read about 0.9 µs. The whole handler floors at `pps_latency_min_ns`, about
 7.4 µs. Late edges, 4–7 µs over the floor, came within 0.2–1.2 µs of the fit
 with this, against 3–10 µs without it.
+
+## Served time
+
 - Between edges the anchor is extended on the rate-steered 1588 counter.
 - The arrival stamp is hardware. The EMAC's 1588 counter stamps the frame as the
 DMA receives it. Neither the scheduler nor the stack is in it.
@@ -48,10 +59,16 @@ reading two clocks.
 before the frame leaves, and this unit cannot insert a timestamp into a frame it
 is sending (one-step). The measured transmit stamp is kept and used, and that is
 what an interleaved client gets back.
+
+## Leap seconds
+
 - Leap seconds come from the receiver, not from a constant. `NAV-TIMELS` holds
 the GPS-UTC offset, and an announced leap sets LI in the last minute before it.
 The indicator is gated on the change type and the countdown, because the module
 reports a non-zero countdown even with nothing announced. Unlocked, LI is 3.
+
+## Root dispersion
+
 - Root delay is 0, because the reference is local. Root dispersion is about 22
   µs
 at the edge. It adds up from:

@@ -23,6 +23,29 @@ and its change queue are allocated from that pool at boot. They take about
 730 KB and are touched only from task context. The counters, the fast ring and
 every DMA buffer stay in internal SRAM.
 
+## Contents
+
+- [What you need](#what-you-need)
+- [Wiring](#wiring)
+- [Build and flash](#build-and-flash)
+- [First boot](#first-boot)
+- [Console](#console)
+- [Configuration](#configuration)
+- [HTTP API](#http-api)
+- [GPS reference](#gps-reference)
+- [Serving NTP](#serving-ntp)
+- [PTP](#ptp)
+- [Clock sources](#clock-sources)
+- [IPv6](#ipv6)
+- [Updating over the network](#updating-over-the-network)
+- [Style gates](#style-gates)
+- [Further reading](#further-reading)
+- [Viewer](#viewer)
+- [Troubleshooting](#troubleshooting)
+- [Layout](#layout)
+- [Open items](#open-items)
+- [Licence](#licence)
+
 ## What you need
 
 - that board, its RJ45 on a LAN with a DHCP server, and a clear sky view
@@ -1062,20 +1085,31 @@ second slot. `POST /firmware` then answers `500` and updating needs the cable.
 
 ## Style gates
 
-Three scripts hold the prose in this repo to the rules in `docs/style.md`.
+Five scripts hold the prose in this repo to the rules in `docs/style.md`.
 `tools/doc_check.py` reads the docs. `tools/ui_check.py` reads the strings the
 pages show, at tighter limits, because a cell is a label and a note is one line.
 `tools/comment_check.py` reads the comments in the source. `tools/glyph_check.py`
-fails on the em dash in any tracked file. All four take
-`--strict` and exit 1 when anything is over a limit.
+fails on the em dash in any tracked file.
+
+`tools/cursor_check.py` reads the pages and refuses a fetch that could build
+a bad URL. All five take `--strict` and exit 1 when anything is over a limit.
 
 ```console
 $ ./tools/doc_check.py --strict
 $ ./tools/ui_check.py --strict
 $ ./tools/comment_check.py --strict
 $ ./tools/glyph_check.py --strict
-$ git config core.hooksPath .githooks   # run all four on every commit
+$ ./tools/cursor_check.py --strict
+$ git config core.hooksPath .githooks   # run all five on every commit
 ```
+
+## Further reading
+
+- [docs/code-review.md](docs/code-review.md): the review template for a change
+  to this firmware. Part A settles the decisions before there is a diff.
+- [docs/outage-test.md](docs/outage-test.md): the cold-start test, and the
+  seven-hour outage it found. Run it after any change to the servo, the receiver
+  configuration, or the boot order.
 
 ## Viewer
 
