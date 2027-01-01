@@ -10,10 +10,14 @@ It keeps the last rejected packet's length, first byte and first four bytes too.
 The total and per-reason counts are in the `/clients` and `/clients/events` `totals` object.
 Each row carries `malformed_short`, `malformed_v1`, `malformed_version`, `malformed_mode`, `malformed_shapes` and `malformed_last`.
 
+## Eviction and distinct counts
+
 When the table is full, the least recently seen probe is evicted. A small HyperLogLog
 over five one-minute bins estimates distinct sources when eviction makes the
 table an incomplete count. The estimate is exposed as `distinct` and is
 approximate.
+
+## Reading the table
 
 There is no published snapshot copy. `GET /clients` reads the live table under
 its table lock and streams the JSON. The table copy blocks updates only for one
@@ -21,6 +25,8 @@ copy of the entry array. `GET /clients?top=64` returns the requested rows plus
 `epoch`, `seq`, totals, tracked and active counts, evictions and the approximate
 distinct count. `top=0` returns the whole table through an 832 KB PSRAM copy
 buffer. The full read is the bootstrap and resync path, not the normal poll.
+
+## The event queue
 
 Every observation also appends one event to a 1,000-entry sequenced change queue.
 An event carries its `seq`, the complete row after the update and the address
@@ -37,6 +43,8 @@ so the consumer can apply it directly. An eviction removes the victim's older
 queued event and is carried by the new source's event. The queue therefore
 holds at most one pending event per source. When more sources change than the
 queue holds, the oldest events are overwritten and `dropped` says how many.
+
+## Cursors and resync
 
 `epoch` changes when the responder starts. `seq` climbs within an epoch on every
 observation. Coalescing and evictions leave normal gaps in the returned

@@ -96,8 +96,8 @@ is suppressed while a u-center client is attached.
 - a corrupt byte in the header or the payload
 - a truncated frame, and an over-long one
 - a frame cut short ahead of the next one's sync
-- the length gates `tools/ubx.py` is the
-host twin the tests run against and the tools now use. A table-parity test keeps it and `main/gps/ubx.h` in step.
+- the length gates
+- `tools/ubx.py`, the host twin the tests run against and the tools now use. A table-parity test keeps it and `main/gps/ubx.h` in step.
 
 ## Attribution
 
