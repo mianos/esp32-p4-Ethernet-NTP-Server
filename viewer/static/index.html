@@ -273,20 +273,43 @@ let colourMode = 'cno';
 let SNAP = null;
 let snapStamp = null;
 
-/* Both chart windows are logs, so both are held and only the new points are
- * fetched. SPARK and LONG remember the newest point they have and send it back
- * as `since`, which re-sends that one point and nothing older. */
-let SPARK = { span: null, boot: null, points: [], newest: null, since: null };
-let LONG = { span: null, boot: null, points: [], newest: null, since: null };
+/* ==== page state ====
+ * Nothing below touches the document, so viewer/tests/page_state_test.js can
+ * load this block on its own and drive it. That is the point: the two bugs this
+ * replaces were both here, in the URL and in the order of two statements. */
+
+/* Every fetch URL is built here and nowhere else. One place, so no call site
+ * can hang an ampersand off a path that has no query string to hang it from. */
+function urlFor(path, params) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value != null && value !== '') query.set(key, value);
+  }
+  const text = query.toString();
+  return text ? `${path}?${text}` : path;
+}
+
+function newWindow(span, boot) {
+  return { span, boot, points: [], newest: null, since: null };
+}
+
+/* The request for one window, and the state its answer folds into. The reset
+ * and the cursor come out of the same object, so they cannot disagree. Building
+ * the cursor first and resetting afterwards is what made the range buttons look
+ * dead: the click asked for a new span still carrying the old window's cursor,
+ * and the server answered with the tail of the old window. */
+function windowRequest(held, span, boot, path) {
+  const fresh = held == null || held.span !== span || held.boot !== boot;
+  const state = fresh ? newWindow(span, boot) : held;
+  return { state, url: urlFor(path, { span, boot, since: fresh ? null : state.since }) };
+}
 
 /* Fold a fetched page of points into the held window. The cursor is the newest
  * point held, so the server re-sends that one and nothing older. Points that
  * have left the window are dropped, which is also what heals a gap. A caller
  * that was away asks for everything since it last looked. */
 function foldWindow(held, payload, key, span, boot) {
-  if (held.span !== span || held.boot !== boot) {
-    held = { span, boot, points: [], newest: null, since: null };
-  }
+  if (held.span !== span || held.boot !== boot) held = newWindow(span, boot);
   const floor = payload.since == null ? -Infinity : payload.since;
   const merged = new Map(held.points.map((p) => [p.t, p]));
   for (const point of payload[key] || []) merged.set(point.t, point);
@@ -296,6 +319,80 @@ function foldWindow(held, payload, key, span, boot) {
   held.since = held.newest;
   return held;
 }
+
+/* Put one changed value where its dotted path points. Returns false when the
+ * path is not in the held copy, which means the shapes have drifted and the
+ * caller has to throw its copy away rather than merge into it. */
+function setPath(target, path, value) {
+  const parts = path.split('.');
+  let node = target;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    /* A list is a shape change, not a place to write. Writing through one would
+     * hang a field off an array and the page would keep a copy nobody can read. */
+    if (node[parts[i]] == null || typeof node[parts[i]] !== 'object'
+        || Array.isArray(node[parts[i]])) return false;
+    node = node[parts[i]];
+  }
+  node[parts[parts.length - 1]] = value;
+  return true;
+}
+
+/* The SV alone collides: every constellation numbers from one. */
+function satKey(row) {
+  return `${row.constellation}/${row.sv}`;
+}
+
+/* The same order the server sorts in, strongest signal first. The constellation
+ * compares by code point, not by locale, because GLONASS and Galileo differ in
+ * case and a locale would put Galileo first. */
+function satOrder(rows) {
+  return rows.sort((a, b) => ((b.cno || 0) - (a.cno || 0))
+    || (a.constellation < b.constellation ? -1 : a.constellation > b.constellation ? 1 : 0)
+    || a.sv - b.sv);
+}
+
+/* Merge one satellite delta into the rows held. A row that moved carries only
+ * the fields that moved, so it is laid over the row already held. */
+function mergeSatRows(rows, moved) {
+  const held = new Map(rows.map((row) => [satKey(row), row]));
+  for (const row of moved.removed || []) held.delete(satKey(row));
+  for (const row of moved.rows || []) {
+    held.set(satKey(row), Object.assign(held.get(satKey(row)) || {}, row));
+  }
+  return satOrder([...held.values()]);
+}
+
+/* Fold one snapshot answer into the held copy. Pure, so a test can drive it
+ * without a document. A whole payload replaces the copy, a delta moves only what
+ * moved. A delta the copy cannot take leaves the last good copy on screen and
+ * sets `refetch`, because adopting the delta as the copy would leave a hole that
+ * every later delta keeps failing to fill. */
+function applySnapshot(held, stamp, payload) {
+  const behind = payload.polled_at != null && stamp != null && payload.polled_at < stamp;
+  if (payload.reset !== false || held == null || behind || !held.sats) {
+    return { snap: payload, stamp: payload.polled_at, refetch: false };
+  }
+  let snap = held;
+  for (const [path, value] of Object.entries(payload.changed || {})) {
+    if (path === 'sats') continue;
+    if (!setPath(snap, path, value)) {
+      return { snap: held, stamp: null, refetch: true };
+    }
+  }
+  const moved = (payload.changed || {}).sats;
+  if (moved) snap.sats = mergeSatRows(held.sats, moved);
+  /* The stamp comes from the envelope, not from the copy. A delta carries it,
+   * and relying on the copy means a delta that forgot to list it as a changed
+   * path would walk the cursor backwards. */
+  return { snap, stamp: payload.polled_at != null ? payload.polled_at : snap.polled_at,
+           refetch: false };
+}
+
+
+/* ==== end page state ==== */
+
+let SPARK = newWindow(null, null);
+let LONG = newWindow(null, null);
 
 /* The client rows come from /api/clients on their own cursor. The snapshot
  * carries the headline only, so the same table is not sent twice. */
@@ -414,60 +511,6 @@ function duration(seconds) {
   if (h) return `${h}h ${m}m`;
   if (m) return `${m}m`;
   return `${sec}s`;
-}
-
-/* Put one changed value where its dotted path points. A path that no longer
- * exists in the held copy means the shapes have drifted, so the caller resets. */
-function setPath(target, path, value) {
-  const parts = path.split('.');
-  let node = target;
-  for (let i = 0; i < parts.length - 1; i += 1) {
-    if (node[parts[i]] == null || typeof node[parts[i]] !== 'object') return false;
-    node = node[parts[i]];
-  }
-  node[parts[parts.length - 1]] = value;
-  return true;
-}
-
-/* The SV alone collides: every constellation numbers from one. */
-function satKey(row) {
-  return `${row.constellation}/${row.sv}`;
-}
-
-/* The same order the server sorts in, strongest signal first. The constellation
- * compares by code point, not by locale, because GLONASS and Galileo differ in
- * case and a locale would put Galileo first. */
-function satOrder(rows) {
-  return rows.sort((a, b) => ((b.cno || 0) - (a.cno || 0))
-    || (a.constellation < b.constellation ? -1 : a.constellation > b.constellation ? 1 : 0)
-    || a.sv - b.sv);
-}
-
-/* Fold one snapshot answer into the held copy. A whole payload replaces it, a
- * delta moves only what moved. The satellite rows are keyed on the SV, the
- * same shape the client table uses. */
-function applySnapshot(payload) {
-  const behind = payload.polled_at != null && snapStamp != null
-    && payload.polled_at < snapStamp;
-  if (payload.reset !== false || SNAP == null || behind || !SNAP.sats) {
-    SNAP = payload;
-  } else {
-    for (const [path, value] of Object.entries(payload.changed || {})) {
-      if (path === 'sats') continue;
-      if (!setPath(SNAP, path, value)) SNAP = payload;
-    }
-    const moved = (payload.changed || {}).sats;
-    if (moved && SNAP.sats) {
-      const held = new Map(SNAP.sats.map((row) => [satKey(row), row]));
-      for (const row of moved.removed || []) held.delete(satKey(row));
-      for (const row of moved.rows || []) {
-        held.set(satKey(row), Object.assign(held.get(satKey(row)) || {}, row));
-      }
-      SNAP.sats = satOrder([...held.values()]);
-    }
-  }
-  snapStamp = SNAP.polled_at;
-  return SNAP;
 }
 
 function renderSky(body) {
@@ -599,10 +642,10 @@ async function loadClients() {
   if (clientsLoading) return;
   clientsLoading = true;
   try {
-    const cursor = CLIENT_ROWS.epoch && CLIENT_ROWS.seq != null
-      ? `&since=${CLIENT_ROWS.seq}` : '';
+    const held = CLIENT_ROWS.epoch && CLIENT_ROWS.seq != null;
     const headers = CLIENT_ROWS.etag ? { 'if-none-match': CLIENT_ROWS.etag } : {};
-    const response = await fetch(`/api/clients?top=${CLIENT_TOP}${cursor}`,
+    const response = await fetch(
+      urlFor('/api/clients', { top: CLIENT_TOP, since: held ? CLIENT_ROWS.seq : null }),
       { cache: 'no-store', headers });
     if (response.status === 304) {
       CLIENT_ROWS.stamped = Date.now();
@@ -1266,14 +1309,12 @@ function buildBoots(payload) {
 async function renderLong() {
   let payload;
   try {
-    const cursor = LONG.since == null ? '' : `&since=${LONG.since}`;
-    const response = await fetch(`/api/long?span=${longSpan}`
-      + (longBoot == null ? '' : `&boot=${longBoot}`) + cursor);
+    const request = windowRequest(LONG, longSpan, longBoot, '/api/long');
+    const response = await fetch(request.url, { cache: 'no-store' });
     if (!response.ok) return;
     payload = await response.json();
+    LONG = foldWindow(request.state, payload, 'series', longSpan, longBoot);
   } catch { return; }
-
-  LONG = foldWindow(LONG, payload, 'series', longSpan, longBoot);
   const series = LONG.points;
   const label = { 300: '5 min', 3600: '1 h', 21600: '6 h', 86400: '24 h',
     604800: '7 d', 2592000: '30 d' }[longSpan] || `${longSpan} s`;
@@ -1335,14 +1376,12 @@ function buildSparkSpans() {
 async function renderSparks() {
   let payload;
   try {
-    const cursor = SPARK.since == null ? '' : `&since=${SPARK.since}`;
-    const response = await fetch(`/api/history?span=${sparkSpan}${cursor}`,
-      { cache: 'no-store' });
+    const request = windowRequest(SPARK, sparkSpan, null, '/api/history');
+    const response = await fetch(request.url, { cache: 'no-store' });
     if (!response.ok) return;
     payload = await response.json();
+    SPARK = foldWindow(request.state, payload, 'samples', sparkSpan, null);
   } catch { return; }
-
-  SPARK = foldWindow(SPARK, payload, 'samples', sparkSpan, null);
   const samples = SPARK.points;
   const host = $('sparks');
   host.replaceChildren();
@@ -1383,10 +1422,13 @@ async function tick() {
        * paths that moved rather than the whole payload. A stamp the viewer no
        * longer holds comes back whole and replaces ours. No early return: the
        * timer below still has to be re-armed. */
-      const cursor = snapStamp == null ? '' : `?since=${snapStamp}`;
-      const response = await fetch(`/api/snapshot${cursor}`, { cache: 'no-store' });
+      const response = await fetch(urlFor('/api/snapshot', { since: snapStamp }),
+        { cache: 'no-store' });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      render(applySnapshot(await response.json()));
+      const folded = applySnapshot(SNAP, snapStamp, await response.json());
+      SNAP = folded.snap;
+      snapStamp = folded.refetch ? null : folded.stamp;
+      render(SNAP);
     } catch (error) {
       $('foot').textContent = `viewer error: ${error}`;
     }

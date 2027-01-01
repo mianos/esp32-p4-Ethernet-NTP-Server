@@ -24,3 +24,8 @@ PY="${PYTHON:-python3}"
     "$PY" tools/glyph_check.py
     exit 1
 }
+"$PY" tools/cursor_check.py --strict >/dev/null || {
+    echo "cursor_check: a page fetch builds a bad URL, see viewer/README.md" >&2
+    "$PY" tools/cursor_check.py
+    exit 1
+}

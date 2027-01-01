@@ -440,3 +440,24 @@ for ASN enrichment. Reverse DNS uses the system resolver. Both lookups cache
 successes for six hours and failures for ten minutes. The cache holds `ENRICH_CACHE`
 addresses, which must exceed the board client table. A smaller cache evicts live rows and
 re-looks them up, so the network columns flicker.
+
+## Tests
+
+    ./viewer/tests/run.sh
+    ./viewer/tests/run.sh http://127.0.0.1:8765
+
+`viewer/tests/page_state_test.js` loads the page state block out of `index.html`
+between its two markers and drives it with no browser. The block holds the URL
+builder, the window fold and the snapshot fold. It touches no DOM, so the test
+runs anywhere node runs. A machine without node says so and moves on.
+
+`tools/cursor_check.py` is the gate that runs without node. Its static half
+reads the pages and refuses a fetch that could build a bad URL. It failed on the
+day that shipped `&since` with no `?`, which is why it exists. Its dynamic half
+takes a viewer URL and pins what `since` means on each endpoint, including the
+trap that broke the range buttons. A cursor from one span answers a wider span
+with only the tail of the old window, so a range change has to fetch whole.
+
+The page keeps that rule in one function. `windowRequest` returns the URL and
+the fresh window state together, so a range click cannot send the old cursor
+along with the new span.
